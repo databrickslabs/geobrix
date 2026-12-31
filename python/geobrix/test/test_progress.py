@@ -330,7 +330,10 @@ def test_series_status_counts_new_archives_with_rate_and_eta(tmp_path):
     clock[0] = (
         started + 40
     )  # ten more steps in the 30 s since the first look: 1/3 step/s, 80 left
-    assert status() == "20 of 100 steps written, 20.0 KB, ~4 min left"
+    assert (
+        status()
+        == "20 of 100 steps written, 20.0 KB, ~4 min to the last step, then the root"
+    )
 
 
 def test_series_status_before_the_first_archive(tmp_path):
@@ -570,7 +573,10 @@ def test_series_status_counts_a_step_once_its_file_has_settled(tmp_path):
     clock[0] = (
         now + 10
     )  # one look gave no rate yet: about, 8 left at 2 steps in the 10 s since the status was made
-    assert status() == "2 of 10 steps written, 600 B, about 40 s left"
+    assert (
+        status()
+        == "2 of 10 steps written, 600 B, about 40 s to the last step, then the root"
+    )
 
 
 def test_series_status_counts_a_flood_of_new_steps_at_once(tmp_path, monkeypatch):
@@ -614,7 +620,10 @@ def test_series_status_shows_the_rate_time_left_after_enough_steps_and_seconds(
     clock[0] = (
         started + 40
     )  # plenty of seconds, too few steps: about, from the status's creation (86 x 32 s / 14)
-    assert status() == "14 of 100 steps written, 14.0 KB, about 3 min left"
+    assert (
+        status()
+        == "14 of 100 steps written, 14.0 KB, about 3 min to the last step, then the root"
+    )
     p = tmp_path / "20150014.pmtiles"
     p.write_bytes(b"x" * 1000)
     os.utime(p, (started + 1, started + 1))
@@ -698,7 +707,7 @@ def test_the_time_left_comes_from_the_clock_of_the_status_alone(tmp_path):
     )
     clock[0] = started + 35
     assert status().endswith(
-        "~2 min left"
+        "~2 min to the last step, then the root"
     )  # 20 steps in 30 s on this clock: 70 left at 2/3 per s = 105 s
 
 
@@ -759,7 +768,40 @@ def test_the_first_beat_shows_an_about_time_left_from_the_status_creation(tmp_pa
     status = P.series_status(root, now=lambda: clock[0])  # made as the step starts
     _task_count(root, "w1", "a", 631, 29_500_000)
     clock[0] = started + 61  # the one beat of a 90 s export
-    assert status() == "631 of 744 steps written, 29.5 MB, about 11 s left"
+    assert (
+        status()
+        == "631 of 744 steps written, 29.5 MB, about 11 s to the last step, then the root"
+    )
     _task_count(root, "w1", "a", 700, 32_700_000)
     clock[0] = started + 90  # 69 steps in 29 s since the first look: the two-look rate
-    assert status() == "700 of 744 steps written, 32.7 MB, ~18 s left"
+    assert (
+        status()
+        == "700 of 744 steps written, 32.7 MB, ~18 s to the last step, then the root"
+    )
+
+
+def test_the_status_says_when_the_export_waits_on_another_writes_publish(tmp_path):
+    """Another write is publishing to the same series: the line says the export waits on it, and for how long on the
+    status's own clock, and stops saying so when the wait ends."""
+    root = str(tmp_path)
+    P.export_started(root, 10, "pmtiles", P.PHASE_ROOT, write="w1")
+    started = P.read_export(root)["started"]
+    clock = [started]
+    status = P.series_status(root, now=lambda: clock[0])
+    _task_count(root, "w1", "a", 10, 10_000)
+    clock[0] = started + 30
+    assert status() == "10 of 10 steps written, 10.0 KB, writing the root"
+    P.export_waiting(root, True)
+    clock[0] = started + 32
+    assert (
+        status()
+        == "10 of 10 steps written, 10.0 KB, writing the root, waiting 0 s on another write's publish"
+    )
+    clock[0] = started + 44
+    assert (
+        status()
+        == "10 of 10 steps written, 10.0 KB, writing the root, waiting 12 s on another write's publish"
+    )
+    P.export_waiting(root, False)
+    clock[0] = started + 46
+    assert status() == "10 of 10 steps written, 10.0 KB, writing the root"

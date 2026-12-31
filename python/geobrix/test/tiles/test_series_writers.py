@@ -1896,3 +1896,368 @@ def test_the_unfinished_step_folders_of_a_killed_xyz_write_are_swept(tmp_path):
     later.commit([later.write(iter(steps([5])))])
     assert not half.exists() and not empty.exists()
     assert (notes / "a.txt").exists()
+
+
+# ---- a step file another machine shows late, and what a write that returns guarantees ----
+
+
+def _hide_from_listing(monkeypatch, root, names, path_too=False):
+    """This machine's listing of ``root`` does not show ``names`` yet (a Volume can show another machine's file late);
+    with ``path_too`` a lookup by path does not find them either."""
+    real_scandir, real_exists = os.scandir, os.path.exists
+    hidden = {os.path.join(str(root), n) for n in names}
+
+    class _Listing:
+        def __init__(self, it):
+            self.it = it
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.it.close()
+
+        def __iter__(self):
+            return (e for e in self.it if e.path not in hidden)
+
+    def scandir(path="."):
+        it = real_scandir(path)
+        return _Listing(it) if os.path.abspath(str(path)) == str(root) else it
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    if path_too:
+        monkeypatch.setattr(
+            os.path, "exists", lambda p: False if str(p) in hidden else real_exists(p)
+        )
+
+
+def test_a_recorded_step_this_machine_lists_late_stays_in_the_record(
+    tmp_path, monkeypatch
+):
+    """B published step 07. A's listing does not show 07's file yet, while A reads B's version: A looks the step up by
+    its path, so 07 stays in the record and the root, then and after a later publish."""
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0])))])
+    a = _whole(root)
+    a_msg = a.write(iter(steps([2])))
+    b = _whole(root)
+    b.commit([b.write(iter(steps([7])))])
+    _hide_from_listing(monkeypatch, root, ["20260601T07Z.pmtiles"])
+    a.commit([a_msg])
+    monkeypatch.undo()
+    want = ["20260601T00Z", "20260601T02Z", "20260601T07Z"]
+    assert sorted(S.recorded_steps(str(root))) == want
+    assert _published(root) == want
+    later = _whole(root)
+    later.commit([later.write(iter(steps([8])))])
+    assert _published(root) == want + ["20260601T08Z"]
+
+
+def test_a_recorded_step_whose_file_shows_nowhere_yet_stays_for_a_while(
+    tmp_path, monkeypatch
+):
+    """Neither A's listing nor a lookup by path shows B's step 07 yet: the record keeps it for ``UNSEEN_KEEP`` seconds.
+    A step whose file is gone for longer leaves the record and the root."""
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0])))])
+    b = _whole(root)
+    b.commit([b.write(iter(steps([7])))])
+    a = _whole(root)
+    a_msg = a.write(iter(steps([2])))
+    _hide_from_listing(monkeypatch, root, ["20260601T07Z.pmtiles"], path_too=True)
+    a.commit([a_msg])
+    monkeypatch.undo()
+    assert "20260601T07Z" in S.recorded_steps(str(root))
+    assert "20260601T07Z" in _published(root)
+    os.remove(root / "20260601T07Z.pmtiles")  # the file is really gone
+    monkeypatch.setattr(S, "UNSEEN_KEEP", 0.0)
+    later = _whole(root)
+    later.commit([later.write(iter(steps([8])))])
+    assert "20260601T07Z" not in S.recorded_steps(str(root))
+    assert _published(root) == ["20260601T00Z", "20260601T02Z", "20260601T08Z"]
+
+
+def test_a_write_returns_only_once_its_own_step_shows(tmp_path, monkeypatch):
+    """The driver's listing shows a step a task wrote late: the write looks again until it shows, and returns with the
+    step in the root and the record."""
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0])))])
+    w = _whole(root)
+    msg = w.write(iter(steps([3])))
+    real_scandir, real_exists = os.scandir, os.path.exists
+    looks = []
+    hidden = os.path.join(str(root), "20260601T03Z.pmtiles")
+
+    def late(p):
+        if str(p) == hidden:
+            looks.append(1)
+            return len(looks) > 3 and real_exists(p)
+        return real_exists(p)
+
+    _hide_from_listing(monkeypatch, root, ["20260601T03Z.pmtiles"])
+    monkeypatch.setattr(os.path, "exists", late)
+    w.commit([msg])
+    monkeypatch.undo()
+    assert len(looks) > 3
+    assert "20260601T03Z" in _published(root)
+    assert "20260601T03Z" in S.recorded_steps(str(root))
+    del real_scandir
+
+
+def test_a_write_whose_own_step_never_shows_raises_with_a_fix(tmp_path, monkeypatch):
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0])))])
+    w = _whole(root)
+    msg = w.write(iter(steps([3])))
+    _hide_from_listing(monkeypatch, root, ["20260601T03Z.pmtiles"], path_too=True)
+    monkeypatch.setattr(S, "CHANGE_WAIT", 0.3)
+    from databricks.labs.gbx.tiles._contract import TileTableError
+
+    with pytest.raises(TileTableError, match=r"Fix:.*" + str(root)):
+        w.commit([msg])
+
+
+def test_a_write_whose_root_another_write_replaced_puts_its_steps_back(
+    tmp_path, monkeypatch
+):
+    """After B's rounds, a publish on a machine that could not see B's version writes the root without B's step. B reads
+    the root back before it returns, finds its step missing, and publishes again."""
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0])))])
+    b = _whole(root)
+    msg = b.write(iter(steps([7])))
+    real = S._delete_steps
+    fired = []
+
+    def other_root(r, s, toks):
+        if not fired:
+            fired.append(1)
+            doc = json.load(open(root / "series.json"))
+            doc["time"]["tokens"] = ["20260601T00Z"]
+            doc["time"]["values"] = doc["time"]["values"][:1]
+            S.write_json(str(root / "series.json"), doc)
+        return real(r, s, toks)
+
+    monkeypatch.setattr(S, "_delete_steps", other_root)
+    b.commit([msg])
+    assert fired
+    assert _published(root) == ["20260601T00Z", "20260601T07Z"]
+
+
+def test_two_writes_with_different_windows_leave_no_deleted_step_in_the_root(
+    tmp_path, monkeypatch
+):
+    """X keeps two steps and deletes the older ones. Y, which keeps every step, read the record before X published and
+    writes its root between X's root and X's delete, so Y's root names steps X then deletes. X publishes again: the
+    root names no step that is gone."""
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1, 2, 3])))])
+    x = _pm_writer(root, timeUnit="hour", stepsWhole="true", retain=2)
+    x_msg = x.write(iter(steps([4])))
+    y = _pm_writer(root, timeUnit="hour", stepsWhole="true", retain="all")
+    y_msg = y.write(iter(steps([5])))
+    real_list, real_delete = S.list_steps, S._delete_steps
+    ready, go, fired = threading.Event(), threading.Event(), []
+
+    def paused(*a, **k):  # Y has read the record; it lists once X is about to delete
+        if threading.current_thread() is y_thread and not ready.is_set():
+            ready.set()
+            go.wait(30)
+        return real_list(*a, **k)
+
+    def y_first(r, s, toks):
+        if toks and threading.current_thread() is not y_thread and not fired:
+            fired.append(1)
+            go.set()
+            y_thread.join(30)
+        return real_delete(r, s, toks)
+
+    y_thread = threading.Thread(target=y.commit, args=([y_msg],))
+    monkeypatch.setattr(S, "list_steps", paused)
+    monkeypatch.setattr(S, "_delete_steps", y_first)
+    y_thread.start()
+    assert ready.wait(30)
+    x.commit([x_msg])
+    y_thread.join(30)
+    monkeypatch.undo()
+    assert fired
+    on_disk = set(_on_disk(root))
+    assert "20260601T00Z" not in on_disk
+    assert set(_published(root)) <= on_disk
+    assert set(S.recorded_steps(str(root))) <= on_disk
+
+
+def test_the_window_set_last_wins_whatever_the_clocks(tmp_path, monkeypatch):
+    """Y sets a window after reading X's, on a machine whose clock is an hour behind. Z, which sets none, still sees X's
+    version and not Y's, so it carries X's window on. The record's window is Y's: it was set after X's.
+    """
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1, 2, 3, 4, 5])))])
+    x = _pm_writer(root, timeUnit="hour", stepsWhole="true", retain=5)
+    x.commit([x.write(iter(steps([6])))])
+    log = root / S._LOG
+    (x_rev,) = os.listdir(log)
+    x_version = (log / x_rev).read_bytes()
+    z = _whole(root)
+    z_msg = z.write(iter(steps([7])))
+    y = _pm_writer(root, timeUnit="hour", stepsWhole="true", retain=4)
+    y_msg = y.write(iter(steps([8])))
+    real_time = time.time
+    monkeypatch.setattr(time, "time", lambda: real_time() - 3600)
+    y.commit([y_msg])
+    monkeypatch.setattr(time, "time", real_time)
+    (y_rev,) = os.listdir(log)
+    (log / x_rev).write_bytes(
+        x_version
+    )  # Z's machine still shows X's version, and not Y's
+    real = S._read_json
+    monkeypatch.setattr(
+        S, "_read_json", lambda p: None if os.path.basename(p) == y_rev else real(p)
+    )
+    z.commit([z_msg])
+    monkeypatch.undo()
+    rec = S._record(str(root))
+    assert len(rec.heads) == 2 and y_rev.split(".")[0] in rec.heads
+    assert rec.retain == 4
+
+
+def test_a_version_the_sweep_cannot_read_for_a_moment_stays(tmp_path, monkeypatch):
+    """A good version an hour old fails to read once (a Volume can fail a read for a moment): no publish removes it."""
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0])))])
+    log = root / S._LOG
+    (rev,) = os.listdir(log)
+    _age_file(log / rev, 2 * 3600)
+    real_open = open
+    import builtins
+
+    def flaky(path, *a, **k):
+        if os.path.basename(str(path)) == rev:
+            raise OSError("transient")
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr(builtins, "open", flaky)
+    later = _whole(root)
+    later.commit([later.write(iter(steps([1])))])
+    monkeypatch.undo()
+    assert (log / rev).exists()
+
+
+def test_a_version_cut_short_an_hour_ago_is_swept(tmp_path):
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0])))])
+    cut = root / S._LOG / "0123abcd.json"
+    cut.write_text('{"rev": "0123abcd", "steps": {"2026')
+    _age_file(cut, 2 * 3600)
+    later = _whole(root)
+    later.commit([later.write(iter(steps([1])))])
+    assert not cut.exists()
+
+
+def _two_machine_create(monkeypatch, final, winner_bytes, fail=False):
+    """The exclusive create of ``final`` succeeds on this machine although another machine creates it too: the other
+    machine's file lands as this one's copy closes (``fail``: as this one's copy fails part way).
+    """
+    import builtins
+
+    from databricks.labs.gbx.ds import pmtiles as P
+
+    real_open = builtins.open
+
+    class Racing:
+        def __init__(self, fh):
+            self.fh = fh
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.fh.close()
+            with real_open(final, "wb") as other:
+                other.write(winner_bytes)
+            return False
+
+        def write(self, b):
+            if fail:
+                raise OSError("the copy failed part way")
+            return self.fh.write(b)
+
+        def tell(self):
+            return self.fh.tell()
+
+    def racing_open(path, mode="r", *a, **k):
+        if str(path) == str(final) and mode == "xb":
+            return Racing(real_open(path, "wb"))
+        return real_open(path, mode, *a, **k)
+
+    monkeypatch.setattr(P, "open", racing_open, raising=False)
+
+
+def test_a_step_two_machines_create_at_once_is_recorded_as_the_file_that_won(
+    tmp_path, monkeypatch
+):
+    other = tmp_path / "other"
+    o = _whole(other)
+    o.commit([o.write(iter(steps([2], tiles=((3, 1, 1),))))])
+    winner = (other / "20260601T02Z.pmtiles").read_bytes()
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0])))])
+    final = root / "20260601T02Z.pmtiles"
+    _two_machine_create(monkeypatch, final, winner)
+    w = _whole(root)
+    msg = w.write(iter(steps([2])))
+    monkeypatch.undo()
+    w.commit([msg])
+    rec = S.recorded_steps(str(root))["20260601T02Z"]
+    on_disk = S.pmtiles_step(str(final))
+    assert on_disk["write"] == o.write_id
+    assert (rec["bounds"], rec["maxzoom"]) == (on_disk["bounds"], on_disk["maxzoom"])
+    st = os.stat(final)
+    assert rec["sig"] == [st.st_size, st.st_mtime_ns]
+
+
+def test_a_failed_copy_never_removes_the_step_another_machine_put_there(
+    tmp_path, monkeypatch
+):
+    other = tmp_path / "other"
+    o = _whole(other)
+    o.commit([o.write(iter(steps([2])))])
+    winner = (other / "20260601T02Z.pmtiles").read_bytes()
+    root = tmp_path / "s"
+    final = root / "20260601T02Z.pmtiles"
+    w = _whole(root)
+    os.makedirs(root, exist_ok=True)
+    _two_machine_create(monkeypatch, final, winner, fail=True)
+    with pytest.raises(OSError, match="part way"):
+        w.write(iter(steps([2])))
+    monkeypatch.undo()
+    assert final.read_bytes() == winner
+
+
+def test_a_write_that_publishes_after_the_step_it_wrote_was_replaced_records_the_file_there(
+    tmp_path,
+):
+    """A wrote step 02. B, on another machine, wrote the same step after A's file landed and published first. A's publish
+    then records B's file, the one on disk, not the archive A meant to write."""
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0])))])
+    a = _whole(root)
+    a_msg = a.write(iter(steps([2])))
+    b = _whole(root)
+    b.commit([b.write(iter(steps([2], tiles=((3, 1, 1),))))])
+    a.commit([a_msg])
+    rec = S.recorded_steps(str(root))["20260601T02Z"]
+    on_disk = S.pmtiles_step(str(root / "20260601T02Z.pmtiles"))
+    assert on_disk["write"] == b.write_id
+    assert (rec["bounds"], rec["maxzoom"]) == (on_disk["bounds"], on_disk["maxzoom"])

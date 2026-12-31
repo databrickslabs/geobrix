@@ -496,6 +496,37 @@ def _signed(got: dict, path: str) -> dict:
     return {**got, "sig": [st.st_size, st.st_mtime_ns]}
 
 
+def _read_back(got: dict, path: str) -> dict:
+    """The step at ``path`` as the file is now, with its size and modification time. Another machine's write of the same
+    new step can land on a Volume after this one's (an exclusive create holds on one machine only), so publish records
+    the file that won, not the one this task meant to write. The header is read between two stats that agree, so the
+    extent and the ``sig`` are of one file. ``got`` (this task's archive) is the fallback when no read settles.
+    """
+    from databricks.labs.gbx.tiles import _series as S
+
+    for _ in range(3):
+        a = os.stat(path)
+        info = S.pmtiles_step(path)
+        b = os.stat(path)
+        sig = [b.st_size, b.st_mtime_ns]
+        if info is not None and [a.st_size, a.st_mtime_ns] == sig:
+            return {**info, "sig": sig}
+    return _signed(got, path)
+
+
+def _stamp(path: str) -> Optional[str]:
+    """The write stamp in the metadata of the PMTiles file at ``path``, also of one cut short (the metadata comes before
+    the tiles); None when it cannot be read."""
+    from pmtiles.reader import MmapSource, Reader
+
+    try:
+        with open(path, "rb") as fh:
+            meta = Reader(MmapSource(fh)).metadata()
+        return (meta.get("gbx:time") or {}).get("write")
+    except Exception:  # noqa: BLE001 - too short for its metadata, or no PMTiles file
+        return None
+
+
 class _LocalStage:
     """The local disk a series write holds at once. A step whose archive is a quarter of the budget or less is assembled
     here, many at a time up to the budget (a thread waits for room); a bigger one is assembled on the Volume, so the local
@@ -892,7 +923,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
                     finally:
                         if os.path.exists(local):
                             os.remove(local)
-                return tok, _counted(counter, _signed(got, final))
+                return tok, _counted(counter, _read_back(got, final))
             # a step too big for the local disk is assembled on the Volume, under a temporary name, then moved
             partial = self._partial(tok, tag)
             try:
@@ -902,7 +933,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
             finally:
                 if os.path.exists(partial):
                     os.remove(partial)
-            return tok, _counted(counter, _signed(got, final))
+            return tok, _counted(counter, _read_back(got, final))
 
         return dict(S.pmap(build, sorted(by_step.items())))
 
@@ -932,13 +963,32 @@ class PMTilesSeriesWriter(DataSourceWriter):
                 if out.tell() != size:
                     raise OSError(f"{final}: wrote {out.tell()} of {size} bytes")
         except BaseException:
-            try:
-                os.remove(
-                    final
-                )  # only this write made it: the exclusive create succeeded
-            except OSError:
-                pass
+            # the exclusive create holds on one machine only: another machine's write of this step may have landed since,
+            # so the file goes only when it is this write's (see ``_ours``)
+            if self._ours(final, local):
+                try:
+                    os.remove(final)
+                except OSError:
+                    pass
             raise
+
+    def _ours(self, final: str, local: str) -> bool:
+        """Whether the file at ``final`` is this write's: it carries this write's stamp, or it is no complete step and its
+        bytes are the start of this write's archive ``local`` (so no other write's archive landed there whole).
+        """
+        from databricks.labs.gbx.tiles import _series as S
+
+        if _stamp(final) == self.write_id:
+            return True
+        if S.pmtiles_step(final) is not None:
+            return False
+        try:
+            with open(final, "rb") as fh:
+                there = fh.read()
+            with open(local, "rb") as fh:
+                return fh.read(len(there)) == there
+        except OSError:
+            return False
 
     def _replace_step(self, partial: str, final: str, tok: str, recheck=None) -> None:
         """Move the whole archive ``partial`` over ``final``. A guard stays while a step the root may name is replaced,

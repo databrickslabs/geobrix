@@ -23,7 +23,7 @@ when the step has run past the upper bound of ``expected``:
 >>> with step("Exporting the series", expected="1 to 5 min", status=series_status(root)):
 ...     gbx_tiles_to_pmtiles(spark, table, root, time="all")
 ... Exporting the series (expect 1 to 5 min)
-...     still running (Exporting the series): 3 min 9 s - Spark: stage 156, 8 of 32 tasks, 8 running, 66.3 MB read; 2,919 of 8,760 steps written, 140.0 MB, ~6 min left
+...     still running (Exporting the series): 3 min 9 s - Spark: stage 156, 8 of 32 tasks, 8 running, 66.3 MB read; 2,919 of 8,760 steps written, 140.0 MB, ~6 min to the last step, then the root
 ...     still running (Exporting the series): 6 min 25 s (past the expected 1 to 5 min) - Spark: stage 155, 0 of 2 tasks, 66.3 MB read; 8,760 of 8,760 steps written, 417.2 MB, writing the root
 """
 
@@ -512,6 +512,17 @@ def export_phase(root: str, name: str) -> None:
     _write_export(root, doc)
 
 
+def export_waiting(root: str, on: bool) -> None:
+    """Mark that the export under ``root`` is waiting on another write's publish to the same series (``on``), or no longer
+    is. The status line says so, with how long it has waited. No error when no export is recorded.
+    """
+    doc = read_export(root)
+    if doc is None or bool(doc.get("waiting")) == bool(on):
+        return
+    doc["waiting"] = bool(on)
+    _write_export(root, doc)
+
+
 def export_finished(root: str) -> None:
     """Remove the record :func:`export_started` wrote, and the counts of its tasks (no error when they are not there)."""
     try:
@@ -582,12 +593,16 @@ def series_status(root: str, now: Callable[[], float] = time.time) -> Callable[[
     ``gbx_tiles_to_folder``) into ``root``.
 
     Each call reads the export's record and lists the folder, and returns for example
-    ``"1,204 of 8,760 steps written, 3.1 GB, ~14 min left"``. It counts the steps this export has created (names the root did not hold when it began), so a step an
-    append replaces is not counted. The time left comes from the steps counted since the first call that saw one, over
-    the time since then, once that is five steps and 20 seconds (``~14 min left``). Before that it is ``about``: all the
-    steps done over the time since ``series_status`` was called: the gathering of the tiles is in it, the root write is not. Every
-    time is this process's clock. A step counts once its file has not changed for a few seconds, so one still being
-    written is not counted. No Spark call.
+    ``"1,204 of 8,760 steps written, 3.1 GB, ~14 min to the last step, then the root"``. It counts the steps this export
+    has created (names the root did not hold when it began), so a step an append replaces is not counted. The time comes
+    from the steps counted since the first call that saw one, over the time since then, once that is five steps and 20
+    seconds (``~14 min``). Before that it is ``about``: all the steps done over the time since ``series_status`` was
+    called, so the gathering of the tiles is in it. Either is the time to the last step; the root is written after it,
+    and the line says so. Every time is this process's clock. A step counts once its file has not changed for a few
+    seconds, so one still being written is not counted. No Spark call.
+
+    While the export waits on another write's publish to the same series, the line ends with ``waiting 12 s on another
+    write's publish`` (the time since a call first saw it wait).
 
     A Volume answers a ``stat`` in tens of milliseconds, and a beat may find thousands of new steps, so a call stats
     at most ``STAT_PER_CALL`` of them. The others count once their name has been listed for a few seconds, and the
@@ -629,6 +644,9 @@ class _StepCount:
         self.created = (
             now()
         )  # made as the step starts: the first beat's rate runs from here
+        self.waiting: Optional[float] = (
+            None  # this clock when a beat first saw the export waiting on another write
+        )
 
     def _new_names(self, rec: dict, pm: bool, clock: float) -> list:
         try:
@@ -728,19 +746,25 @@ class _StepCount:
             text += f", {size}"
         # The rate is the steps counted since this status first saw a count, over the time of this process's own clock
         # since then; a rate from a few steps in a few seconds is a guess, so it waits for enough of both. Until then the
-        # time left is ``about``: every step done over the time since the status was made (the gathering of the tiles is in
-        # it, the root written after the last step is not). Both come from this process's clock alone.
+        # time is ``about``: every step done over the time since the status was made (the gathering of the tiles is in
+        # it). Both are the time to the last step: the root is written after it, so the line says so. Both come from
+        # this process's clock alone.
         c0, d0 = self.mark
         if done < total:
             if done - d0 >= ETA_MIN_STEPS and clock - c0 >= ETA_MIN_SECONDS:
-                text += (
-                    f", ~{_approx((total - done) * (clock - c0) / (done - d0))} left"
-                )
+                left = (total - done) * (clock - c0) / (done - d0)
+                text += f", ~{_approx(left)} to the last step, then the root"
             elif clock - self.created >= 1.0:
                 left = (total - done) * (clock - self.created) / done
-                text += f", about {_approx(left)} left"
+                text += f", about {_approx(left)} to the last step, then the root"
         if phase == PHASE_ROOT:
             text += f", {phase}"
+        if rec.get("waiting"):
+            if self.waiting is None:
+                self.waiting = clock
+            text += f", waiting {format_elapsed(clock - self.waiting)} on another write's publish"
+        else:
+            self.waiting = None
         return text
 
     def _from_listing(self, rec: dict, phase: str, clock: float):

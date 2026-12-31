@@ -396,7 +396,8 @@ def _bounds(plan) -> list[float] | None:
 def _union_bounds(bounds: list[float] | None, recorded) -> list[float] | None:
     """``bounds`` ([w, s, e, n], EPSG:4326) widened to the box of ``recorded``, the extent a pyramid held before an
     append (``{"crs", "bbox"}``, in any CRS; ``_geozarr.extent_box_in`` moves it). An extent that cannot be read is
-    left out, as the descriptor's union leaves it out, so the row and the descriptor agree.
+    left out, as the descriptor's union leaves it out. The row unions in EPSG:4326 and the descriptor in the
+    levels' CRS, so for a box recorded in another CRS the two agree to the precision of the CRS move.
     """
     from databricks.labs.gbx.zarr._geozarr import extent_box_in
 

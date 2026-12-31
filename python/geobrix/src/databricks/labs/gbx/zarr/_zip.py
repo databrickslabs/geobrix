@@ -10,9 +10,10 @@ An entry is read in one of three forms. A zero-argument callable returns the byt
 ``INLINE`` bytes; these are read ahead on a thread pool while the writer is busy with the entry before,
 and the read-ahead is bounded by the memory budget (``_read._budget_bytes``). A ``Streamed`` object (a
 size and a function returning an iterator of parts) and a local file path (a ``str``) are written part by
-part in turn, so an object of any size is never in memory whole. Zip64 is forced for an entry of unknown
-size or one near the 4 GiB mark of the classic format (``force_zip64``); ``zipfile`` raises for a stored
-entry that outgrows the format without it.
+part in turn, so an object of any size is never in memory whole. Zip64 is forced (``force_zip64``) for
+every streamed entry and file path, whatever its size estimate, and for an inline entry from
+``zipfile.ZIP64_LIMIT``. That stdlib limit is 2 GiB less one byte, not 4 GiB: a stored entry above it that
+was not forced raises, so forcing costs 20 bytes and is the safe default.
 """
 
 from __future__ import annotations
@@ -31,9 +32,6 @@ __all__ = ["INLINE", "ZIP64_LIMIT", "Streamed", "local_entry", "write_zip"]
 ZIP64_LIMIT = 0xFFFFFFFF
 INLINE = 32 << 20  # objects up to this many bytes are read whole, on the pool
 _PART = 8 << 20  # bytes of a streamed entry written at a time
-_FORCE_AT = (
-    ZIP64_LIMIT // 2
-)  # an entry this big, or of a size that is only an estimate, takes Zip64
 
 
 class Streamed(NamedTuple):
@@ -119,14 +117,16 @@ def write_zip(
     """Write ``entries`` (``(name, reader)`` in the order given) as stored members of a zip; return
     ``(entries written, bytes of their content)``.
 
-    ``to`` is a path (opened ``"wb"`` and written as a stream) or a writable file object, which is never
-    seeked. ``reader`` is a zero-argument callable returning the bytes, a ``Streamed``, or the path of a local
+    ``to`` is a path (created with ``"xb"``: an existing file is never opened) or a writable file object,
+    which is never seeked (a seekable one is written through a view that refuses to). ``reader`` is a zero-argument callable returning the bytes, a ``Streamed``, or the path of a local
     file (streamed in 8 MiB parts). Callables are read ahead on ``threads`` pool threads; entries are always
     written in the order given. The caller owns a stream it passed; on an error nothing is cleaned up here.
     """
     if isinstance(to, (str, os.PathLike)):
-        with open(to, "wb") as f:
-            return write_zip(_Sequential(f), entries, threads=threads)
+        with open(to, "xb") as f:
+            return write_zip(f, entries, threads=threads)
+    if to.seekable():
+        to = _Sequential(to)
     n = size = 0
     window = _window(threads)
     source = iter(entries)
@@ -152,13 +152,11 @@ def write_zip(
                 fill()  # keep the pool busy while this one is written
                 if fut is not None:
                     data = fut.result()
-                    size += _put(z, name, (data,), len(data) > ZIP64_LIMIT)
+                    size += _put(z, name, (data,), len(data) >= zipfile.ZIP64_LIMIT)
                 elif isinstance(reader, Streamed):
-                    size += _put(z, name, reader.parts(), reader.size > _FORCE_AT)
+                    size += _put(z, name, reader.parts(), True)
                 else:
-                    size += _put(
-                        z, name, _parts_of(reader), os.path.getsize(reader) > _FORCE_AT
-                    )
+                    size += _put(z, name, _parts_of(reader), True)
                 n += 1
         except BaseException:
             for _, _, fut in ahead:

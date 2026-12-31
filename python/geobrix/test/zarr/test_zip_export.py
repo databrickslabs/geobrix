@@ -75,6 +75,16 @@ def test_zip_of_a_pyramid_reads_with_zipstore_and_gdal(spark_delta, tmp_path):
     )
 
 
+def _files(root):
+    return {
+        os.path.relpath(os.path.join(d, n), root)
+        .replace(os.sep, "/"): open(os.path.join(d, n), "rb")
+        .read()
+        for d, _, ns in os.walk(root)
+        for n in ns
+    }
+
+
 def test_zip_of_a_managed_table_pinned_to_a_version(spark_delta, drop, tmp_path):
     table, _, version = H.managed_cube(spark_delta, drop, tmp_path, hours=2)
     H.append_hours(spark_delta, table, hours=1)
@@ -83,6 +93,13 @@ def test_zip_of_a_managed_table_pinned_to_a_version(spark_delta, drop, tmp_path)
     g = zarr.open_group(zarr.storage.ZipStore(out, mode="r"), mode="r")
     assert g["mean_sea_level_pressure"].shape[0] == 2
     assert "proj:code" in g["mean_sea_level_pressure"].attrs  # GeoZarr as in a copy
+    # the objects are those of the pinned version: the zip equals a copy at that version, which is not the latest
+    pinned, latest = tmp_path / "pinned", tmp_path / "latest"
+    gbx_zarr_export(spark_delta, table, str(pinned), version_as_of=version)
+    gbx_zarr_export(spark_delta, table, str(latest))
+    with zipfile.ZipFile(out) as z:
+        zipped = {n: z.read(n) for n in z.namelist()}
+    assert zipped == _files(pinned) and zipped != _files(latest)
 
 
 def test_write_zip_streams_with_no_seek(tmp_path):
@@ -113,18 +130,131 @@ def test_write_zip_to_a_path_never_seeks(tmp_path):
         )  # data descriptors: the sizes follow the data
 
 
+class SparseSink(io.RawIOBase):
+    """A stream that cannot seek, over a file: an all-zero part becomes a hole, so a huge zip of zeros writes almost nothing."""
+
+    def __init__(self, f):
+        super().__init__()
+        self.f = f
+
+    def writable(self):
+        return True
+
+    def seekable(self):
+        return False
+
+    def tell(self):
+        raise OSError("no tell")
+
+    def write(self, b):
+        n = len(b)
+        if bytes(b).count(0) == n:
+            self.f.seek(n, 1)
+        else:
+            self.f.write(b)
+        return n
+
+    def finish(self):
+        self.f.truncate(self.f.tell())  # a hole at the end still counts toward the size
+        self.f.close()
+
+
+def _sparse_file(path, size):
+    with open(path, "wb") as f:  # no real bytes on disk
+        f.truncate(size)
+    return str(path)
+
+
+def _write_sparse(path, entries):
+    sink = SparseSink(open(path, "wb"))
+    try:
+        return _zip.write_zip(sink, entries)
+    finally:
+        sink.finish()
+
+
+def _gdal_size(path, name):
+    from osgeo import gdal
+
+    st = gdal.VSIStatL(f"/vsizip/{path}/{name}")
+    return None if st is None else st.size
+
+
+def _gdal_read(path, name, n):
+    from osgeo import gdal
+
+    f = gdal.VSIFOpenL(f"/vsizip/{path}/{name}", "rb")
+    try:
+        return gdal.VSIFReadL(1, n, f)
+    finally:
+        gdal.VSIFCloseL(f)
+
+
 def test_zip64_at_the_boundary(tmp_path):
-    big = tmp_path / "big.bin"
-    with open(big, "wb") as f:  # a sparse file just over 4 GiB: no real bytes on disk
-        f.truncate(_zip.ZIP64_LIMIT + 10)
+    """Just over 4 GiB, then a small entry at an offset past 4 GiB: written to a sparse sink, read back by zipfile and GDAL."""
+    pytest.importorskip("osgeo")
+    big = _sparse_file(tmp_path / "big.bin", _zip.ZIP64_LIMIT + 10)
     path = tmp_path / "z.zip"
-    with open(path, "wb") as raw:
-        _zip.write_zip(NoSeek(raw), [("big", str(big)), ("small", lambda: b"ok")])
+    _write_sparse(path, [("big", big), ("small", lambda: b"ok")])
     with zipfile.ZipFile(path) as z:
         assert (
             z.getinfo("big").file_size == _zip.ZIP64_LIMIT + 10
             and z.read("small") == b"ok"
         )
+        assert z.getinfo("small").header_offset > _zip.ZIP64_LIMIT
+    assert (
+        _gdal_size(path, "big") == _zip.ZIP64_LIMIT + 10
+        and _gdal_read(path, "small", 2) == b"ok"
+    )
+    assert os.stat(path).st_blocks * 512 < 64 << 20  # almost nothing was written
+
+
+def test_zip64_between_two_and_four_gib(tmp_path):
+    """Between the stdlib's 2 GiB limit and 4 GiB a stored entry needs Zip64 however the size was estimated."""
+    pytest.importorskip("osgeo")
+    size = 5 << 29  # 2.5 GiB
+    part = bytes(8 << 20)
+    entries = [
+        ("file", _sparse_file(tmp_path / "f.bin", size)),
+        (
+            "short_estimate",
+            _zip.Streamed(10, lambda: iter([part] * (size // len(part)))),
+        ),
+        ("small", lambda: b"ok"),
+    ]
+    path = tmp_path / "z.zip"
+    assert _write_sparse(path, entries) == (3, 2 * size + 2)
+    with zipfile.ZipFile(path) as z:
+        assert (
+            z.getinfo("file").file_size == size
+            and z.getinfo("short_estimate").file_size == size
+        )
+        assert z.read("small") == b"ok"
+    assert (
+        _gdal_size(path, "short_estimate") == size
+        and _gdal_read(path, "small", 2) == b"ok"
+    )
+
+
+def test_a_streamed_entry_is_zip64_in_a_real_file_whatever_its_estimate(tmp_path):
+    """Cheap end to end over a real file: an entry that says 3 GiB and holds 5 bytes, read by zipfile and GDAL."""
+    pytest.importorskip("osgeo")
+    path = tmp_path / "z.zip"
+    _zip.write_zip(
+        str(path),
+        [("s", _zip.Streamed(3 << 30, lambda: iter([b"hello"]))), ("t", lambda: b"x")],
+    )
+    with zipfile.ZipFile(path) as z:
+        assert z.read("s") == b"hello" and z.read("t") == b"x"
+    assert _gdal_read(path, "s", 5) == b"hello"
+
+
+def test_write_zip_never_opens_an_existing_file(tmp_path):
+    path = tmp_path / "there.zip"
+    path.write_bytes(b"mine")
+    with pytest.raises(FileExistsError):
+        _zip.write_zip(str(path), [("a", lambda: b"1")])
+    assert path.read_bytes() == b"mine"
 
 
 def test_a_failure_removes_the_partial_file(spark_delta, tmp_path, monkeypatch):
@@ -174,10 +304,6 @@ def test_v2_source_with_geozarr_true_is_refused(spark_delta, drop, tmp_path):
         )
 
 
-def _files(root):
-    return {os.path.relpath(os.path.join(d, n), root).replace(os.sep, "/"): open(os.path.join(d, n), "rb").read() for d, _, ns in os.walk(root) for n in ns}  # fmt: skip
-
-
 @pytest.mark.parametrize("kind", ["managed", "registered_v2"])
 @pytest.mark.parametrize("inline", [None, 1])
 def test_a_zip_holds_what_a_copy_holds(
@@ -204,3 +330,77 @@ def test_a_zip_holds_what_a_copy_holds(
         "entries": len(zipped),
         "bytes": sum(map(len, zipped.values())),
     }
+
+
+def test_a_zip_that_cannot_be_removed_after_a_failure_says_so(
+    spark_delta, tmp_path, monkeypatch
+):
+    from databricks.labs.gbx.zarr.errors import ZarrError
+
+    pyr = str(tmp_path / "p.zarr")
+    gbx_zarr_pyramid(
+        spark_delta,
+        str(H.era5_box_store(tmp_path / "s.zarr", hours=1)),
+        pyr,
+        tms="native",
+    )
+    out = str(tmp_path / "x.zip")
+    real = os.unlink
+
+    def stuck(p, *a, **k):
+        if str(p) == out:
+            raise PermissionError("busy")
+        return real(p, *a, **k)
+
+    monkeypatch.setattr(
+        _zip, "_read_object", lambda *a: (_ for _ in ()).throw(OSError("gone"))
+    )
+    monkeypatch.setattr(os, "unlink", stuck)
+    with pytest.raises(ZarrError, match="could not be removed") as e:
+        gbx_zarr_export(spark_delta, pyr, out, method="zip")
+    assert (
+        out in e.value.fix
+        and "Fix:" in str(e.value)
+        and isinstance(e.value.__cause__, OSError)
+    )
+    monkeypatch.undo()
+    assert zipfile.is_zipfile(
+        out
+    )  # the truncated zip is still there, which is why it must be said
+    os.unlink(out)
+
+
+def test_a_file_that_appears_after_the_check_is_not_clobbered_or_removed(
+    spark_delta, tmp_path, monkeypatch
+):
+    from databricks.labs.gbx.zarr import _export
+
+    pyr = str(tmp_path / "p.zarr")
+    gbx_zarr_pyramid(
+        spark_delta,
+        str(H.era5_box_store(tmp_path / "s.zarr", hours=1)),
+        pyr,
+        tms="native",
+    )
+    out = tmp_path / "x.zip"
+    out.write_bytes(b"theirs")
+    monkeypatch.setattr(
+        _export, "_check_zip_target", lambda *a: None
+    )  # the check passed a moment ago
+    with pytest.raises(ValueError, match="exists"):
+        gbx_zarr_export(spark_delta, pyr, str(out), method="zip")
+    assert out.read_bytes() == b"theirs"
+
+
+def test_a_zip_inside_the_store_it_snapshots_is_refused(spark_delta, tmp_path):
+    pyr = tmp_path / "p.zarr"
+    gbx_zarr_pyramid(
+        spark_delta,
+        str(H.era5_box_store(tmp_path / "s.zarr", hours=1)),
+        str(pyr),
+        tms="native",
+    )
+    for inside in (pyr / "snap.zip", pyr / "3" / "snap.zip"):
+        with pytest.raises(ValueError, match="lies inside the store.*Fix:"):
+            gbx_zarr_export(spark_delta, str(pyr), str(inside), method="zip")
+        assert not inside.exists()

@@ -782,6 +782,22 @@ def _document_entries(docs: dict[str, bytes]) -> list[tuple]:
     return [(k, lambda raw=docs[k]: raw) for k in [*nested, *roots]]
 
 
+def _remove_partial(path: str, to: str, cause: BaseException) -> None:
+    """Remove the file a failed zip write left. A failed write still closes the zip with a central directory,
+    so the file reads as a good, shorter snapshot: when it cannot be removed that is said, not hidden.
+    """
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise ZarrError(
+            f"the zip snapshot failed ({type(cause).__name__}: {cause}) and the partial file {to} could not "
+            f"be removed ({exc}); it opens as a valid zip that holds only some of the objects",
+            fix=f"remove {to} by hand before anything reads it, then export again to a new path",
+        ) from cause
+
+
 def _zip_export(spark, source: str, to: str, path: str, version_as_of, geozarr) -> dict:
     """``method="zip"``: the entries are listed and the documents made before the file is opened, so a refusal
     leaves nothing behind; an error while writing removes the partial file."""
@@ -810,16 +826,30 @@ def _zip_export(spark, source: str, to: str, path: str, version_as_of, geozarr) 
             objects = iter(_table_entries(src, units, stores))
         else:
             src = _open_source(spark, source, "path", version_as_of, None)
+            here = os.path.realpath(os.path.dirname(path) or ".")
+            if _within(here, os.path.realpath(src.root)):
+                raise ValueError(
+                    f"{to} lies inside the store {source}, and the snapshot would list itself. "
+                    "Fix: pass a path outside the store, such as a sibling directory."
+                )
             geo = _geozarr_attributes(src, geozarr)
             docs = _documents(store_documents(dict(src.metas)), geo)
             objects = _plain_entries(src.root)
         entries = itertools.chain(objects, _document_entries(docs))
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         try:
-            entries_n, size = _zip.write_zip(path, entries, threads=_ZIP_THREADS)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(path)
+            raw = open(
+                path, "xb"
+            )  # a file that appeared since the check is never touched
+        except FileExistsError as exc:
+            raise ValueError(
+                f"{to} exists. Fix: pass a new path; a snapshot is never overwritten."
+            ) from exc
+        try:
+            with raw:
+                entries_n, size = _zip.write_zip(raw, entries, threads=_ZIP_THREADS)
+        except BaseException as exc:
+            _remove_partial(path, to, exc)
             raise
     finally:
         for store in stores:

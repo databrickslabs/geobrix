@@ -488,6 +488,7 @@ def ai_search_query(index, text, vector, h3_ring, family=None, provider=None, k=
         filters=filters,
         num_results=int(k),
         query_type=mode,
+        disable_notice=True,
         **kwargs,
     )
     cols = [c["name"] for c in res["manifest"]["columns"]]
@@ -550,7 +551,7 @@ def ai_search_ensure(client, endpoint, index_name, source_table, dim=1024, resyn
     t0, waited = time.time(), 0
     while True:
         try:
-            index.similarity_search(query_vector=[0.0] * int(dim), columns=["poi_key"], num_results=1, query_type="ann")
+            index.similarity_search(query_vector=[0.0] * int(dim), columns=["poi_key"], num_results=1, query_type="ann", disable_notice=True)
             break
         except Exception as exc:  # noqa: BLE001 - only "not ready" means "wait"
             if "not ready" not in str(exc).lower() or waited >= ready_wait_s:

@@ -606,6 +606,13 @@ def test_ai_search_query_sends_text_vector_and_the_h3_ring_as_a_hybrid_query():
     assert [h["poi_id"] for h in hits] == [-5000000000000000005, 6] and hits[0]["score"] == 0.9 and "reranker" not in kw
 
 
+def test_ai_search_query_asks_the_service_for_no_notice_on_each_call():
+    """Without it every query prints the service's notice, thousands of lines in a batch run."""
+    idx = FakeIndex()
+    engines.ai_search_query(idx, "x", [0.0], ["89a"])
+    assert idx.kwargs["disable_notice"] is True
+
+
 def test_ai_search_query_filters_to_the_family_and_leaves_the_query_provider_out():
     idx = FakeIndex()
     engines.ai_search_query(idx, "x", [0.0], ["89a"], family="fuel", provider="osm")

@@ -83,6 +83,19 @@ A long step is easy to mistrust when the line only counts minutes. Each `still r
 ...     still running (Exporting the series): 6 min 25 s (past the expected 1 to 5 min) - Spark: stage 155, 0 of 2 tasks, 66.3 MB read; 8,760 of 8,760 steps written, 417.2 MB, writing the root
 ```
 
+#### Two exports to one root
+
+Two exports can write to one series root at the same time. Each keeps its own record file, `.gbx-export-progress.<id>.json`. With no `export=`, `series_status(root)` follows the export that began last. Pass `export=` the id in a record's file name to follow another. Since 0.6.2, `series_status` takes `export=`.
+
+<CodeFromTest
+  code={progressExamples}
+  language="python"
+  title="Follow one of two exports to one root"
+  source="docs/tests/python/api/progress_examples.py"
+  testFile="docs/tests/python/api/test_progress_examples.py"
+  functionName="series_status_two_exports_example"
+/>
+
 ### When the block fails
 
 The end line reads `failed after` with the time spent. The error then goes on up as usual.

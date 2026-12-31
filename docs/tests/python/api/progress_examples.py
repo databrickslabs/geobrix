@@ -32,6 +32,20 @@ def step_status_example():
     return json.load(open(os.path.join(root, ".gbx-export-progress.json")))["total"]
 
 
+def series_status_two_exports_example():
+    """Two exports write to one series root at once: name the one whose status you want."""
+    import tempfile
+
+    from databricks.labs.gbx.progress import export_started, series_status
+
+    root = tempfile.mkdtemp()
+    export_started(root, 10, "pmtiles", export="bb000001")  # the first export: 10 steps
+    export_started(root, 20, "pmtiles", export="bb000002")  # the second export began last: 20 steps
+    newest = series_status(root)()  # no export=: follows the export that began last
+    first = series_status(root, export="bb000001")()  # export=: follows that export
+    return newest, first
+
+
 def step_failure_example():
     """A step that fails prints how long it ran, then the error goes on up."""
     from databricks.labs.gbx.progress import step

@@ -228,6 +228,10 @@ SELECT *,
        gbx_rst_boundingbox(tile) AS bbox
 FROM main.geobrix.rasters"""
 
+# Collect first, then transform in the outer SELECT. transform(collect_list(time), ...) in one SELECT fails on a warehouse.
+UC_TRANSFORM_SUBQUERY_SQL = """SELECT transform(times, t -> main.geobrix.gbx_tiles_time_token(t, 'PT1H')) AS tokens
+FROM (SELECT collect_list(time) AS times FROM main.geobrix.steps)"""
+
 # A small raster file (up to 64 MiB) becomes a tile with read_files and gbx_rst_fromcontent. No session is needed.
 UC_READ_FILES_SQL = """SELECT path,
        main.geobrix.gbx_rst_fromcontent(content, 'GTiff') AS tile

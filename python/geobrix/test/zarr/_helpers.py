@@ -799,6 +799,95 @@ def era5_box_store(path, hours=6, lon0=-100.0, nx=100):
     return path
 
 
+# --- a global 0..360 grid (the longitude wrap tests) -------------------------------------
+
+
+def global_0_360_store(path, *, steps=1, deg=1.0, variables=("t",), noisy=False):
+    """A v3 store with ``variables`` (float32, NaN fill) over ``(time, latitude, longitude)`` of the whole globe at
+    ``deg`` degrees: latitude centres run north to south, longitude centres ``deg / 2 .. 360 - deg / 2`` (0..360, so
+    stored longitudes pass 180). The value is ``cos(lat) * (1 + 0.1 sin(lon)) + k`` for step ``k``, a field that is
+    continuous across 180 and across the stored seam at 0 / 360. ``noisy`` adds noise and gives each step its own NaN
+    mask (about 10 % of the cells a step), so a cut of the work shows in the bytes."""
+    import zarr
+
+    ny, nx = round(180 / deg), round(360 / deg)
+    g = zarr.open_group(str(path), mode="w", zarr_format=3)
+    t = g.create_array("time", shape=(steps,), chunks=(steps,), dtype="i8", dimension_names=("time",),
+                       attributes={"units": "hours since 2021-08-26T00:00:00", "calendar": "standard"})  # fmt: skip
+    t[:] = np.arange(steps)
+    lat = 90.0 - deg / 2 - deg * np.arange(ny)
+    lon = deg / 2 + deg * np.arange(nx)
+    for name, vals, units in (
+        ("latitude", lat, "degrees_north"),
+        ("longitude", lon, "degrees_east"),
+    ):
+        a = g.create_array(name, shape=vals.shape, chunks=vals.shape, dtype="f8", dimension_names=(name,), attributes={"units": units})  # fmt: skip
+        a[:] = vals
+    field = (
+        np.cos(np.radians(lat))[:, None] * (1 + 0.1 * np.sin(np.radians(lon)))[None, :]
+    )
+    rng = np.random.default_rng(5)
+    for name in variables:
+        data = field[None] + np.arange(steps)[:, None, None]
+        if noisy:
+            data = data + 0.5 * rng.random(data.shape)
+            for k in range(steps):
+                data[k][rng.random(data.shape[1:]) < 0.1 * (k + 1)] = np.nan
+        v = g.create_array(name, shape=(steps, ny, nx), chunks=(1, min(ny, 90), min(nx, 180)), dtype="f4",
+                           fill_value=float("nan"), dimension_names=("time", "latitude", "longitude"))  # fmt: skip
+        v[:] = data.astype("f4")
+    return path
+
+
+def rolled_minus180(path, name="t"):
+    """``(array, transform)`` of step 0 of ``name`` in the store at ``path`` rolled to longitudes -180..180 with numpy:
+    the reference a wrapped pyramid is compared with."""
+    import zarr
+
+    g = zarr.open_group(str(path), mode="r")
+    data = np.asarray(g[name][0])
+    lon, lat = np.asarray(g["longitude"][:]), np.asarray(g["latitude"][:])
+    first = int(np.argmax(lon > 180.0))
+    step = float(lon[1] - lon[0])
+    ystep = float(lat[0] - lat[1])
+    transform = (
+        step,
+        0.0,
+        float(lon[first]) - 360.0 - step / 2,
+        0.0,
+        -ystep,
+        float(lat[0]) + ystep / 2,
+    )
+    return np.roll(data, -first, axis=1), transform
+
+
+def reference_web_warp(grid, z):
+    """``rasterio.warp.reproject`` (average) of ``grid = (array, transform)``, EPSG:4326 cells, onto the WebMercatorQuad
+    level of zoom ``z`` that ``_tms.tile_levels`` lays out for it."""
+    from rasterio.warp import Resampling, reproject
+
+    from databricks.labs.gbx.core.crs import resolve_crs
+    from databricks.labs.gbx.zarr import _tms
+
+    array, transform = grid
+    lv = _tms.tile_levels(
+        "WebMercatorQuad", "EPSG:4326", transform, array.shape, max_zoom=z
+    )[0]
+    out = np.full(lv.shape, np.nan, "f4")
+    reproject(
+        array.astype("f4"),
+        out,
+        src_transform=rasterio.Affine(*transform),
+        src_crs=resolve_crs("EPSG:4326"),
+        dst_transform=lv.transform_affine,
+        dst_crs=resolve_crs(lv.crs),
+        resampling=Resampling.average,
+        src_nodata=float("nan"),
+        dst_nodata=float("nan"),
+    )
+    return out
+
+
 def categorical_store(path, fill=255, *, flags=True, fill_attr=True, zarr_fill=None):
     """``land_cover`` (uint8) over ``(latitude 30..20, longitude -95..-85)`` at 0.25 degrees: classes 1 to 4 in
     10 x 10 blocks and ``fill`` in the first five rows. ``flags`` adds CF ``flag_values``, ``fill_attr`` the CF

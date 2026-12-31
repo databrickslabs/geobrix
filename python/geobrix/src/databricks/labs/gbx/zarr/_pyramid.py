@@ -329,7 +329,7 @@ class PyramidPlan:
     ``positions[time_dim]``. ``src_transform`` is the geotransform ``(a, b, c, d, e, f)`` of the selected source
     cells, ``src_shape`` their ``(rows, columns)``.
     ``dtypes``, ``fills``, ``missing`` and ``stored`` are the ``level_rules`` of each variable, ``attrs`` the source
-    attributes its levels keep, ``kinds`` and ``labels`` describe each non-spatial dimension for the descriptor,
+    attributes its levels keep, ``kinds``, ``labels`` and ``durations`` describe each non-spatial dimension for the descriptor,
     ``coord_paths`` are the source arrays that label them, ``flag`` is ``use_zarr_fill_value_as_mask`` and ``access``
     is what the tasks read the source with.
     """
@@ -357,6 +357,7 @@ class PyramidPlan:
     attrs: dict[str, dict] = field(default_factory=dict)
     kinds: dict[str, str] = field(default_factory=dict)
     labels: dict[str, list] = field(default_factory=dict)
+    durations: dict[str, list] = field(default_factory=dict)
     coord_paths: dict[str, str | None] = field(default_factory=dict)
     flag: bool | None = None
 
@@ -535,17 +536,25 @@ def _spatial_range(axis, dim: str, cpath, coords) -> tuple[int, int]:
     return ranges[0]
 
 
-def _source_grid(meta, ydim, xdim, axis_of, by_dim, coords):
+def _source_grid(meta, ydim, xdim, axis_of, by_dim, coords, wrap: bool = False):
     """``(src_transform, src_shape, ypos, xpos)`` of the selected cells of a regular grid: the rasterio
     geotransform, the shape, and the source index of each row (north to south) and column (west to east).
+
+    With ``wrap`` the longitudes are put into -180..180 (``_tms.wrap_longitudes``): the transform and shape are those
+    of the wrapped grid, and ``xpos`` lists the stored column of each wrapped column, so a 0..360 axis rolls and a
+    selection across its stored seam is one run.
     """
-    from databricks.labs.gbx.zarr import _tiles
+    from databricks.labs.gbx.zarr import _tiles, _tms
 
     ya, yb = _spatial_range(axis_of[ydim], ydim, by_dim[ydim], coords)
-    xa, xb = _spatial_range(axis_of[xdim], xdim, by_dim[xdim], coords)
+    xaxis = axis_of[xdim]
+    # a selection across the stored seam is two ranges, the east arc (to the axis end) first
+    seam = wrap and len(xaxis.ranges) == 2 and xaxis.ranges[0][0] > xaxis.ranges[1][0]
+    if not seam:
+        xa, xb = _spatial_range(xaxis, xdim, by_dim[xdim], coords)
     cy, cx = np.asarray(coords[by_dim[ydim]]), np.asarray(coords[by_dim[xdim]])
     ylo, yhi = _tiles._selected_span(axis_of[ydim], cy.shape[0])
-    xlo, xhi = _tiles._selected_span(axis_of[xdim], cx.shape[0])
+    xlo, xhi = _tiles._selected_span(xaxis, cx.shape[0])
     grid = _tiles.affine_of(cy[ylo:yhi], cx[xlo:xhi])
     if grid is None:
         raise ZarrUnsupported(
@@ -554,26 +563,56 @@ def _source_grid(meta, ydim, xdim, axis_of, by_dim, coords):
             fix='regrid the source to a regular grid first, or read it with output="blocks"',
         )
     xstep, ystep = grid[1], -grid[5]
-    transform = (
-        xstep,
-        0.0,
-        float(cx[xa:xb].min()) - xstep / 2.0,
-        0.0,
-        -ystep,
-        float(cy[ya:yb].max()) + ystep / 2.0,
-    )
     # north to south, west to east: an axis stored the other way lists its cells backwards
-    ypos, xpos = np.arange(ya, yb, dtype=np.int64), np.arange(xa, xb, dtype=np.int64)
+    ypos = np.arange(ya, yb, dtype=np.int64)
     if not cy[ya] >= cy[yb - 1]:
         ypos = ypos[::-1].copy()
-    if not cx[xa] <= cx[xb - 1]:
-        xpos = xpos[::-1].copy()
-    return transform, (yb - ya, xb - xa), ypos, xpos
+    if seam:
+        xpos = _positions(xaxis)
+    else:
+        xpos = np.arange(xa, xb, dtype=np.int64)
+        if not cx[xa] <= cx[xb - 1]:
+            xpos = xpos[::-1].copy()
+    fixed = _tms.wrap_longitudes(cx[xpos], xstep) if wrap else None
+    if fixed is not None:
+        index, centres = fixed
+        xpos = xpos[index]
+        left = float(centres[0]) - xstep / 2.0
+        if _tiles.affine_of(cy[ylo:yhi], centres.astype(cx.dtype)) is None:
+            raise ZarrUnsupported(
+                f"the wrapped {xdim!r} coordinates of array {meta.name!r} are not a regular grid",
+                fix="select longitudes on one side of 180 with sel, or use tms='native'",
+            )
+    elif seam:
+        raise ZarrUnsupported(
+            f"the selection of {xdim!r} crosses the antimeridian, which no grid from -180 to 180 holds",
+            fix="select longitudes on one side of 180 with sel, or use tms='native'",
+        )
+    else:
+        left = float(cx[xa:xb].min()) - xstep / 2.0
+    transform = (xstep, 0.0, left, 0.0, -ystep, float(cy[ya:yb].max()) + ystep / 2.0)
+    return transform, (yb - ya, len(xpos)), ypos, xpos
+
+
+def _refuse_unwrapped(axis, cpath, coords) -> None:
+    """``wrap_longitude=False`` on a tile matrix set needs longitudes the set has: a column centred east of 180 is a
+    0..360 axis, which the web tile matrix sets do not use."""
+    if cpath is None or cpath not in coords or not axis.ranges:
+        return
+    lon = np.asarray(coords[cpath])[_positions(axis)].astype(np.float64)
+    step = abs(float(np.median(np.diff(lon)))) if lon.size > 1 else 0.0
+    if lon.size and float(lon.max()) > 180.0 + step * 1e-6:
+        raise ValueError(
+            "wrap_longitude=False keeps 0..360 longitudes, which web tile matrix sets do not use. "
+            "Fix: leave wrap_longitude unset; web tile matrix sets run from -180 to 180."
+        )
 
 
 def _describe_dims(nonspatial, role_of, by_dim, coords, positions):
-    """``(kinds, labels)`` of the non-spatial dimensions, for the descriptor."""
-    kinds, labels = {}, {}
+    """``(kinds, labels, durations)`` of the non-spatial dimensions, for the descriptor: each one's kind, the labels
+    or numbers of a number or label dimension, and the microseconds of each kept cell of a duration dimension.
+    """
+    kinds, labels, durations = {}, {}, {}
     for d in nonspatial:
         cpath = by_dim[d]
         held = (
@@ -584,7 +623,15 @@ def _describe_dims(nonspatial, role_of, by_dim, coords, positions):
         kinds[d] = _kind_of(role_of[d], held)
         if kinds[d] in ("number", "label"):
             labels[d] = (held if held is not None else positions[d]).tolist()
-    return kinds, labels
+        elif kinds[d] == "duration":
+            if held is None or held.dtype.kind != "m" or np.isnat(held).any():
+                raise ValueError(
+                    f"the lead dimension {d!r} does not decode to durations, so its lead times cannot be described. "
+                    "Fix: give its coordinate CF duration units (hours, minutes or seconds) and "
+                    "standard_name 'forecast_period', or pass roles= without 'lead' for it."
+                )
+            durations[d] = held.astype("timedelta64[us]").astype(np.int64).tolist()
+    return kinds, labels, durations
 
 
 def plan_pyramid(
@@ -622,6 +669,7 @@ def plan_pyramid(
     _read.check_access(access)
     _read.check_version_args(version_as_of, timestamp_as_of)
     _check_levels(tms, min_zoom, max_zoom, levels)
+    from databricks.labs.gbx.core.crs import resolve_crs
     from databricks.labs.gbx.zarr import _tiles
 
     _tiles.check_grid_crs(grid_crs)
@@ -697,12 +745,16 @@ def plan_pyramid(
     positions, steps = _steps_and_positions(
         nonspatial, axis_of, time_dim, by_dim, coords, time, retain
     )
+    wrap = (tms != "native") if wrap_longitude is None else bool(wrap_longitude)
+    geographic = bool(resolve_crs(src_crs).is_geographic)
+    if geographic and tms != "native" and not wrap:
+        _refuse_unwrapped(axis_of[xdim], by_dim[xdim], coords)
     src_transform, src_shape, ypos, xpos = _source_grid(
-        meta, ydim, xdim, axis_of, by_dim, coords
+        meta, ydim, xdim, axis_of, by_dim, coords, wrap and geographic
     )
     positions[ydim], positions[xdim] = ypos, xpos
 
-    # 6. the levels
+    # 6. the levels (of the wrapped grid when the longitudes were put into -180..180)
     if tms == "native":
         lvls = native_levels(src_crs, src_transform, src_shape, levels=levels)
     else:
@@ -710,15 +762,14 @@ def plan_pyramid(
             tms, src_crs, src_transform, src_shape, min_zoom=min_zoom, max_zoom=max_zoom
         )
 
-    # 7. the longitude wrap (the checks for a 0..360 grid come with the wrap itself)
-    wrap = (tms != "native") if wrap_longitude is None else bool(wrap_longitude)
-
     # 8. resampling, and each variable's dtype and fill
     how = resampling_for(names, {v: arrays[path_of[v]] for v in names}, resampling)
     rules = {v: level_rules(arrays[path_of[v]], how[v], flag) for v in names}
 
     # 9. what the descriptor says of each non-spatial dimension
-    kinds, labels = _describe_dims(nonspatial, role_of, by_dim, coords, positions)
+    kinds, labels, durations = _describe_dims(
+        nonspatial, role_of, by_dim, coords, positions
+    )
 
     return PyramidPlan(
         src=src,
@@ -751,6 +802,7 @@ def plan_pyramid(
         },
         kinds=kinds,
         labels=labels,
+        durations=durations,
         coord_paths={d: by_dim[d] for d in nonspatial},
         flag=flag,
     )
@@ -805,6 +857,9 @@ class _Build:
     # the source rows kept: start, stop and whether they run south to north
     ys: tuple[int, int, bool]
     xs: tuple[int, int, bool]
+    # the source column of each plan column, only for columns that are not one run of the source: a wrapped axis
+    # (a 0..360 axis rolled into -180..180, or a selection across its stored seam)
+    xcols: np.ndarray | None
     src_crs: str
     src_transform: tuple
     src_shape: tuple[int, int]
@@ -1023,8 +1078,10 @@ def _arrays(plan, shards, codecs, budget, slots) -> dict[tuple[str, str], _Array
 
 def _coordinate_arrays(plan) -> dict[str, tuple[dict, np.ndarray]]:
     """``{path: (document, values)}`` of every coordinate array of the pyramid: ``y`` and ``x`` of each level, the
-    grid mapping of a level that has one, and the non-spatial coordinates the source has (its stored values at
-    the kept positions, with its CF attributes)."""
+    grid mapping of a level that has one, and the non-spatial coordinates the source has, in every level group. A
+    time, duration or number coordinate is its stored values at the kept positions with its CF attributes (a duration
+    keeps its unit and ``standard_name: forecast_period``); a text-labelled one is an ``int32`` index with the kept
+    names in ``gbx:labels``."""
     from databricks.labs.gbx.core.crs import crs_to_wkt2, resolve_crs
     from databricks.labs.gbx.zarr._write import _v3_doc
 
@@ -1034,6 +1091,18 @@ def _coordinate_arrays(plan) -> dict[str, tuple[dict, np.ndarray]]:
         src, sorted({p for p in plan.coord_paths.values() if p})
     )
     for d, cpath in plan.coord_paths.items():
+        attrs = (
+            {}
+            if cpath is None
+            else {
+                k: x for k, x in src.arrays[cpath].attrs.items() if k not in _COORD_DROP
+            }
+        )
+        if plan.kinds[d] == "label":
+            # text labels are an int index and the names in order (`gbx:labels`), as `gbx_zarr_write` stores them
+            attrs["gbx:labels"] = [str(x) for x in plan.labels[d]]
+            found[d] = (np.arange(len(plan.labels[d]), dtype=np.int32), attrs)
+            continue
         if cpath is None or cpath not in stored:
             continue
         values = np.asarray(stored[cpath])[plan.positions[d]]
@@ -1042,9 +1111,6 @@ def _coordinate_arrays(plan) -> dict[str, tuple[dict, np.ndarray]]:
                 "coordinate %s of %s is not written: %s values", d, cpath, values.dtype
             )
             continue
-        attrs = {
-            k: x for k, x in src.arrays[cpath].attrs.items() if k not in _COORD_DROP
-        }
         found[d] = (values, attrs)
     out = {}
     for lv in plan.levels:
@@ -1296,24 +1362,53 @@ def _source_span(span: tuple[int, int, bool], lo: int, hi: int):
     return stop - hi, stop - lo, True
 
 
-def _source_box(b: _Build, v: str, lead_ranges, window):
-    """The box of the source array of ``v`` a unit reads, per source dimension: the run of its leading indices and
-    the window. Used to find the manifest rows a unit needs."""
+def _runs(pos) -> list[tuple[int, int, bool]]:
+    """``[(start, stop, flip)]``: the source indices ``pos`` as runs of consecutive indices, each ascending or (flip)
+    descending. A wrapped axis is two runs where it crosses the stored seam; every other window is one.
+    """
+    p = np.asarray(pos).tolist()
+    out, i = [], 0
+    while i < len(p):
+        j, step = i + 1, 0
+        if j < len(p) and abs(p[j] - p[i]) == 1:
+            step = p[j] - p[i]
+            while j < len(p) and p[j] - p[j - 1] == step:
+                j += 1
+        a, z = p[i], p[j - 1]
+        out.append((min(a, z), max(a, z) + 1, step < 0))
+        i = j
+    return out
+
+
+def _x_runs(b: _Build, lo: int, hi: int) -> list[tuple[int, int, bool]]:
+    """The source column runs ``(start, stop, flip)`` of plan columns ``[lo, hi)``, in plan order."""
+    if b.xcols is None:
+        return [_source_span(b.xs, lo, hi)]
+    return _runs(b.xcols[lo:hi])
+
+
+def _source_boxes(b: _Build, v: str, lead_ranges, window) -> list[tuple]:
+    """The boxes of the source array of ``v`` a unit reads, per source dimension: the run of its leading indices and
+    the window, a box for each run of source columns (two across the stored seam). Used to find the manifest rows a
+    unit needs."""
     r0, r1, c0, c1 = window
     ydim, xdim = b.dims[-2:]
-    box = []
-    for d in b.src_dims[v]:
-        if d == ydim:
-            lo, hi, _ = _source_span(b.ys, r0, r1)
-        elif d == xdim:
-            lo, hi, _ = _source_span(b.xs, c0, c1)
-        else:
-            k = b.dims.index(d)
-            a, z = lead_ranges[k]
-            pos = b.lead[d][a:z]
-            lo, hi = int(pos.min()), int(pos.max()) + 1
-        box.append((lo, hi))
-    return tuple(box)
+    out = []
+    for xlo, xhi, _ in _x_runs(b, c0, c1):
+        box = []
+        for d in b.src_dims[v]:
+            if d == ydim:
+                lo, hi, _ = _source_span(b.ys, r0, r1)
+            elif d == xdim:
+                lo, hi = xlo, xhi
+            else:
+                k = b.dims.index(d)
+                a, z = lead_ranges[k]
+                pos = b.lead[d][a:z]
+                lo, hi = int(pos.min()), int(pos.max()) + 1
+            box.append((lo, hi))
+        out.append(tuple(box))
+    return out
 
 
 # --- the units ------------------------------------------------------------------------
@@ -1358,7 +1453,7 @@ def _units(plan, b: _Build, i: int) -> list[_PUnit]:
                 "y": [y0, y1],
                 "x": [x0, x1],
             }
-            box = None
+            boxes = None
             if i == 0:
                 window = _source_window(b, lv, y0, y1, x0, x1)
                 if window is None:
@@ -1370,10 +1465,10 @@ def _units(plan, b: _Build, i: int) -> list[_PUnit]:
                     atoms = _atoms(b, arr, lv, y0, y1, x0, x1, width)
                     if not atoms:
                         continue
-                    box = _source_box(
+                    boxes = _source_boxes(
                         b, v, lead_ranges, _union([a.window for a in atoms])
                     )
-            pending.append((v, body, box))
+            pending.append((v, body, boxes))
     if i > 0 or plan.src.kind != "table":
         return [_PUnit(body) for _, body, _ in pending]
     by_var: dict[str, dict] = {}
@@ -1382,16 +1477,16 @@ def _units(plan, b: _Build, i: int) -> list[_PUnit]:
         keys = list(
             dict.fromkeys(
                 k
-                for pv, _, box in pending
+                for pv, _, boxes in pending
                 if pv == v
-                for k in keys_of_boxes(meta, [box])
+                for k in keys_of_boxes(meta, boxes)
             )
         )
         by_var[v] = plan.src.rows(meta, keys)
     out = []
-    for v, body, box in pending:
+    for v, body, boxes in pending:
         meta = plan.src.arrays[plan.paths[v]]
-        rows = rows_for_boxes(meta, [box], by_var[v])
+        rows = rows_for_boxes(meta, boxes, by_var[v])
         body["read"] = Unit(plan.paths[v], (), tuple(rows)).to_json()
         out.append(_PUnit(body))
     return out
@@ -1458,19 +1553,30 @@ def _leads(b: _Build, v: str, lead_ranges, batch: int):
 
 
 def _read_steps(b: _Build, reader, v: str, arr: _Array, pos, rest, window):
-    """The source cells of a run of steps and a window, decoded, as ``(steps, rows, columns)`` in plan order."""
+    """The source cells of a run of steps and a window, decoded, as ``(steps, rows, columns)`` in plan order. The
+    columns of a wrapped axis that cross the stored seam are read as two runs and joined in plan order, so the
+    window is the same array however it is cut."""
+    r0, r1, c0, c1 = window
+    parts = [
+        _read_run(b, reader, v, arr, pos, rest, (r0, r1), run)
+        for run in _x_runs(b, c0, c1)
+    ]
+    return parts[0] if len(parts) == 1 else np.concatenate(parts, axis=2)
+
+
+def _read_run(b: _Build, reader, v: str, arr: _Array, pos, rest, rows, cols):
+    """One run of source columns ``cols = (start, stop, flip)`` of ``_read_steps``."""
     from databricks.labs.gbx.zarr import _read as R
 
-    r0, r1, c0, c1 = window
     meta = b.reader.arrays[arr.path]
     ydim, xdim = b.dims[-2:]
     dims0 = b.dims[:-2]
     box, flips = [], {}
     for d in b.src_dims[v]:
         if d == ydim:
-            lo, hi, flips[d] = _source_span(b.ys, r0, r1)
+            lo, hi, flips[d] = _source_span(b.ys, *rows)
         elif d == xdim:
-            lo, hi, flips[d] = _source_span(b.xs, c0, c1)
+            lo, hi, flips[d] = cols
         elif dims0 and d == dims0[0]:
             lo, hi = int(pos[0]), int(pos[-1]) + 1
         else:
@@ -1762,6 +1868,7 @@ def _build_of(
         lead={d: plan.positions[d] for d in plan.dims[:-2]},
         ys=span(ydim),
         xs=span(xdim),
+        xcols=None if len(_runs(plan.positions[xdim])) == 1 else plan.positions[xdim],
         src_crs=plan.src_crs,
         src_transform=plan.src_transform,
         src_shape=plan.src_shape,
@@ -1877,8 +1984,20 @@ def gbx_zarr_pyramid(
       ``"bilinear"`` (the warp only; coarser levels average), or a dict of variable to name. An integer variable
       with ``nearest``, ``mode``, ``min`` or ``max`` keeps its dtype and fill; with ``average``, ``bilinear`` or
       ``sum`` its levels are float32. CF ``flag_values`` categories take ``mode`` or ``nearest`` only.
-    - ``roles``: a dict of dimension to role, overriding the CF-derived roles.
+    - ``roles``: a dict of dimension to role, overriding the CF-derived roles. Every non-spatial dimension is kept,
+      in source order, ahead of ``y`` and ``x``, with its coordinate (and CF attributes) in every level group. A
+      dimension of text labels is stored as an ``int32`` index with the names in ``gbx:labels``; a forecast lead is
+      kept as it is (an integer in its unit, ``standard_name: forecast_period``). ``gbx:cube`` lists each dimension
+      with its ``role`` and ``kind`` and, for members, scenarios and other labelled or numbered axes, its ``values``;
+      with a lead dimension it gives ``lead`` (the leads as ISO 8601 durations and their period) and, with run times
+      too, ``valid`` (the first and last valid time).
     - ``grid_crs``: the CRS of a grid whose store names none.
+    - ``wrap_longitude``: put longitudes into -180..180. The default is ``True`` for a tile matrix set and ``False``
+      for ``"native"``. A global 0..360 source is rolled (a window across its stored seam is read as two runs of
+      columns and joined, so the seam has no gap and the result does not depend on how the work is cut), a regional
+      one east of 180 is shifted, and a selection across the seam of a 0..360 axis is one block. A source that
+      crosses 180 without covering the whole globe is refused. ``False`` with a tile matrix set on a 0..360 source is
+      refused; ``True`` with ``"native"`` makes level ``"0"`` the source rolled to -180..180.
     - ``shards``: ``None`` (computed, cut so a task fits its memory), ``False`` (one object per chunk) or a dict of
       dimension to shard size. ``codecs``: a Zarr v3 codec chain for each chunk.
     - ``access``, ``use_zarr_fill_value_as_mask``: as ``gbx_zarr_read``.
@@ -1890,10 +2009,13 @@ def gbx_zarr_pyramid(
     Refuses, each with a ``Fix:``: a ``mode`` that is not ``create`` or ``append``; a ``to`` that is not empty;
     an unknown ``tms``, or ``min_zoom``/``max_zoom``/``levels`` for the other kind; ``max_zoom`` finer than the
     data; variables on different grids or CRS; a grid with no regular cells or no CRS; a ``resampling`` that is
-    unknown or that a categorical variable cannot take; ``time`` or ``retain`` with no time dimension.
+    unknown or that a categorical variable cannot take; ``time`` or ``retain`` with no time dimension;
+    ``wrap_longitude=False`` for a tile matrix set on longitudes past 180; longitudes that cross 180 without
+    covering the globe, or that pass 360.
 
     A build writes files, so it runs in a notebook or a job and not in a SQL warehouse. A warehouse reads the
-    pyramid's files through the tables built over it.
+    pyramid's files through the tables built over it: the descriptor, with its roles and values, reaches SQL in
+    the catalog's ``descriptor`` and ``dims`` columns.
     """
     if mode not in _MODES:
         raise ValueError(

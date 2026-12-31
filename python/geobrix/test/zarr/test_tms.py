@@ -146,11 +146,13 @@ def test_global_era5_poles_do_not_collapse_the_zoom():
 def test_longitude_beyond_180_is_refused_not_truncated(x0, nx):
     t = (0.25, 0.0, x0, 0.0, -0.25, 35.0)
     for fn in (_tms.source_zoom, _tms.tile_levels):
-        with pytest.raises(ZarrUnsupported, match="Fix: pass wrap_longitude"):
+        with pytest.raises(
+            ZarrUnsupported, match="Fix: pass longitudes from -180 to 360"
+        ):
             fn("WebMercatorQuad", "EPSG:4326", t, (80, nx))
-    with pytest.raises(ZarrUnsupported, match="Fix: pass wrap_longitude"):
+    with pytest.raises(ZarrUnsupported, match="Fix: pass longitudes from -180 to 360"):
         _tms.tile_levels("WorldCRS84Quad", "EPSG:4326", t, (80, nx))
-    with pytest.raises(ZarrUnsupported, match="Fix: pass wrap_longitude"):
+    with pytest.raises(ZarrUnsupported, match="Fix: pass longitudes from -180 to 360"):
         _tms.tile_levels(
             "WebMercatorQuad",
             "EPSG:4326",
@@ -254,12 +256,16 @@ def test_longitude_overhang_is_bounded_at_half_a_cell():
         assert _tms.source_zoom(tms, "EPSG:4326", *_band(0.0)) == z
     for overhang in (0.6, 1.0):
         t, shape = _band(overhang)
-        with pytest.raises(ZarrUnsupported, match="Fix: pass wrap_longitude"):
+        with pytest.raises(
+            ZarrUnsupported, match="Fix: pass longitudes from -180 to 360"
+        ):
             _tms.source_zoom("WebMercatorQuad", "EPSG:4326", t, shape)
-        with pytest.raises(ZarrUnsupported, match="Fix: pass wrap_longitude"):
+        with pytest.raises(
+            ZarrUnsupported, match="Fix: pass longitudes from -180 to 360"
+        ):
             _tms.tile_levels("WebMercatorQuad", "EPSG:4326", t, shape)
     t, shape = (1.0, 0.0, -181.0, 0.0, -1.0, 35.0), (40, 360)
-    with pytest.raises(ZarrUnsupported, match="Fix: pass wrap_longitude"):
+    with pytest.raises(ZarrUnsupported, match="Fix: pass longitudes from -180 to 360"):
         _tms.source_zoom("WebMercatorQuad", "EPSG:4326", t, shape)
 
 
@@ -267,7 +273,9 @@ def test_longitude_overhang_is_bounded_at_half_a_cell():
 def test_source_wholly_beyond_180_is_refused(x0):
     t = (0.25, 0.0, x0, 0.0, -0.25, 35.0)
     for fn in (_tms.source_zoom, _tms.tile_levels):
-        with pytest.raises(ZarrUnsupported, match="Fix: pass wrap_longitude"):
+        with pytest.raises(
+            ZarrUnsupported, match="Fix: pass longitudes from -180 to 360"
+        ):
             fn("WebMercatorQuad", "EPSG:4326", t, (80, 1))
 
 

@@ -315,10 +315,58 @@ def multiscales_attr(levels, resampling: dict[str, str]) -> dict:
     return {"layout": layout}
 
 
+def _lead_block(plan) -> dict | None:
+    """The descriptor's ``lead`` block: the lead dimension's name, its values as ISO 8601 durations and its ``period``
+    (the one step between consecutive values, ``None`` when they are not evenly spaced), or ``None`` with no lead.
+    """
+    from databricks.labs.gbx.tiles import _time
+
+    names = [d for d in plan.dims[:-2] if plan.roles[d] == "lead"]
+    if not names:
+        return None
+    us = plan.durations[names[0]]
+    steps = {b - a for a, b in zip(us, us[1:])}
+    period = (
+        _time.Period(micros=next(iter(steps))).iso()
+        if len(steps) == 1 and next(iter(steps)) > 0
+        else None
+    )
+    return {
+        "name": names[0],
+        "values": [_time.duration_iso(v) for v in us],
+        "period": period,
+    }
+
+
+def _valid_block(plan) -> dict | None:
+    """The descriptor's ``valid`` block, ``{"min", "max"}``: valid time is the run time plus the lead, so the least is
+    the first run plus the first lead and the greatest the last run plus the last lead. Only a cube with run times
+    (the ``init`` role) and leads has one."""
+    import datetime as dt
+
+    from databricks.labs.gbx.tiles import _time
+
+    lead = _lead_block(plan)
+    if lead is None or plan.time_dim is None or plan.roles[plan.time_dim] != "init":
+        return None
+    us = plan.durations[lead["name"]]
+    first = min(plan.steps) + dt.timedelta(microseconds=min(us))
+    last = max(plan.steps) + dt.timedelta(microseconds=max(us))
+    return {"min": _time.iso(first), "max": _time.iso(last)}
+
+
 def cube_descriptor(plan, *, mode: str, source_info: dict) -> dict:
     """The ``gbx:cube`` root attribute (``version`` 1): the data contract mapbase and the viewer read. ``source_info``
-    is ``{kind, table, version, tag, path}``; ``plan`` is the build's ``PyramidPlan``. ``lead`` and ``valid`` are
-    ``None`` until a forecast cube fills them."""
+    is ``{kind, table, version, tag, path}``; ``plan`` is the build's ``PyramidPlan``.
+
+    ``dimensions`` lists the non-spatial dimensions in source order, each with its ``role``, ``size`` and ``kind``
+    (``time``, ``duration``, ``label`` or ``number``) and, for a label or number dimension (members, scenarios,
+    percentiles, return periods, levels), its ``values``: the labels, or the numbers. A forecast cube (a ``lead``
+    dimension) has ``lead``, its leads as ISO 8601 durations and their ``period``; one with run times too has
+    ``valid``, the first and last valid time. Both are ``None`` otherwise.
+
+    The descriptor reaches SQL in the catalog's ``descriptor`` and ``dims`` columns (a build writes files in a notebook
+    or job; a warehouse reads the catalog table)."""
     import datetime as dt
 
     from databricks.labs.gbx import __version__
@@ -362,8 +410,8 @@ def cube_descriptor(plan, *, mode: str, source_info: dict) -> dict:
         "variables": variables,
         "dimensions": dimensions,
         "time": _time.time_block(plan.steps) if plan.steps else None,
-        "lead": None,
-        "valid": None,
+        "lead": _lead_block(plan),
+        "valid": _valid_block(plan),
     }
 
 

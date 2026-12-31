@@ -87,6 +87,10 @@ def _outside_mercator(tms: str) -> ZarrUnsupported:
     )
 
 
+_BEYOND_FIX = (
+    "pass longitudes from -180 to 360 (gbx_zarr_pyramid rolls a 0..360 grid into -180..180 itself), "
+    "or select a region with sel."
+)
 _M_PER_DEG = 111_319.49  # metres per degree of latitude (sphere), to size a source cell in a target's units
 _DEGENERATE = 4.0  # GDAL's suggestion this many times coarser than the source's own cell is a pole artefact
 _POLE_LAT = 89.0  # GDAL's suggestion holds short of this latitude; from it to the pole the own cell takes over
@@ -135,7 +139,7 @@ def source_zoom(tms: str, src_crs: str, transform, shape) -> int:
         ):
             raise ZarrUnsupported(
                 f"The source spans longitudes {left:g} to {right:g}, beyond +-180, so its tiles would wrap around the map edge.",
-                fix="pass wrap_longitude.",
+                fix=_BEYOND_FIX,
             )
         lo, hi = max(left, -180.0), min(right, 180.0)
         width = max(1, round(width * (hi - lo) / (right - left)))
@@ -166,6 +170,55 @@ def source_zoom(tms: str, src_crs: str, transform, shape) -> int:
     return _first_zoom(t, res)
 
 
+_LON_TOL = 1e-6  # of a cell: how far past a limit a longitude may be and still be on it
+_CIRCLE_TOL = 0.01  # of a cell: how far a grid's span may be from 360 degrees and still be the whole circle
+
+
+def wrap_longitudes(lon, step: float):
+    """``(index, wrapped)`` that bring the longitude centres ``lon`` (in plan order, west to east) into -180..180, or
+    ``None`` when they need nothing: they are already there, or lie outside -180..360 (which the level math refuses).
+
+    A centre past 180 moves 360 degrees west, so a 0..360 grid becomes -180..180 and a grid wholly east of 180 is
+    shifted. A centre at exactly 180 stays there. ``lon`` may hold two arcs, the one up to the end of a stored
+    longitude axis and then the one from its start (a selection across the seam): they are joined as one run.
+    ``index`` says which input centre each wrapped centre is, in west to east order, so the columns follow the roll;
+    a grid stored 0..360 inclusive (its last centre is its first again) drops that repeat. The result must be one
+    regular grid: a source that crosses 180 without covering the whole circle leaves a gap, and is refused.
+    """
+    from databricks.labs.gbx.zarr.errors import ZarrUnsupported
+
+    lon = np.asarray(lon, dtype=np.float64)
+    tol = abs(step) * _LON_TOL
+    if (
+        lon.size < 2
+        or not np.isfinite(lon).all()
+        or lon.min() < -180.0 - tol
+        or lon.max() > 360.0 + tol
+        or lon.max() <= 180.0 + tol
+    ):
+        return None
+    # the arcs of a seam selection: each drop is the seam, and what follows it is a turn further east
+    u = lon + 360.0 * np.concatenate(([0.0], np.cumsum(np.diff(lon) < 0)))
+    keep = lon.size
+    if abs(u[-1] - u[0] - 360.0) <= abs(step) * _CIRCLE_TOL:
+        keep -= 1  # stored 0..360 inclusive: the last centre is the first again
+    u = u[:keep]
+    k = np.where(u > 180.0 + tol, np.ceil((u - 180.0 - tol) / 360.0), 0.0)
+    w = u - 360.0 * k
+    index = np.argsort(w, kind="stable")
+    ws = w[index]
+    if (
+        keep > 1
+        and not (np.abs(np.diff(ws) - abs(step)) <= abs(step) * _CIRCLE_TOL).all()
+    ):
+        raise ZarrUnsupported(
+            f"The source's longitudes {lon.min():g} to {lon.max():g} cross 180 without covering the whole globe, "
+            "so no grid from -180 to 180 holds them.",
+            fix="select longitudes on one side of 180 with sel, or use tms='native' and leave wrap_longitude unset.",
+        )
+    return index.astype(np.int64), ws
+
+
 def _first_zoom(t, res: float) -> int:
     """The first zoom whose cell is no coarser than ``res``."""
     for z in range(t.minzoom, t.maxzoom + 1):
@@ -183,7 +236,7 @@ def _lonlat_bounds(tms: str, src_crs: str, transform, shape):
     if e < w:
         raise ZarrUnsupported(
             "The source crosses the antimeridian, so its tiles wrap around the map edge.",
-            fix="pass wrap_longitude.",
+            fix="select a region that stays on one side of the antimeridian, or use tms='native'.",
         )
     w, e = max(w, -180.0), min(e, 180.0)
     if tms == "WebMercatorQuad":

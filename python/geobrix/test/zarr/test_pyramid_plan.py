@@ -251,9 +251,31 @@ def test_a_dict_of_resampling_names_the_rest_average():
     assert P.resampling_for(["a", "b"], metas, None) == {"a": "average", "b": "average"}
 
 
-def test_a_global_0_360_grid_is_refused_until_the_longitude_wraps(era5_v3_sharded):
-    with pytest.raises(Exception, match="Fix:.*wrap_longitude"):
-        P.plan_pyramid(None, str(era5_v3_sharded), **P.defaults())
+def test_a_global_0_360_grid_wraps_into_minus_180_180_by_default(era5_v3_sharded):
+    plan = P.plan_pyramid(None, str(era5_v3_sharded), **P.defaults())
+    assert plan.wrap is True
+    step, left = plan.src_transform[0], plan.src_transform[2]
+    right = left + step * plan.src_shape[1]
+    # the cell centred on 180 keeps its centre, so the grid may pass 180 by half a cell
+    assert -180 - step / 2 <= left < 0 < right <= 180 + step / 2
+    cols = plan.positions[plan.dims[-1]]
+    assert sorted(cols.tolist()) == list(range(plan.src_shape[1]))  # every column once
+    assert cols.tolist() != sorted(cols.tolist())  # in west to east order, rolled
+    assert plan.levels[0].x0 == 0  # the level starts at the west edge of the world
+
+
+def test_a_global_0_360_grid_keeps_its_longitudes_for_a_native_pyramid(
+    era5_v3_sharded,
+):
+    kept = P.plan_pyramid(
+        None, str(era5_v3_sharded), **{**P.defaults(), "tms": "native"}
+    )
+    step = kept.src_transform[0]
+    assert kept.wrap is False and kept.src_transform[2] == pytest.approx(-step / 2)
+    with pytest.raises(ValueError, match="leave wrap_longitude unset"):
+        P.plan_pyramid(
+            None, str(era5_v3_sharded), **{**P.defaults(), "wrap_longitude": False}
+        )
 
 
 def test_projected_store_without_a_crs_needs_grid_crs(tmp_path):

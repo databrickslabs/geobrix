@@ -744,8 +744,8 @@ def test_a_table_unit_carries_the_rows_of_every_atom_window(
             _plan.row_unit_key(meta, r) for r in _plan.Unit.from_json(body["read"]).rows
         }
         for a in P._atoms(b, arr, b.levels["3"], *body["y"], *body["x"], 12):
-            box = P._source_box(b, "mean_sea_level_pressure", [(0, 1)], a.window)
-            for key in _plan.keys_of_boxes(meta, [box]):
+            boxes = P._source_boxes(b, "mean_sea_level_pressure", [(0, 1)], a.window)
+            for key in _plan.keys_of_boxes(meta, boxes):
                 assert key in rows, (key, body)
 
 

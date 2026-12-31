@@ -46,6 +46,7 @@ NY = NX = 1024
 STEP_BYTES = NY * NX * 4  # one float32 step
 SPLIT_STEPS = 30  # the many-small-objects pyramid of gate S: unsharded, so each 256 x 256 chunk is one object
 SPLIT_PLAIN_MB = 500
+SWEEP_THREADS = (8, 32, 64, 128)  # reader and lister threads of the sweep in gate S
 PYRAMID_STEPS = 10  # a native pyramid of 10 steps of 1024 x 1024 is about 49 MB (measured: 9 steps gave 44 MB)
 MAX_BINARY = 2**31 - 1  # a BINARY column, and the binaryFile reader, hold at most this many bytes
 
@@ -562,7 +563,8 @@ def store_objects(root: str) -> dict:
 
 def test_s_zip_read_and_write_split(probe):
     """Zip a many-object pyramid and a 500 MB plain store as Volume to local (the read side), local to Volume (the write
-    side) and Volume to Volume, twice each (the first read is cold). Not part of the FILE gates: it runs without FILE."""
+    side) and Volume to Volume, twice each (the first read is cold), with the export's own phase seconds (open, list, read
+    wait, write); then a thread sweep of the pyramid, Volume to local. Not part of the FILE gates: it runs without FILE."""
     skip_unless(probe, "S")
     from databricks.labs.gbx.zarr import gbx_zarr_export, gbx_zarr_pyramid
 
@@ -595,11 +597,34 @@ def test_s_zip_read_and_write_split(probe):
                             sec = time.perf_counter() - t1
                         n = os.path.getsize(to)
                         probe.rec(f"S.{name}.{case}.{rep}", {**facts, "entries": got["entries"], "zip_bytes": n, "seconds": round(sec, 2), "mb_per_s": round(n / 1e6 / sec, 1),
-                                                           "objects_per_s": round(facts["objects"] / sec, 1), **sm.result()}, ok=True, suite=SUITE)  # fmt: skip
+                                                           "objects_per_s": round(facts["objects"] / sec, 1), "phases": got["seconds"], **sm.result()}, ok=True, suite=SUITE)  # fmt: skip
                     except Exception as e:  # noqa: BLE001
                         probe.rec(f"S.{name}.{case}.{rep}", facts, ok=False, suite=SUITE, error=short(e))
                     finally:
                         if os.path.exists(to):
                             os.remove(to)
+        # the thread sweep: the pyramid, Volume to local, with the listing and the reads on 8, 32, 64 and 128 threads
+        from databricks.labs.gbx.zarr import _zip
+
+        defaults, listing = dict(_zip.write_zip.__kwdefaults__), _zip.READ_THREADS
+        try:
+            for threads in SWEEP_THREADS:
+                _zip.write_zip.__kwdefaults__["threads"] = _zip.READ_THREADS = threads
+                for rep in (1, 2):
+                    to = f"{scratch}/sweep_{threads}_{rep}.zip"
+                    try:
+                        got = gbx_zarr_export(spark, pyr_vol, to, method="zip")
+                        n = os.path.getsize(to)
+                        phases = got["seconds"]
+                        probe.rec(f"S.sweep.{threads}.{rep}", {"threads": threads, "phases": phases, "zip_bytes": n, "mb_per_s": round(n / 1e6 / phases["total_s"], 1),
+                                                                "objects_per_s": round(store_objects(pyr_vol)["objects"] / phases["total_s"], 1)}, ok=True, suite=SUITE)  # fmt: skip
+                    except Exception as e:  # noqa: BLE001
+                        probe.rec(f"S.sweep.{threads}.{rep}", {"threads": threads}, ok=False, suite=SUITE, error=short(e))
+                    finally:
+                        if os.path.exists(to):
+                            os.remove(to)
+        finally:
+            _zip.write_zip.__kwdefaults__.update(defaults)
+            _zip.READ_THREADS = listing
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

@@ -339,15 +339,13 @@ def test_on_databricks_a_plain_driver_path_is_refused(monkeypatch, runtime):
     "path",
     [
         "/Volumes/main/geo/v/pyr",
-        "/mnt/geo/pyr",
         "//Volumes/main/geo/v/pyr",
-        "///mnt/geo/pyr",
         "dbfs:/Volumes/main/geo/v/pyr",
         "dbfs:///Volumes/main/geo/v/pyr",
         "/dbfs/Volumes/main/geo/v/pyr",
     ],
 )
-def test_on_databricks_a_volume_or_mnt_may_hold_the_claim(monkeypatch, path):
+def test_on_databricks_a_volume_may_hold_the_claim(monkeypatch, path):
     monkeypatch.setenv("DATABRICKS_RUNTIME_VERSION", "17.3")
     G._check_claimable(path)
 
@@ -360,14 +358,20 @@ def test_on_databricks_a_volume_or_mnt_may_hold_the_claim(monkeypatch, path):
         "/data/lake/pyr",
         "/dbfs/tmp/pyr",
         "/Volumesx/pyr",
+        "/mnt",
+        "/mnt/geo/pyr",
+        "///mnt/geo/pyr",
+        "dbfs:/mnt/geo/pyr",
     ],
 )
 def test_on_databricks_a_driver_mount_is_not_a_place_for_the_claim(monkeypatch, path):
     """Whatever the driver mounts there (``/local_disk0``, ``/Workspace``, any mount point), a path-based Delta table
-    resolves through DBFS: only /Volumes and /mnt are the path itself."""
+    resolves through DBFS: only a Volume is the path itself. ``/mnt/...`` is the one a real driver measured: Spark put
+    the claim in the DBFS mount, while the pyramid's files, written through the driver's own ``/mnt``, are on its
+    local disk."""
     monkeypatch.setenv("DATABRICKS_RUNTIME_VERSION", "17.3")
     monkeypatch.setattr(os.path, "ismount", lambda p: True)
-    with pytest.raises(ZarrError, match=r"DBFS.*Fix: .*/Volumes/.*/mnt"):
+    with pytest.raises(ZarrError, match=r"DBFS.*Fix: .*/Volumes/"):
         G._check_claimable(path)
 
 
@@ -377,18 +381,14 @@ def test_on_databricks_a_driver_mount_is_not_a_place_for_the_claim(monkeypatch, 
         "/Volumes",
         "/Volumes/",
         "//Volumes",
-        "/mnt",
-        "/mnt/",
         "dbfs:/Volumes",
         "/dbfs/Volumes",
     ],
 )
-def test_on_databricks_a_bare_volumes_or_mnt_root_is_no_pyramid_path(monkeypatch, path):
-    """``/Volumes`` and ``/mnt`` are the roots of every Volume and mount, not a place for one pyramid."""
+def test_on_databricks_a_bare_volumes_root_is_no_pyramid_path(monkeypatch, path):
+    """``/Volumes`` is the root of every Volume, not a place for one pyramid."""
     monkeypatch.setenv("DATABRICKS_RUNTIME_VERSION", "17.3")
-    with pytest.raises(
-        ZarrError, match=r"names no Volume or mount.*Fix: .*/Volumes/<catalog>"
-    ):
+    with pytest.raises(ZarrError, match=r"names no Volume.*Fix: .*/Volumes/<catalog>"):
         G._check_claimable(path)
     with pytest.raises(ZarrError, match="Fix:"):
         G.acquire(None, path, source="s")  # refused before any session is used

@@ -6,9 +6,10 @@ Serverless environment 6 (``--serverless --extras zarr``) and on DBR 19 (``--new
 1. ``test_two_appends_at_once_one_wins``: two threads call ``gbx_zarr_pyramid(mode="append")`` on one pyramid at the
    same moment. The Delta claim should let one run and turn the other away with its ``Fix:``. The winner keeps its
    lease until the other has been turned away, so the two really overlap.
-2. ``test_mnt_paths_are_dbfs_paths_to_spark``: whether Spark reads ``/mnt/...`` as ``dbfs:/mnt/...`` on this driver, and,
-   when the workspace has a DBFS mount, where the append claim lands beside a pyramid on it. With no mount the claim
-   half records ``PRECONDITION MISSING``.
+2. ``test_mnt_paths_are_dbfs_paths_to_spark``: where the append claim lands for a ``/mnt/<mount>/...`` path on this
+   driver, the DBFS mount (where Spark puts it) or the driver's own ``/mnt`` (where ``open()`` writes the pyramid).
+   It writes one folder in a mount, so it runs only with ``--env GBX_T14_MOUNT=/mnt/<a mount you own>``; otherwise
+   the claim half records ``PRECONDITION MISSING``.
 3. ``test_the_sampling_exchange_is_reused_with_aqe_on``: a bilinear point sample on the large route has two read
    branches over one shuffled frame. With adaptive query execution on, Spark should read that exchange once. A classic
    driver shows it in the final plan (``ReusedExchange``). A Spark Connect client (Serverless) cannot read the final
@@ -171,11 +172,13 @@ def test_mnt_paths_are_dbfs_paths_to_spark(env):
         "spark_reads_mnt_as_dbfs": "dbfs:/mnt" in says_mnt,
         "check_claimable_mnt": "ok" if _claimable("/mnt/x/p") else "refused",
     }
-    if not user:
-        carry("T13-mnt", claim="PRECONDITION MISSING: no DBFS mount under /mnt in this workspace; the claim beside a pyramid on a mount was not run", **facts, **runtime())  # fmt: skip
+    wanted = os.environ.get("GBX_T14_MOUNT", "").rstrip("/")  # a mount the caller owns: the claim half writes a folder in it
+    if wanted not in user:
+        why = "no DBFS mount under /mnt in this workspace" if not user else "no mount was named: pass --env GBX_T14_MOUNT=/mnt/<a mount you own>"  # fmt: skip
+        carry("T13-mnt", claim=f"PRECONDITION MISSING: {why}; the claim beside a pyramid on a mount was not run", mounts_seen=len(user), **facts, **runtime())  # fmt: skip
         return
-    root = f"{user[0]}/gbx_t14_{uuid.uuid4().hex[:8]}/pyr"
-    os.makedirs(root, exist_ok=True)
+    root = f"{wanted}/gbx_t14_{uuid.uuid4().hex[:8]}/pyr"
+    os.makedirs(root, exist_ok=True)  # the driver's own /mnt: a local folder, not the mount
     try:
         lease = G.acquire(spark, root, source="t14")
         landed = {
@@ -183,9 +186,11 @@ def test_mnt_paths_are_dbfs_paths_to_spark(env):
             "ledger_at_dbfs_mnt": os.path.isdir(f"/dbfs{root}/{G.LEDGER}"),
         }
         lease.release()
-        carry("T13-mnt", claim="ran", mount=user[0], **landed, **facts, **runtime())
+        carry("T13-mnt", claim="ran", mount=wanted, **landed, **facts, **runtime())
     finally:
-        shutil.rmtree(os.path.dirname(root), ignore_errors=True)
+        folder = os.path.dirname(root)
+        shutil.rmtree(folder, ignore_errors=True)  # the local folder
+        shutil.rmtree(f"/dbfs{folder}", ignore_errors=True)  # and the ledger Spark put in the mount
 
 
 def _claimable(path):

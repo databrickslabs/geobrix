@@ -13,9 +13,11 @@ go wrong with that, and this module answers both for ``gbx_zarr_pyramid(mode="ap
   running removes the directory, as the refusal says. The lease is released on success and on failure. It is a
   claim in a table, so it needs a Spark session with Delta (every GeoBrix pyramid build has one) and a pyramid path
   Spark can write as a path-based Delta table. On Databricks that is a Unity Catalog Volume (``/Volumes/...``): a
-  path-based table resolves its path through DBFS, so on Databricks ``acquire`` takes only ``/Volumes/...`` and
-  ``/mnt/...`` (``_check_claimable``; not the bare ``/Volumes`` or ``/mnt``, which name no Volume or mount); a driver path such as ``/tmp``, ``/local_disk0`` or ``/Workspace`` is refused,
-  whatever the driver mounts there. Off Databricks (a local session, the tests) any local path serves. The claim is taken
+  path-based table resolves its path through DBFS, so on Databricks ``acquire`` takes only ``/Volumes/...``
+  (``_check_claimable``; not the bare ``/Volumes``, which names no Volume); a driver path such as ``/tmp``,
+  ``/local_disk0`` or ``/Workspace`` is refused, whatever the driver mounts there, and so is ``/mnt/...``: measured
+  on a DBR 19 driver, Spark put the claim in the DBFS mount while a pyramid written through the driver's own ``/mnt``
+  is on its local disk, so the claim would guard nothing. Off Databricks (a local session, the tests) any local path serves. The claim is taken
   out again if the append is interrupted (``KeyboardInterrupt`` included) between the commit and the return of
   ``acquire``, and on release.
 - **An append that stops part way** (an error, or the driver killed) would leave documents and coordinates that
@@ -118,24 +120,25 @@ def _volume_path(root: str) -> str:
 def _check_claimable(root: str) -> None:
     """Refuse a pyramid path that would put the claim somewhere other than the pyramid's own storage. A path-based
     Delta table on Databricks resolves its path through DBFS, so the claim is the pyramid's own only on a Unity
-    Catalog Volume (``/Volumes/...``) or a DBFS mount (``/mnt/...``); a driver path (``/tmp``, ``/local_disk0``,
-    ``/Workspace``, whatever the driver's own file system mounts there) is refused (since 0.6.2). Off Databricks (a
+    Catalog Volume (``/Volumes/...``); a driver path (``/tmp``, ``/local_disk0``, ``/Workspace``, whatever the driver's
+    own file system mounts there) is refused, and so is ``/mnt/...``: on a real driver Spark put the claim in the DBFS
+    mount while the files written through the driver's ``/mnt`` were on its local disk (since 0.6.2). Off Databricks (a
     local session, the tests) any local path serves."""
     if not _on_databricks():
         return
     norm = _volume_path(root)
-    if norm in ("/Volumes", "/mnt"):
+    if norm == "/Volumes":
         raise ZarrError(
-            f"the append lease of {root} is a Delta table at that path, and {norm} names no Volume or mount: it is the "
-            "root of all of them",
-            fix="give the pyramid's own folder, /Volumes/<catalog>/<schema>/<volume>/..., or one under /mnt/<mount>/...",
+            f"the append lease of {root} is a Delta table at that path, and {norm} names no Volume: it is the root of "
+            "all of them",
+            fix="give the pyramid's own folder, /Volumes/<catalog>/<schema>/<volume>/...",
         )
-    if norm.startswith(("/Volumes/", "/mnt/")):
+    if norm.startswith("/Volumes/"):
         return
     raise ZarrError(
         f"the append lease of {root} is a Delta table at that path, and on Databricks a path that is not on a "
-        "Volume or under /mnt resolves through DBFS, not the pyramid's own storage, so the claim would not guard it",
-        fix="keep the pyramid on a Volume, /Volumes/<catalog>/<schema>/<volume>/..., or under /mnt, to append to it",
+        "Volume resolves through DBFS, not the pyramid's own storage, so the claim would not guard it",
+        fix="keep the pyramid on a Volume, /Volumes/<catalog>/<schema>/<volume>/..., to append to it",
     )
 
 

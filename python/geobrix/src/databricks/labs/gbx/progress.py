@@ -532,7 +532,9 @@ def _write_export(root: str, doc: dict, export: Optional[str]) -> None:
 
 def export_phase(root: str, name: str, export: Optional[str] = None) -> None:
     """Mark that the export ``export`` under ``root`` has reached the stage ``name`` (for example ``"writing archives"``).
-    The status line names it, and the record keeps when each stage began. No error when no export is recorded.
+    The status line names it, and the record keeps when each stage began. No error when no export is recorded. With no
+    ``export``, the export that began last is marked, which may be another export's when two run at once: a writer
+    names its own.
     """
     path = _record_path(root, export)
     doc = _read_record(path)
@@ -677,7 +679,8 @@ def export_finished(
 ) -> None:
     """Remove the record :func:`export_started` wrote for the export ``export``, and the counts of its write's tasks
     (``write``, else the one the record names); no error when they are not there. Another export's record and counts
-    stay."""
+    stay. With no ``export``, the record of the export that began last is removed, which may be another export's when
+    two run at once: a writer names its own."""
     from databricks.labs.gbx.tiles._series import safe_write
 
     path = _record_path(root, export)

@@ -293,13 +293,14 @@ def _old_steps(root: str, layout: str):
 
 def _clear_old_steps(
     spark, path: str, layout: str, opts: Dict[str, Any], kind: str
-) -> Optional[int]:
+) -> Optional[str]:
     """Clear the series an overwrite replaces, on the cluster, when it has many steps (see ``_PARALLEL_CLEAR_MIN``);
-    returns how many entries it removed, or None when it left the clear to the writer (a small series). It removes only
-    what the record named when it looked, plus old orphans (``S.clear_root``), so a step another machine publishes
-    meanwhile stays. The options the writer checks first are checked here first (``S.check_writer_options``, the
-    function the writers call), so a write it would refuse leaves the old series whole. A failure of the cluster job
-    leaves the removal to this process, one file at a time.
+    returns the id of its clear (recorded in the root's marker; the writer is handed it), or None when it left the clear
+    to the writer (a small series). It removes only what the record named when it looked, plus old orphans
+    (``S.clear_root``), so a step another machine publishes meanwhile stays, and it keeps the marker until the writer
+    begins, so a kill in between leaves a root a rerun accepts. The options the writer checks first are checked here
+    first (``S.check_writer_options``, the function the writers call), so a write it would refuse leaves the old series
+    whole. A failure of the cluster job leaves the removal to this process, one file at a time.
     """
     from databricks.labs.gbx.ds._listing import to_local_path
     from databricks.labs.gbx.tiles import _series as S
@@ -316,38 +317,41 @@ def _clear_old_steps(
     )
 
     def remove(where: str, planned: List[str]) -> int:
-        try:
-            parts = max(1, min(C.spread_cap(spark), len(planned) // 50))
+        from databricks.labs.gbx import progress
 
-            def work(batches):
-                import pyarrow as pa
+        with progress.step(
+            f"Clearing the {len(planned):,} steps of the old series", beat=30
+        ) as st:
+            try:
+                parts = max(1, min(C.spread_cap(spark), len(planned) // 50))
 
-                from databricks.labs.gbx.tiles import _series as WS
+                def work(batches):
+                    import pyarrow as pa
 
-                # one remove after another in a task: a pool of 16 in each task gave no gain on a Volume (it answers a
-                # directory of thousands of entries at about the same rate whatever the number of calls in flight)
-                for batch in batches:
-                    yield pa.RecordBatch.from_pydict(
-                        {
-                            "gone": [
-                                WS._remove_entries(where, batch.column(0).to_pylist())
-                            ]
-                        }
-                    )
+                    from databricks.labs.gbx.tiles import _series as WS
 
-            from databricks.labs.gbx import progress
+                    # one remove after another in a task: a pool of 16 in each task gave no gain on a Volume (it answers a
+                    # directory of thousands of entries at about the same rate whatever the number of calls in flight)
+                    for batch in batches:
+                        yield pa.RecordBatch.from_pydict(
+                            {
+                                "gone": [
+                                    WS._remove_entries(
+                                        where, batch.column(0).to_pylist()
+                                    )
+                                ]
+                            }
+                        )
 
-            frame = spark.createDataFrame([(n,) for n in planned], "name string")
-            with progress.step(
-                f"Clearing the {len(planned):,} steps of the old series", beat=30
-            ) as st:
+                frame = spark.createDataFrame([(n,) for n in planned], "name string")
                 rows = frame.repartition(parts).mapInArrow(work, "gone long").collect()
-                st.note(f"{sum(r['gone'] for r in rows):,} removed")
-            return sum(r["gone"] for r in rows)
-        except Exception:  # noqa: BLE001 - this process removes them instead
-            return S._remove_entries(where, planned)
+                gone = sum(r["gone"] for r in rows)
+            except Exception:  # noqa: BLE001 - this process removes them instead
+                gone = S._remove_entries(where, planned)
+            st.note(f"{gone:,} removed")
+            return gone
 
-    return S.clear_root(root, remove)
+    return S.clear_root(root, remove, keep_marker=True)[1]
 
 
 def _write_series(
@@ -365,21 +369,28 @@ def _write_series(
     from databricks.labs.gbx import manager
 
     manager.register_sources(spark, only=[writer_format])
+    import uuid
+
+    from databricks.labs.gbx import progress
+    from databricks.labs.gbx.ds._listing import to_local_path
+
+    write_id = uuid.uuid4().hex[
+        :12
+    ]  # the writer's id: this call reads only the notes of its own write
+    opts = {**opts, "writeId": write_id}
     if mode == "overwrite" and kind is not None:
-        if _clear_old_steps(spark, path, layout, opts, kind) is not None:
+        cleared = _clear_old_steps(spark, path, layout, opts, kind)
+        if cleared is not None:
             opts = {
                 **opts,
-                "clearedFirst": "true",
-            }  # the writer must not clear what the job left
+                "clearedWith": cleared,
+            }  # the marker holds this id: any other is ignored
     writer = frame.write.format(writer_format).mode(mode)
     for key, value in opts.items():
         writer = writer.option(key, str(value))
     writer.save(path)
-    from databricks.labs.gbx import progress
-    from databricks.labs.gbx.ds._listing import to_local_path
-
     progress.say_notes(
-        to_local_path(path).rstrip("/")
+        to_local_path(path).rstrip("/"), write_id
     )  # what the publish left for the user (a window that lost)
     return path
 

@@ -27,7 +27,6 @@ import os
 import re
 import shutil
 import time
-import uuid
 import zlib
 from dataclasses import dataclass, field
 from typing import Dict, Iterator, List, Optional
@@ -549,9 +548,7 @@ class XyzSeriesWriter(DataSourceWriter):
                 scheme=self.scheme,
                 unit=unit,
             )
-        marker = S.prepare_root(
-            self.root, overwrite, str(opts.get("clearedfirst", "")).lower() == "true"
-        )
+        marker = S.prepare_root(self.root, overwrite, opts.get("clearedwith"))
         self.s = S.settings_for(
             self.root,
             "folder",
@@ -571,9 +568,12 @@ class XyzSeriesWriter(DataSourceWriter):
                 time_format=time_format,
                 scheme=self.scheme,
             )
-        self.write_id = uuid.uuid4().hex[
-            :12
-        ]  # in the marker of every step this write completes
+        self.write_id = S.write_id_for(
+            opts
+        )  # in the marker of every step this write completes
+        self.noted = S.safe_write(
+            opts.get("writeid")
+        )  # an export call reads this write's notes
         S.mark_write(self.root, self.write_id)
         try:
             # internal: how many steps a tile-table export writes, for the status line of a long export
@@ -879,6 +879,7 @@ class XyzSeriesWriter(DataSourceWriter):
                 retain=self.retain,
                 catalog=self.catalog,
                 write_id=self.write_id,
+                note=self.noted,
             )
         except BaseException:
             self._remove_own_steps(list(merged))

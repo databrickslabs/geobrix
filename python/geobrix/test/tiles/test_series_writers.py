@@ -3,6 +3,7 @@
 import datetime as dt
 import json
 import os
+import shutil
 import threading
 import time
 
@@ -2683,3 +2684,193 @@ def test_an_overwrite_never_removes_the_other_files_of_a_foreign_folder(tmp_path
     with pytest.raises(Exception, match="Fix"):
         _pm_over(root)
     assert len(list(root.glob("*.pmtiles"))) == 3
+
+
+# ---- net review: the clear's handoff, a stranded root, the window, links ----
+
+
+def _foreign(tmp_path):
+    root = tmp_path / "s"
+    root.mkdir()
+    (root / "precious.txt").write_text("mine")
+    return root
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["clearedFirst", "clearedfirst", "CLEAREDFIRST", "clearedWith", "clearedwith"],
+)
+@pytest.mark.parametrize("value", ["true", "deadbeef" * 4, "1"])
+def test_no_user_option_skips_the_clear_or_the_foreign_folder_refusal(
+    tmp_path, key, value
+):
+    from databricks.labs.gbx.ds.pmtiles import PMTilesSeriesWriter
+
+    root = _foreign(tmp_path)
+    for overwrite in (True, False):
+        with pytest.raises(Exception, match="Fix"):
+            PMTilesSeriesWriter(
+                str(root),
+                {"timeCol": "t", "timeUnit": "hour", key: value},
+                overwrite,
+                SCHEMA,
+            )
+        assert os.listdir(root) == ["precious.txt"]
+    from databricks.labs.gbx.ds.xyz import XyzSeriesWriter
+
+    for overwrite in (True, False):
+        with pytest.raises(Exception, match="Fix"):
+            XyzSeriesWriter(
+                str(root),
+                {"timeCol": "t", "period": "PT1H", key: value},
+                overwrite,
+                SCHEMA,
+            )
+        assert os.listdir(root) == ["precious.txt"]
+
+
+def test_a_user_option_does_not_skip_the_clear_of_a_real_series(tmp_path):
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1, 2])))])
+    _pm_over(root, clearedWith="deadbeef" * 4, clearedFirst="true")
+    assert _on_disk(root) == []
+
+
+def test_a_clear_by_the_client_is_handed_to_the_writer_by_its_id_only(tmp_path):
+    """The client's clear keeps the marker and records the id of its record version in it; the writer that gets that id
+    does not clear again (it would delete what was published since), and one that gets another id clears.
+    """
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1, 2])))])
+    removed, cleared = S.clear_root(str(root), keep_marker=True)
+    assert removed == 3 and _on_disk(root) == []
+    assert os.path.isfile(root / ".gbx-series.json")  # kept until the writer begins
+    assert os.path.exists(root / f".gbx-cleared.{cleared}")
+    late = _whole(root)  # a step published after the client's clear
+    late.commit([late.write(iter(steps([7])))])
+    _pm_over(root, clearedwith=cleared)
+    assert _on_disk(root) == ["20260601T07Z"]  # not cleared a second time
+    other = tmp_path / "t"
+    f2 = _whole(other)
+    f2.commit([f2.write(iter(steps([0, 1])))])
+    S.clear_root(str(other), keep_marker=True)
+    g = _whole(other)
+    g.commit([g.write(iter(steps([7])))])
+    _pm_over(other, clearedwith="deadbeef" * 4)  # not the id in the marker
+    assert _on_disk(other) == []
+
+
+def test_a_rerun_after_the_client_cleared_and_was_killed_works(tmp_path):
+    """A cancel between the client's clear and the writer's begin leaves the marker and the record: an overwrite and an
+    append both go on."""
+    for how in ("overwrite", "append"):
+        root = tmp_path / how
+        first = _whole(root)
+        first.commit([first.write(iter(steps([0, 1, 2])))])
+        S.clear_root(str(root), keep_marker=True)  # ... and the client is killed here
+        w = _pm_over(root) if how == "overwrite" else _whole(root)
+        w.commit([w.write(iter(steps([5])))])
+        assert _on_disk(root) == _published(root) == ["20260601T05Z"]
+
+
+def test_a_root_holding_only_geobrix_dot_entries_is_a_series_root(tmp_path):
+    """An in-process clear killed after it removed the marker leaves the record folder only: not a foreign folder."""
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1])))])
+    S.clear_root(str(root))
+    (
+        os.remove(root / ".gbx-series.json")
+        if (root / ".gbx-series.json").exists()
+        else None
+    )
+    assert sorted(os.listdir(root)) == [".gbx-series.d"]
+    for overwrite in (True, False):
+        w = _pm_over(root) if overwrite else _whole(root)
+        w.commit([w.write(iter(steps([5])))])
+        assert _on_disk(root) == ["20260601T05Z"]
+        S.clear_root(str(root))
+        if (root / ".gbx-series.json").exists():
+            os.remove(root / ".gbx-series.json")
+
+
+def test_an_overwrite_starts_a_new_window(tmp_path):
+    """The old series' ``retain`` window is not the new series': an overwrite with no retain keeps all its steps."""
+    root = tmp_path / "s"
+    first = _pm_writer(root, timeUnit="hour", stepsWhole="true", retain=2)
+    first.commit([first.write(iter(steps([0, 1, 2, 3, 4])))])
+    assert len(_on_disk(root)) == 2
+    w = _pm_over(root)
+    w.commit([w.write(iter(steps([10, 11, 12, 13, 14])))])
+    assert len(_on_disk(root)) == 5 == len(_published(root))
+    assert S._record(str(root)).retain is None
+
+
+def test_a_publisher_that_merges_after_the_clear_does_not_bring_the_old_steps_back(
+    tmp_path, monkeypatch
+):
+    """The clear's version names the old steps as deleted, so a version another publisher wrote from the old record (it
+    still names them) does not carry them back when a later publish merges both."""
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1, 2])))])
+    _publish_during_the_clear(monkeypatch, _whole, root, [7])
+    _pm_over(root)
+    monkeypatch.undo()
+    later = _whole(root)
+    later.commit([later.write(iter(steps([8])))])
+    assert sorted(S.recorded_steps(str(root))) == ["20260601T07Z", "20260601T08Z"]
+    assert _published(root) == ["20260601T07Z", "20260601T08Z"]
+
+
+def test_the_in_process_clear_prints_a_progress_step(tmp_path, monkeypatch):
+    from databricks.labs.gbx import progress
+
+    labels = []
+    real = progress.step
+
+    def spy(label, *a, **k):
+        labels.append(label)
+        return real(label, *a, **k)
+
+    monkeypatch.setattr(progress, "step", spy)
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1, 2])))])
+    _pm_over(root)
+    assert [x for x in labels if x.startswith("Clearing the 3 steps")]
+
+
+def test_an_overwrite_removes_a_linked_folder_step_as_a_link(tmp_path):
+    root = tmp_path / "f"
+    first = _xyz_writer(root)
+    first.commit([first.write(iter(steps([0, 1, 2])))])
+    outside = tmp_path / "outside"
+    (outside / "0").mkdir(parents=True)
+    (outside / "0" / "0.png").write_bytes(b"keep")
+    shutil.rmtree(root / "20260601T01Z")
+    os.symlink(outside, root / "20260601T01Z")  # a recorded step that is now a link
+    old = root / "20260601T09Z"
+    os.symlink(outside, old)  # an orphan link, a day old
+    then = time.time() - S.ORPHAN_AGE - 60
+    os.utime(old, (then, then), follow_symlinks=False)
+    _xyz_over(root)
+    assert not os.path.lexists(root / "20260601T01Z")
+    assert not os.path.lexists(old)
+    assert (outside / "0" / "0.png").read_bytes() == b"keep"
+
+
+def test_a_directory_named_like_an_archive_does_not_fail_the_clear(tmp_path):
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1])))])
+    odd = root / "20260601T09Z.pmtiles"
+    odd.mkdir()
+    (odd / "x").write_text("keep")
+    then = time.time() - S.ORPHAN_AGE - 60
+    os.utime(odd, (then, then))
+    _pm_over(root)
+    assert (odd / "x").read_text() == "keep"  # left as it is, not a step
+    assert not (root / "20260601T00Z.pmtiles").exists()

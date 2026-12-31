@@ -926,3 +926,20 @@ def test_the_lost_window_reaches_the_export_status(tmp_path):
     notes = [n for n in os.listdir(root) if n.startswith(progress.NOTE)]
     assert notes == [f"{progress.NOTE}aaaaaaaaaaaa.json"]
     assert "retain=3 applies" in json.load(open(tmp_path / notes[0]))["note"]
+
+
+def test_a_write_without_a_caller_to_read_it_leaves_no_note(tmp_path):
+    """A write made straight through the DataFrame writer has no export call that prints its notes, so a lost window is
+    logged only: no note file stays under the root for nobody to remove."""
+    from databricks.labs.gbx import progress
+
+    s = settings()
+    root = str(tmp_path)
+    publish(tmp_path, s, dict(archive(tmp_path, v, s) for v in H[:5]))
+    x = S._Publish(root, s, BASE, {}, 2, 8, "aaaaaaaaaaaa", note=False)
+    y = S._Publish(root, s, BASE, {}, 3, 8, "bbbbbbbbbbbb", note=False)
+    y.by = "z" * 32
+    for _ in range(3):
+        for p in (x, y):
+            p.rounds()
+    assert not [n for n in os.listdir(root) if n.startswith(progress.NOTE)]

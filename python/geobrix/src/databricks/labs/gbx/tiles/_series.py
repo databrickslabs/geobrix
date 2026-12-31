@@ -44,6 +44,7 @@ _MARKER_READS = 4
 _MARKER_WAIT = 0.05
 _DELETING = ".deleting"
 _REPLACING = ".replacing"
+_CLEARED = ".gbx-cleared."  # ``.gbx-cleared.{clear id}``: a client's clear is done, the writer it hands off to is to begin
 _WRITING = ".writing"  # a write that began here: ``.{write id}.writing``, an empty file (see ``mark_write``)
 _CUT = "\0cut"  # ``ignored`` value of a PMTiles file that is no complete archive (a task is writing it, or was killed)
 _EMPTY = "\0empty"  # ``ignored`` value of an empty step folder (a task made it and was killed before its marker)
@@ -67,6 +68,13 @@ def safe_token(tok: Any) -> bool:
         and not any(c in tok for c in "/\\\0")
         and tok not in _OWN_FILES
     )
+
+
+def write_id_for(opts: Dict[str, Any]) -> str:
+    """The id of a write: the one its caller gave in the internal option ``writeId`` (an export call that reads the notes
+    of its own write), else a new one."""
+    given = opts.get("writeid")
+    return given if safe_write(given) else uuid.uuid4().hex[:12]
 
 
 def safe_write(write: Any) -> bool:
@@ -1053,6 +1061,7 @@ def publish(
     catalog: str = "none",
     attempts: int = 8,
     write_id: Optional[str] = None,
+    note: bool = True,
 ) -> Tuple[Dict[str, Any], List[str]]:
     """Rebuild the root from the complete steps; apply the rolling window (this write's, else the recorded one); add a
     version to the record, write the marker and the root (and the STAC files), then delete the expired steps. Returns
@@ -1085,7 +1094,7 @@ def publish(
     if catalog == "stac" and s.kind == "local":
         _stac_datetime("", s)  # refused before anything is written
     os.makedirs(root, exist_ok=True)
-    p = _Publish(root, s, base, touched, retain, attempts, write_id)
+    p = _Publish(root, s, base, touched, retain, attempts, write_id, note)
     try:
         while True:
             p.rounds()
@@ -1123,7 +1132,9 @@ def _unpublished(root: str, missing: Set[str]):
 class _Publish:
     """The state of one ``publish`` across its rounds."""
 
-    def __init__(self, root, s, base, touched, retain, attempts, write_id) -> None:
+    def __init__(
+        self, root, s, base, touched, retain, attempts, write_id, note=True
+    ) -> None:
         self.root, self.s, self.base, self.attempts, self.write_id = (
             root,
             s,
@@ -1131,6 +1142,7 @@ class _Publish:
             attempts,
             write_id,
         )
+        self.note = note  # a lost window is also left as a file for the export call that wrote the series to print
         self.explicit = retain is not None
         self.asked = (
             None if retain == "all" else retain
@@ -1370,6 +1382,10 @@ class _Publish:
         _log.warning("%s", text)
         # the writer runs on the cluster, where this log is not the notebook's: the export's status and the call that
         # wrote the series read the note from the root (see ``progress.export_note``)
+        if (
+            not self.note
+        ):  # a direct write: no export call reads a note file, so none is left
+            return
         try:
             from databricks.labs.gbx import progress
 
@@ -1590,7 +1606,10 @@ def _sweep_dotfiles(
         path = os.path.join(root, n)
         if n.endswith(_WRITING) and n[1 : -len(_WRITING)] in gone:
             _remove_quietly(path)
-        elif n.startswith((".gbx-progress.", ".gbx-export-waiting.")) or _TMP in n:
+        elif (
+            n.startswith((".gbx-progress.", ".gbx-export-waiting.", _CLEARED))
+            or _TMP in n
+        ):
             limit = stale if _TMP in n else ORPHAN_AGE
             if now - (_mtime(path) or now) >= limit:
                 _remove_quietly(path)
@@ -1707,15 +1726,47 @@ def begin(
         )  # fmt: skip
 
 
-def prepare_root(root: str, overwrite: bool, cleared: bool = False) -> Optional[dict]:
-    """The root of a series write, ready for tasks: an overwrite clears a series root (unless the caller already did:
-    ``cleared``); a folder that is not a series root is refused; the folder exists. Returns the marker (None for a new
-    root)."""
-    if cleared:
-        pass
-    elif overwrite:
-        clear_root(root)
-    elif os.path.isdir(root) and os.listdir(root) and read_marker(root) is None:
+def _own_only(root: str) -> bool:
+    """Whether ``root`` holds nothing but GeoBrix's own entries (the record folder and the marker): what a clear leaves
+    when it is killed, which is still a series root, not someone else's folder."""
+    try:
+        return all(e.name in (_LOG, MARKER) for e in os.scandir(root))
+    except FileNotFoundError:
+        return True
+
+
+def _is_foreign(root: str) -> bool:
+    """A non-empty folder that is no GeoBrix series: it has no marker and holds more than GeoBrix's own entries."""
+    return (
+        os.path.isdir(root)
+        and not os.path.isfile(os.path.join(root, MARKER))
+        and not _own_only(root)
+    )
+
+
+def prepare_root(
+    root: str, overwrite: bool, cleared: Optional[str] = None
+) -> Optional[dict]:
+    """The root of a series write, ready for tasks: an overwrite clears a series root; a folder that is not a series root
+    is refused (always: no option skips it); the folder exists. Returns the marker (None for a new root).
+
+    ``cleared`` is the id a client's clear (``clear_root(keep_marker=True)``) left in the root (a ``.gbx-cleared.{id}``
+    file): when one is there, the steps are already gone, so the writer only removes the old root documents and marker (the
+    new series is written under its own settings) and does not clear again, which would delete what was published since.
+    Any other value is ignored: the clear and the foreign-folder refusal run.
+    """
+    if overwrite:
+        done = (
+            os.path.join(root, f"{_CLEARED}{cleared}")
+            if isinstance(cleared, str) and _REV.fullmatch(cleared)
+            else None
+        )
+        if done is not None and os.path.isfile(done):
+            os.remove(done)  # this id is spent: it never skips a clear again
+            _remove_root_docs(root)
+        else:
+            clear_root(root)
+    elif _is_foreign(root) and os.listdir(root):
         raise _refuse(
             f"{root} is not empty and not a GeoBrix tile series",
             "write to an empty or new folder",
@@ -1806,14 +1857,16 @@ def clear_plan(root: str) -> Tuple[List[str], "_Record"]:
     """What an overwrite clears at ``root``, from one listing and one read of the record: ``(entry names, the record)``.
 
     Only step entries go: those the record names, and unrecorded ones older than ``ORPHAN_AGE`` (a younger one may be a
-    step another machine is writing, or has just published). A name that is no step (a file of someone else's, a link, a
-    dot file) stays. A step another write publishes after this read is not in the plan, so the clear never touches it.
+    step another machine is writing, or has just published). A name that is no step (a file of someone else's, a dot file,
+    a folder named like an archive) stays. A link named like a step is a step entry, removed as a link. A step another
+    write publishes after this read is not in the plan, so the clear never touches it.
     """
     entries = list(os.scandir(root))
     rec = _record(root)
     layout = (read_marker(root) or {}).get("layout")
     now = time.time()
     names: List[str] = []
+    odd = 0
     for e in entries:
         n = e.name
         if n.startswith(".") or n in _OWN_FILES:
@@ -1821,10 +1874,14 @@ def clear_plan(root: str) -> Tuple[List[str], "_Record"]:
         file_step = n.endswith(".pmtiles")
         if file_step and layout == "folder":
             continue
+        if file_step and e.is_dir(follow_symlinks=False):
+            odd += 1  # a folder named like an archive is nobody's step
+            continue
         if not file_step and (
-            layout == "pmtiles" or not e.is_dir(follow_symlinks=False)
+            layout == "pmtiles"
+            or not (e.is_dir(follow_symlinks=False) or e.is_symlink())
         ):
-            continue  # no step of this layout (a folder step is a real folder: a link is not followed)
+            continue
         tok = n[: -len(".pmtiles")] if file_step else n
         if not safe_token(tok):
             continue
@@ -1837,19 +1894,25 @@ def clear_plan(root: str) -> Tuple[List[str], "_Record"]:
             continue
         if not young:
             names.append(n)
+    if odd:
+        _log.warning(
+            "tile series: left %d folders named like archives under %s: they are no steps",
+            odd,
+            root,
+        )
     return sorted(names), rec
 
 
 def _remove_entries(root: str, names: List[str]) -> int:
-    """Remove the step entries ``names`` under ``root``, one call each (a PMTiles file is one ``remove``; a folder step is
-    removed with its tiles). One already gone is no error. Returns how many it removed.
-    """
+    """Remove the step entries ``names`` under ``root``, one call each (a PMTiles file or any link is one ``remove`` of the
+    entry itself, never of what it points to; a folder step is removed with its tiles). One already gone is no error.
+    Returns how many it removed."""
     gone = 0
     for name in names:
         target = os.path.join(root, name)
         try:
-            if name.endswith(".pmtiles"):
-                os.remove(target)
+            if name.endswith(".pmtiles") or os.path.islink(target):
+                os.unlink(target)
             else:
                 shutil.rmtree(target)
             gone += 1
@@ -1858,47 +1921,75 @@ def _remove_entries(root: str, names: List[str]) -> int:
     return gone
 
 
+def _remove_root_docs(root: str) -> None:
+    """Remove the root documents and, last, the marker (a kill in between leaves a root that is still a series)."""
+    for n in sorted(_OWN_FILES - {MARKER}) + [MARKER]:
+        _remove_quietly(os.path.join(root, n))
+
+
 def clear_root(
     root: str,
     remove: Any = None,
     plan: Optional[Tuple[List[str], "_Record"]] = None,
-) -> int:
-    """Clear a series root for an overwrite; refuses a non-empty folder that is not a series root. Returns how many step
-    entries it removed.
+    keep_marker: bool = False,
+) -> Tuple[int, Optional[str]]:
+    """Clear a series root for an overwrite; refuses a non-empty folder that is not a series root. Returns
+    ``(entries removed, the clear's id)``.
 
     It removes only what ``clear_plan`` names (the steps the record held when it looked, and old orphans), never the whole
-    folder, then writes a record version that drops those steps (so the record agrees with the folder), and removes the
-    root's own documents and marker: the new series is written under its own settings. A step another write publishes
-    meanwhile stays, in the folder and the record (the versions merge). ``remove(root, names)`` removes the entries (the
-    cluster does it for a big series); ``plan`` is the ``clear_plan`` the caller already made.
+    folder, then writes a record version that drops those steps and starts a new window (the old ``retain`` is not the new
+    series'), and removes the root's documents and marker: the new series is written under its own settings. A step
+    another write publishes meanwhile stays, in the folder and the record (the versions merge; the old steps are named
+    deleted, so a version written from the old record does not bring them back). ``remove(root, names)`` removes the
+    entries (the cluster does it for a big series); ``plan`` is the ``clear_plan`` the caller already made.
+
+    ``keep_marker`` is for a caller that clears now and writes later (the client, which clears on the cluster, then runs
+    the write): the marker stays, with the clear's id in it and no steps, so a rerun after a kill finds a series root.
+    The writer that is handed the id (``prepare_root(cleared=...)``) removes the marker when it begins; the id is a file
+    of its own, because a publish in between rewrites the marker.
     """
     if not os.path.isdir(root):
-        return 0
+        return 0, None
     if plan is None and next(os.scandir(root), None) is None:
-        return 0
+        return 0, None
     if not os.path.isfile(os.path.join(root, MARKER)):
-        raise _refuse(
-            f"{root} is not empty and not a GeoBrix tile series",
-            "write to an empty or new folder",
-        )
+        if _is_foreign(root):
+            raise _refuse(
+                f"{root} is not empty and not a GeoBrix tile series",
+                "write to an empty or new folder",
+            )
+        return 0, None  # only GeoBrix's own entries: nothing to clear
     names, rec = plan if plan is not None else clear_plan(root)
-    removed = (remove or _remove_entries)(root, names)
-    if rec.steps:
-        _write_version(
-            root,
-            rec.heads,
-            {},
-            rec.retain,
-            rec.retain_n,
-            sorted(rec.steps),
-            rec.retain_by,
+    if remove is not None:
+        removed = remove(root, names)
+    elif names:
+        from databricks.labs.gbx import progress
+
+        with progress.step(
+            f"Clearing the {len(names):,} steps of the old series", beat=30
+        ) as st:
+            removed = _remove_entries(root, names)
+            st.note(f"{removed:,} removed")
+    else:
+        removed = 0
+    rev = None
+    if rec.heads or rec.steps:
+        # a new window: the old series' retain is not the new series' (a write that names none carries the record's)
+        rev = _write_version(
+            root, rec.heads, {}, None, rec.retain_n + 1, sorted(rec.steps), ""
         )
         _drop_versions(root, rec.heads + rec.merged)
-    for n in sorted(_OWN_FILES - {MARKER}) + [
-        MARKER
-    ]:  # the marker last: a kill leaves a root that is still a series
-        _remove_quietly(os.path.join(root, n))
-    return removed
+    if keep_marker:
+        rev = rev or uuid.uuid4().hex
+        for n in sorted(_OWN_FILES - {MARKER}):
+            _remove_quietly(os.path.join(root, n))
+        write_json(
+            os.path.join(root, MARKER), {**(read_marker(root) or {}), "steps": {}}
+        )
+        open(os.path.join(root, f"{_CLEARED}{rev}"), "w").close()
+    else:
+        _remove_root_docs(root)
+    return removed, rev
 
 
 def _version() -> str:

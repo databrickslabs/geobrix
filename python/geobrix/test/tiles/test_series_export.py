@@ -642,9 +642,9 @@ def test_an_overwrite_of_a_big_series_is_cleared_on_the_cluster(
 
     monkeypatch.setattr(PM, "_clear_old_steps", spy)
     tf.gbx_tiles_to_pmtiles(spark, hourly, root, time="all")
-    assert gone == [
-        6
-    ]  # the job removed the six old steps; the writer then had none to clear
+    assert (
+        len(gone) == 1 and gone[0]
+    )  # the job cleared (it returns the clear's id) and the writer did not
     assert len(series_doc(root)["time"]["tokens"]) == 6
     assert sorted(n for n in os.listdir(root) if n.endswith(".pmtiles")) == old
 

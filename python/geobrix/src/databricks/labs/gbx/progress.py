@@ -585,18 +585,19 @@ def _read_notes(root: str, names: Optional[list] = None) -> list:
     return [x for x in notes if x]
 
 
-def say_notes(root: str) -> None:
-    """Print the notes under ``root`` in the cell, once, and remove them. The series writers' callers run this after a
-    write."""
-    names = _waiting_names(root)
-    for text in _read_notes(root, names):
+def say_notes(root: str, write: Optional[str]) -> None:
+    """Print the notes of the write ``write`` under ``root`` in the cell, once, and remove them. The series writers'
+    callers run this after a write, with the id they gave it; another write's note stays for its own caller, and no id
+    reads none."""
+    if not write:
+        return
+    name = f"{NOTE}{write}.json"
+    for text in _read_notes(root, [name]):
         _say(f"... {text}")
-    for n in names:
-        if n.startswith(NOTE):
-            try:
-                os.remove(os.path.join(root, n))
-            except OSError:
-                pass
+    try:
+        os.remove(os.path.join(root, name))
+    except OSError:
+        pass
 
 
 WAIT_STALE_AFTER = 900.0  # a publish waits ten minutes at most (``_series.CHANGE_WAIT``): a mark older than that, and a margin for clocks, has no write behind it

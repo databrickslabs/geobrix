@@ -583,9 +583,11 @@ def series_status(root: str, now: Callable[[], float] = time.time) -> Callable[[
 
     Each call reads the export's record and lists the folder, and returns for example
     ``"1,204 of 8,760 steps written, 3.1 GB, ~14 min left"``. It counts the steps this export has created (names the root did not hold when it began), so a step an
-    append replaces is not counted. The rate and the time left come from the steps done over the time since the first
-    one appeared (the time the tiles took to gather is not in them). A step counts once its file has not changed for
-    a few seconds, so one still being written is not counted. No Spark call.
+    append replaces is not counted. The time left comes from the steps counted since the first call that saw one, over
+    the time since then, once that is five steps and 20 seconds (``~14 min left``). Before that it is ``about``: all the
+    steps done over the time since ``series_status`` was called, gathering the tiles included, so it errs long. Every
+    time is this process's clock. A step counts once its file has not changed for a few seconds, so one still being
+    written is not counted. No Spark call.
 
     A Volume answers a ``stat`` in tens of milliseconds, and a beat may find thousands of new steps, so a call stats
     at most ``STAT_PER_CALL`` of them. The others count once their name has been listed for a few seconds, and the
@@ -624,6 +626,9 @@ class _StepCount:
         self.mark: Optional[Tuple[float, int]] = (
             None  # (clock, steps) at the first count: the rate starts here
         )
+        self.created = (
+            now()
+        )  # made as the step starts: the first beat's rate runs from here
 
     def _new_names(self, rec: dict, pm: bool, clock: float) -> list:
         try:
@@ -721,15 +726,19 @@ class _StepCount:
         text = f"{done:,} of {total:,} steps written"
         if size:
             text += f", {size}"
-        # a rate from a few steps in a few seconds is a guess: no time left until there are enough of both. The rate is
-        # the steps counted since this status first saw a count, over the time of this process's own clock since then.
+        # The rate is the steps counted since this status first saw a count, over the time of this process's own clock
+        # since then; a rate from a few steps in a few seconds is a guess, so it waits for enough of both. Until then the
+        # time left is ``about``: every step done over the time since the status was made (gathering the tiles is in it,
+        # so it errs long). Both come from this process's clock alone.
         c0, d0 = self.mark
-        if (
-            done - d0 >= ETA_MIN_STEPS
-            and clock - c0 >= ETA_MIN_SECONDS
-            and done < total
-        ):
-            text += f", ~{_approx((total - done) * (clock - c0) / (done - d0))} left"
+        if done < total:
+            if done - d0 >= ETA_MIN_STEPS and clock - c0 >= ETA_MIN_SECONDS:
+                text += (
+                    f", ~{_approx((total - done) * (clock - c0) / (done - d0))} left"
+                )
+            elif clock - self.created >= 1.0:
+                left = (total - done) * (clock - self.created) / done
+                text += f", about {_approx(left)} left"
         if phase == PHASE_ROOT:
             text += f", {phase}"
         return text

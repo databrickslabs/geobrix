@@ -687,3 +687,28 @@ def test_step_workers_env_override(monkeypatch):
     assert S.step_workers(3) == 3  # never more threads than steps
     monkeypatch.delenv("GBX_SERIES_WORKERS")
     assert 1 <= S.step_workers(1000) <= 16
+
+
+def test_a_step_another_write_replaced_meanwhile_keeps_its_new_entry(
+    tmp_path, monkeypatch
+):
+    """B replaces step 00 (other tiles, a deeper zoom) and publishes while A lists: A's root carries B's entry for 00, not
+    the one A read before."""
+    s = settings()
+    publish(tmp_path, s, dict(archive(tmp_path, v, s) for v in H[:2]))
+    a = dict([archive(tmp_path, H[2], s)])
+    real = S.list_steps
+    state = {"armed": True}
+
+    def interleaved(*args, **kw):
+        if state["armed"]:
+            state["armed"] = False
+            os.remove(S.step_path(str(tmp_path), s, "20260601T00Z"))
+            new = archive(tmp_path, H[0], s, tiles=((1, 1, 0),))
+            S.publish(str(tmp_path), s, base=BASE, touched=dict([new]))
+        return real(*args, **kw)
+
+    monkeypatch.setattr(S, "list_steps", interleaved)
+    doc, _ = publish(tmp_path, s, a)
+    assert doc["maxzoom"] == 1
+    assert json.load(open(tmp_path / "series.json"))["maxzoom"] == 1

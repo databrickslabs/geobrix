@@ -567,8 +567,10 @@ def test_series_status_counts_a_step_once_its_file_has_settled(tmp_path):
     assert status() == "1 of 10 steps written, 100 B"
     writing.write_bytes(b"x" * 500)  # it grew, and is done a few seconds later
     os.utime(writing, (now + 2, now + 2))
-    clock[0] = now + 10
-    assert status() == "2 of 10 steps written, 600 B"
+    clock[0] = (
+        now + 10
+    )  # one look gave no rate yet: about, 8 left at 2 steps in the 10 s since the status was made
+    assert status() == "2 of 10 steps written, 600 B, about 40 s left"
 
 
 def test_series_status_counts_a_flood_of_new_steps_at_once(tmp_path, monkeypatch):
@@ -590,7 +592,9 @@ def test_series_status_counts_a_flood_of_new_steps_at_once(tmp_path, monkeypatch
     assert status().startswith("300 of 1,000 steps written, about 300.0 KB")
 
 
-def test_series_status_shows_no_time_left_before_enough_steps_and_seconds(tmp_path):
+def test_series_status_shows_the_rate_time_left_after_enough_steps_and_seconds(
+    tmp_path,
+):
     import os
 
     root = str(tmp_path)
@@ -607,8 +611,10 @@ def test_series_status_shows_no_time_left_before_enough_steps_and_seconds(tmp_pa
         p = tmp_path / f"2015{i:04d}.pmtiles"
         p.write_bytes(b"x" * 1000)
         os.utime(p, (started + 1, started + 1))
-    clock[0] = started + 40  # plenty of seconds, too few steps
-    assert status() == "14 of 100 steps written, 14.0 KB"
+    clock[0] = (
+        started + 40
+    )  # plenty of seconds, too few steps: about, from the status's creation (86 x 32 s / 14)
+    assert status() == "14 of 100 steps written, 14.0 KB, about 3 min left"
     p = tmp_path / "20150014.pmtiles"
     p.write_bytes(b"x" * 1000)
     os.utime(p, (started + 1, started + 1))
@@ -740,3 +746,20 @@ def test_a_report_that_fails_in_the_stage_text_does_not_stop_the_beat(capsys):
         time.sleep(0.2)
     beats = [x for x in lines(capsys) if "still running" in x]
     assert len(beats) >= 3
+
+
+def test_the_first_beat_shows_an_about_time_left_from_the_status_creation(tmp_path):
+    """A short export polled once still shows a time left: steps done since the status was made, on its own clock. It
+    reads ``about`` until two looks give a rate, and the two-look rate then takes over.
+    """
+    root = str(tmp_path)
+    P.export_started(root, 744, "pmtiles", P.PHASE_ARCHIVES, write="w1")
+    started = P.read_export(root)["started"]
+    clock = [started]
+    status = P.series_status(root, now=lambda: clock[0])  # made as the step starts
+    _task_count(root, "w1", "a", 631, 29_500_000)
+    clock[0] = started + 61  # the one beat of a 90 s export
+    assert status() == "631 of 744 steps written, 29.5 MB, about 11 s left"
+    _task_count(root, "w1", "a", 700, 32_700_000)
+    clock[0] = started + 90  # 69 steps in 29 s since the first look: the two-look rate
+    assert status() == "700 of 744 steps written, 32.7 MB, ~18 s left"

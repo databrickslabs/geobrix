@@ -693,6 +693,8 @@ class XyzSeriesWriter(DataSourceWriter):
                                 "writer": "xyz_gbx",
                                 "scheme": self.scheme,
                                 "status": "writing",
+                                # whose step this is: a publish removes it once that write has been gone a day
+                                "write": self.write_id,
                             },
                             fh,
                         )
@@ -821,7 +823,7 @@ class XyzSeriesWriter(DataSourceWriter):
             return
         self.s.ext = self.s.ext or ext
 
-        recorded = (S.read_marker(self.root) or {}).get("steps", {})
+        recorded = S.recorded_steps(self.root)
 
         def complete(item):
             tok, rec = item
@@ -834,15 +836,10 @@ class XyzSeriesWriter(DataSourceWriter):
             ):
                 return None
             if have is not None:
-                # complete, and no record names it: a write that failed or was killed after its step markers, or a
-                # concurrent one. The tiles are the same bytes (a task refuses others), so this write takes the step.
-                path = os.path.join(step_dir, MARKER)
-                with open(path) as fh:
-                    marker = json.load(fh)
-                marker["write"] = self.write_id
-                with open(path, "w") as fh:
-                    json.dump(marker, fh)
-                return tok, S.folder_step(step_dir)
+                # complete, and no record names it: a write that was killed after its step markers, or one still running.
+                # The tiles are the same bytes (a task refuses others), so this write publishes the step as it stands. The
+                # marker keeps the other write's stamp: if this write fails, the step stays for that write's publish.
+                return tok, have
             rows = [
                 {"z": z, "xmin": r[0], "xmax": r[1], "ymin": r[2], "ymax": r[3]}
                 for z, r in rec["rects"].items()
@@ -854,11 +851,13 @@ class XyzSeriesWriter(DataSourceWriter):
                 "gbx:time": {"value": rec["value"], "token": tok, "period": self.s.period},
                 "write": self.write_id,  # which write completed it: only that write publishes it from outside the record
             }  # fmt: skip
-            # the step's own TileJSON first, the marker last: the marker is the commit point of the step
-            with open(os.path.join(step_dir, "tilejson.json"), "w") as fh:
-                json.dump(_tilejson_doc(marker, self.metadata), fh)
-            with open(os.path.join(step_dir, MARKER), "w") as fh:
-                json.dump(marker, fh)
+            # the step's own TileJSON first, the marker last: the marker is the commit point of the step. Each is written
+            # whole (a temporary name moved over it), so a reader never finds half a marker
+            S.write_json(
+                os.path.join(step_dir, "tilejson.json"),
+                _tilejson_doc(marker, self.metadata),
+            )
+            S.write_json(os.path.join(step_dir, MARKER), marker)
             return tok, S.folder_step(step_dir)
 
         try:
@@ -889,7 +888,7 @@ class XyzSeriesWriter(DataSourceWriter):
         from databricks.labs.gbx.tiles import _series as S
 
         try:
-            recorded = (S.read_marker(self.root) or {}).get("steps", {})
+            recorded = S.recorded_steps(self.root)
         except ValueError:
             return
         for tok in tokens:

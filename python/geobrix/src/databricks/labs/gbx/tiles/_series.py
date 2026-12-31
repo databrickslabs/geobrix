@@ -8,11 +8,16 @@ The root is derived, never accumulated: a rebuild lists the complete steps. A wr
 writes the root, lists again, and rewrites until two listings agree, so a step that completed before another writer's
 last listing is in that writer's root. A step the previous root names is trusted while its file still exists (one
 directory listing); only new or touched steps are opened.
+
+The record of the published steps is a set of files under ``root/.gbx-series.d/``, one per publish round, each named by
+a fresh id and never written over. A version names the versions it merged (its parents); the record is the union of the
+versions no other one names (the heads). Two publishes that run at once, on one machine or on two, each add a version,
+so neither can drop the other's steps: no exclusive create, lock or atomic rename is needed (a UC Volume's FUSE mount
+guarantees none of them across machines). A publish merges until the heads hold what it wrote.
 """
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import shutil
@@ -37,7 +42,10 @@ _DELETING = ".deleting"
 _REPLACING = ".replacing"
 _WRITING = ".writing"  # a write that began here: ``.{write id}.writing``, an empty file (see ``mark_write``)
 _CUT = "\0cut"  # ``ignored`` value of a PMTiles file that is no complete archive (a task is writing it, or was killed)
+_EMPTY = "\0empty"  # ``ignored`` value of an empty step folder (a task made it and was killed before its marker)
 _OWN_FILES = set(ROOT.values()) | {MARKER, "collection.json", "items.json"}
+_TMP = ".tmp-"  # in the name of a file ``write_json`` is writing
+_LOG = ".gbx-series.d"  # the record: one version per publish round, see ``_Record``
 
 
 def step_workers(n_steps: int) -> int:
@@ -110,7 +118,10 @@ class Settings:
 def write_json(path: str, doc: Any) -> None:
     """Write ``doc`` whole: a temporary name moved over ``path``, or ``path`` in place where the file system has no rename."""
     text = json.dumps(doc, separators=(",", ":"))
-    tmp = f"{path}.tmp-{uuid.uuid4().hex}"
+    # a dot name: a listing of the root skips it, so a folder series never takes it for a step
+    tmp = os.path.join(
+        os.path.dirname(path), f".{os.path.basename(path)}{_TMP}{uuid.uuid4().hex}"
+    )
     try:
         with open(tmp, "w") as fh:
             fh.write(text)
@@ -491,7 +502,9 @@ def list_steps(
         if info is None:
             # no complete step yet: a file a task is still writing, or one a killed task cut short
             if ignored is not None and tok not in cache:
-                ignored[tok] = _CUT if s.layout == "pmtiles" else None
+                ignored[tok] = (
+                    _CUT if s.layout == "pmtiles" else _unfinished_folder(e.path)
+                )
             continue
         if info.get("token") not in (None, tok):
             continue  # a copy under another name is not this step
@@ -501,6 +514,22 @@ def list_steps(
             continue
         out[tok] = {**info, "sig": sig}
     return out
+
+
+def _unfinished_folder(path: str) -> Optional[str]:
+    """The ``ignored`` value of a folder that is no complete step: the write its ``writing`` marker names, ``_EMPTY`` for
+    an empty folder (a task killed between making it and writing its marker), else None (nothing says whose it is).
+    """
+    try:
+        names = os.listdir(path)
+    except OSError:
+        return None
+    if not names:
+        return _EMPTY
+    m = _read_json(os.path.join(path, _STEP_MARKER))
+    if m is not None and m.get("status") == "writing" and m.get("write"):
+        return str(m["write"])
+    return None
 
 
 def _foreign(
@@ -743,61 +772,143 @@ def _clean_deleting(root: str, names: Optional[List[str]] = None) -> None:
             shutil.rmtree(os.path.join(root, name), ignore_errors=True)
 
 
+@dataclass
+class _Record:
+    """What the root's record holds now: the union of the steps of its heads (the versions no other names as a parent)."""
+
+    steps: Dict[str, dict]
+    heads: List[str]  # the ids of the head versions
+    merged: List[
+        str
+    ]  # the ids of versions a head names (merged into it, so they can go)
+    conflicts: Set[
+        str
+    ]  # tokens two heads give different entries: the listing checks them against the disk
+    retain: Any = None  # the window set last (see ``retain_at``)
+    retain_at: float = (
+        0.0  # when a write that named a window set it: a write that names none carries it on
+    )
+    unreadable: List[str] = (
+        None  # version files that did not parse (being written in place, or cut short)
+    )
+
+
+def _log_dir(root: str) -> str:
+    return os.path.join(root, _LOG)
+
+
+def _record(root: str) -> _Record:
+    """Read the record (see the module docstring). A root with no version yet (none published, or one from before the
+    record) is read from its marker."""
+    d = _log_dir(root)
+    for _ in range(_MARKER_READS):
+        try:
+            names = [
+                n
+                for n in os.listdir(d)
+                if n.endswith(".json") and not n.startswith(".")
+            ]
+        except FileNotFoundError:
+            names = []
+        docs: Dict[str, dict] = {}
+        unreadable = []
+        for n in names:
+            doc = _read_json(os.path.join(d, n))
+            if (
+                doc is None
+                or not isinstance(doc.get("steps"), dict)
+                or not doc.get("rev")
+            ):
+                unreadable.append(n)
+                continue
+            docs[str(doc["rev"])] = doc
+        if docs or not names:
+            break
+        time.sleep(
+            _MARKER_WAIT
+        )  # every version listed went before it was read: a publish merged them, list again
+    if not docs:
+        m = read_marker(root) or {}
+        return _Record(
+            dict(m.get("steps") or {}), [], [], set(), m.get("retain"), 0.0, unreadable
+        )
+    named = {str(p) for doc in docs.values() for p in doc.get("parents") or ()}
+    heads = sorted(
+        (r for r in docs if r not in named), key=lambda r: docs[r].get("at", 0)
+    )
+    steps: Dict[str, dict] = {}
+    conflicts: Set[str] = set()
+    for r in heads:
+        for tok, e in docs[r]["steps"].items():
+            if tok in steps and steps[tok] != e:
+                conflicts.add(tok)
+            steps[tok] = (
+                e  # the newest head's entry; a conflict is checked against the disk anyway
+            )
+    last = max(heads, key=lambda r: docs[r].get("retain_at") or 0.0)
+    return _Record(
+        steps, heads, [r for r in docs if r in named], conflicts,
+        docs[last].get("retain"), docs[last].get("retain_at") or 0.0, unreadable,
+    )  # fmt: skip
+
+
+def recorded_steps(root: str) -> Dict[str, dict]:
+    """The steps the root's record names: published, by this write or another."""
+    return _record(root).steps
+
+
+def _write_version(
+    root: str, parents: List[str], steps: Dict[str, dict], retain: Any, retain_at: float
+) -> str:
+    """Add a version to the record (a new name: nothing is written over); returns its id."""
+    rev = uuid.uuid4().hex
+    os.makedirs(_log_dir(root), exist_ok=True)
+    write_json(
+        os.path.join(_log_dir(root), f"{rev}.json"),
+        {"rev": rev, "parents": parents, "steps": steps, "retain": retain,
+         "retain_at": retain_at, "at": time.time()},
+    )  # fmt: skip
+    return rev
+
+
+def _drop_versions(root: str, revs: List[str]) -> None:
+    """Remove versions a newer one merged: a head names them, so the record holds their steps without them."""
+    for r in revs:
+        _remove_quietly(os.path.join(_log_dir(root), f"{r}.json"))
+
+
 def _write_catalog(root: str, s: Settings, base: Dict[str, Any]) -> None:
-    """The STAC files of the steps the record names now, written under the publish lock: a write that published since
-    ours has its steps in the record, so the catalog never lacks one, and no older catalog is written over a newer one.
+    """The STAC files of the steps the record names now. They are built and written with no lock, then the record is read
+    again: when another publish changed it meanwhile, the files are written again from the new record.
     """
-    with _publish_lock(root):
-        now = (read_marker(root) or {}).get("steps", {})
+    deadline = time.monotonic() + CHANGE_WAIT
+    k = 0
+    while True:
+        rec = _record(root)
+        now = rec.steps
         if now:
             _write_stac(root, s, _root_doc(s, now, base), now)
-            return
-        for name in (
-            "collection.json",
-            "items.json",
-        ):  # no step is left: a catalog of old ones names steps that are gone
-            if os.path.exists(os.path.join(root, name)):
-                os.remove(os.path.join(root, name))
+        else:  # no step is left: a catalog of old ones names steps that are gone
+            for name in ("collection.json", "items.json"):
+                _remove_quietly(os.path.join(root, name))
+        if _record(root).steps == rec.steps or time.monotonic() > deadline:
+            return  # a publish still changing it writes its own catalog after this one
+        k = _back_off(k)
 
 
-_LOCK = ".publish.lock"
-LOCK_STALE = 120.0  # a lock this old is its holder's, gone: it is broken
-LOCK_WAIT = 300.0  # how long a publish waits for another's lock before it refuses
+CHANGE_WAIT = 600.0  # how long a publish goes on merging while other publishes keep changing the record
+_BACKOFF_FIRST = 0.02
+_BACKOFF_MAX = 2.0
 
 
-@contextlib.contextmanager
-def _publish_lock(root: str):
-    """Hold ``root``'s publish lock (an exclusive create, as the archives use) around the check of the record and the
-    write of the root, so two publishes never interleave there. It is held for the writes of the marker, the root and the
-    catalog, never for a listing. A holder that was killed leaves a lock that goes stale after ``LOCK_STALE`` seconds.
+def _back_off(k: int) -> int:
+    """Sleep a random time up to a bound that doubles each round (to ``_BACKOFF_MAX``): publishes that met each other
+    spread out, so each soon finds the record still holding what it wrote. Returns the next round's ``k``.
     """
-    path = os.path.join(root, _LOCK)
-    deadline = time.time() + LOCK_WAIT
-    while True:
-        try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            os.close(fd)
-            break
-        except FileExistsError:
-            try:
-                if os.path.getmtime(path) < time.time() - LOCK_STALE:
-                    os.remove(path)
-                    continue
-            except OSError:  # released, or broken by another, since the create
-                continue
-            if time.time() > deadline:
-                raise _refuse(
-                    f"another write held the publish lock of {root} for {LOCK_WAIT:.0f} s",
-                    f"rerun the write; if no other write is running, remove {path}",
-                )
-            time.sleep(0.05)
-    try:
-        yield
-    finally:
-        try:
-            os.remove(path)
-        except FileNotFoundError:
-            pass
+    import random
+
+    time.sleep(random.uniform(0, min(_BACKOFF_MAX, _BACKOFF_FIRST * 2**k)))
+    return k + 1
 
 
 def publish(
@@ -811,17 +922,22 @@ def publish(
     attempts: int = 8,
     write_id: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], List[str]]:
-    """Rebuild the root from the complete steps; apply the rolling window (this write's, else the recorded one); write
-    the marker, the root (and the STAC files), then delete the expired steps. Returns ``(root document, dropped tokens)``.
+    """Rebuild the root from the complete steps; apply the rolling window (this write's, else the recorded one); add a
+    version to the record, write the marker and the root (and the STAC files), then delete the expired steps. Returns
+    ``(root document, dropped tokens)``.
 
     The cost of a write that names its steps (``touched``) does not grow with the steps already on disk: it lists the
     directory, checks the steps it wrote that carry no ``sig`` (one ``stat`` each) and trusts the others by name from the
-    recorded root and from the writer. A call
-    that names no step rebuilds the root from the disk and checks every step.
+    record and from the writer. A call that names no step rebuilds the root from the disk and checks every step.
 
-    A write that sets ``retain`` records it in every round's marker; one that does not re-reads the recorded window each
-    round, so a window another writer sets meanwhile is kept. If the listings never agree (other writers keep adding
-    steps), it raises: every step written so far is on disk and a rerun lists it.
+    Each round reads the record, lists, and adds a version that names the heads it read as parents. It then reads the
+    record again: when another publish added a version meanwhile (the union of the heads is not what this round wrote),
+    it merges and goes round again, after a random pause that grows each time. That goes on while the record keeps
+    changing, up to ``CHANGE_WAIT`` seconds. A round whose listing finds a step the round did not see counts against
+    ``attempts``. Either limit raises: every step written so far is on disk and a rerun lists it.
+
+    A write that sets ``retain`` records it in every round; one that does not uses the window the record holds, so a
+    window another writer sets meanwhile is kept.
 
     A step this write replaced is guarded (``begin_replace``) until here: ``write_id`` names the guards this call may
     remove once it has checked them. A guard of another write stays while it is fresh.
@@ -829,11 +945,15 @@ def publish(
     if catalog == "stac" and s.kind == "local":
         _stac_datetime("", s)  # refused before anything is written
     os.makedirs(root, exist_ok=True)
-    marker = read_marker(root) or {}
     explicit = retain is not None
     window = None if retain == "all" else retain
+    window_at = (
+        time.time()
+    )  # a window this write names is the newest; one it carries keeps its own time
+    rec = _record(root)
+    seen = dict(rec.steps)  # the record's entries as this publish last read them
     cache = {
-        **marker.get("steps", {}),
+        **seen,
         **touched,
     }  # touched last: a step this write replaced has its new extent
     doc: Dict[str, Any] = {}
@@ -847,15 +967,22 @@ def publish(
     # a step outside the record comes in only from this write: a stray, or the leftovers of a write that failed or was
     # killed, never. A write that names no id (a rebuild from the disk) takes every complete step.
     adopt: Optional[Set[str]] = {write_id} if write_id is not None else None
-    for _ in range(attempts):
-        # the shared record is read again each round, so a step another write published meanwhile stays in the root
-        on_record = (read_marker(root) or {}).get("steps", {})
-        recorded = set(on_record)
-        cache = {**on_record, **cache}
+    deadline = time.monotonic() + CHANGE_WAIT
+    unsettled = 0
+    k = 0
+    names: List[str] = []
+    while True:
+        # an entry the record changed since this publish last read it is newer than the one in the cache (another
+        # write replaced that step): it is taken, and checked against the disk, as is one two heads disagree on
+        changed = {t for t, e in rec.steps.items() if seen.get(t) != e} | rec.conflicts
+        cache.update({t: rec.steps[t] for t in changed if t in rec.steps})
+        if check is not None:
+            check |= changed
+        seen = dict(rec.steps)
+        if not explicit:
+            window, window_at = rec.retain, rec.retain_at
         ignored = {}
         steps = list_steps(root, s, cache, check, guards, adopt, ignored)
-        if not explicit:  # after the (slow) listing, just before the marker is written
-            window = (read_marker(root) or {}).get("retain")
         by_value: Dict[int, str] = {}
         for t in sorted(steps):
             by_value.setdefault(T.micros(T.from_iso(steps[t]["value"])), t)
@@ -865,31 +992,48 @@ def publish(
         keep = {by_value[T.micros(v)]: steps[by_value[T.micros(v)]] for v in keep_v}
         dropped = sorted(by_value[T.micros(v)] for v in drop_v)
         doc = _root_doc(s, keep, base)
-        with _publish_lock(root):
-            # the record is read and written under the lock: a write that published since this round began changed it,
-            # and this round lists again with that record merged; none can publish between the check and the write
-            if set((read_marker(root) or {}).get("steps", {})) != recorded:
-                continue
-            write_json(os.path.join(root, MARKER), {
-                "writer": "gbx", "version": _version(), **asdict(s), "retain": window,
-                "metadata": base, "steps": keep,
-            })  # fmt: skip
-            write_json(os.path.join(root, ROOT[s.layout]), doc)
+        # the version is the commit: a new name, so it never overwrites another publish's. Then the versions it merged
+        # go, and the marker and the root (views of it) are written.
+        _write_version(root, rec.heads, keep, window, window_at)
+        _drop_versions(root, rec.heads + rec.merged)
+        write_json(os.path.join(root, MARKER), {
+            "writer": "gbx", "version": _version(), **asdict(s), "retain": window,
+            "metadata": base, "steps": keep,
+        })  # fmt: skip
+        write_json(os.path.join(root, ROOT[s.layout]), doc)
         cache = {**cache, **steps}
         names = os.listdir(
             root
         )  # the settle check lists the names only: no stat, no open
-        if step_names(names, s) - set(ignored) == set(steps) or set(
+        settled = step_names(names, s) - set(ignored) == set(steps) or set(
             list_steps(
                 root, s, steps, set(), None, adopt
             )  # a name this write has not seen is opened
-        ) == set(steps):
-            break
-    else:
-        raise _refuse(
-            f"the series at {root} kept changing: another writer published in each of {attempts} rounds, so the root may miss one",
-            "rerun the write (another writer kept changing the series); every step written so far is on disk and the rerun lists it",
-        )
+        ) == set(steps)
+        rec = _record(root)
+        # the record holds what this round wrote (compared as it reads back: JSON has lists where the listing had tuples)
+        # (and the window: a write that named one meanwhile set the newer)
+        if (
+            rec.steps == json.loads(json.dumps(keep))
+            and not rec.conflicts
+            and (explicit or (rec.retain, rec.retain_at) == (window, window_at))
+        ):
+            if settled:
+                break
+            unsettled += 1
+            if unsettled >= attempts:
+                raise _refuse(
+                    f"the series at {root} kept changing: another writer added steps in each of {attempts} rounds, so the root may miss one",
+                    "rerun the write (another writer kept changing the series); every step written so far is on disk and the rerun lists it",
+                )
+            continue
+        # another publish added a version since this round read the record: merge it
+        if time.monotonic() > deadline:
+            raise _refuse(
+                f"the series at {root} kept changing: other writers published for {CHANGE_WAIT:.0f} s, so the root may miss one",
+                "rerun the write (other writers kept changing the series); every step written so far is on disk and the rerun lists it",
+            )
+        k = _back_off(k)
     if (
         catalog == "stac"
     ):  # once, after the root settled, from the record as it stands (see ``_write_catalog``)
@@ -907,46 +1051,144 @@ def publish(
 
 ORPHAN_AGE = (
     24 * 3600
-)  # the leftovers of a write that began this long ago and never ended are removed
+)  # the leftovers of a write that has changed nothing for this long, and never ended, are removed
+_SKEW = 600.0  # seconds two machines' file times may differ by: a write that began this soon after a file may own it
+
+
+def _newest_change(
+    root: str, s: Optional[Settings], write: str, toks: List[str], names: List[str]
+) -> float:
+    """The newest modification time of what write ``write`` left at ``root``: its mark, its unrecorded steps (a folder
+    step's marker and zoom folders too), and its dot files (count files, temporary archives, guards).
+    """
+    paths = [os.path.join(root, f".{write}{_WRITING}")]
+    for tok in toks:
+        p = step_path(root, s, tok) if s is not None else os.path.join(root, tok)
+        paths.append(p)
+        if os.path.isdir(p):
+            paths.append(os.path.join(p, _STEP_MARKER))
+            try:
+                paths += [os.path.join(p, z) for z in os.listdir(p)]
+            except OSError:
+                pass
+    paths += [
+        os.path.join(root, n) for n in names if n.startswith(".") and f".{write}." in n
+    ]
+    newest = 0.0
+    for p in paths:
+        try:
+            newest = max(newest, os.path.getmtime(p))
+        except OSError:
+            pass
+    return newest
+
+
+def _mtime(path: str) -> Optional[float]:
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return None
+
+
+def _gone_writes(
+    root: str,
+    s: Optional[Settings],
+    ignored: Dict[str, Optional[str]],
+    names: List[str],
+    now: float,
+) -> Tuple[Set[str], List[float]]:
+    """``(the writes that are gone, the start times of the writes still open)`` at ``root`` (see ``_clean_orphans``)."""
+    marks = {
+        n[1 : -len(_WRITING)]: _mtime(os.path.join(root, n))
+        for n in names
+        if n.startswith(".") and n.endswith(_WRITING)
+    }
+    marks = {w: m for w, m in marks.items() if m is not None}
+    by_write: Dict[str, List[str]] = {}
+    for tok, write in ignored.items():
+        if write not in (None, _CUT, _EMPTY):
+            by_write.setdefault(write, []).append(tok)
+    gone = {
+        w
+        for w, m in marks.items()
+        if now - m >= ORPHAN_AGE
+        and now - _newest_change(root, s, w, by_write.get(w, []), names) >= ORPHAN_AGE
+    }
+    return gone, [m for w, m in marks.items() if w not in gone]
+
+
+def _sweep_dotfiles(
+    root: str, names: List[str], gone: Set[str], now: float, stale: float
+) -> None:
+    """The marks of the writes that are gone, day-old task count files, and temporary files an hour old (a killed writer's
+    half-written root file, or record version)."""
+    for n in names:
+        age = now - (_mtime(os.path.join(root, n)) or now)
+        if n.startswith(".") and n.endswith(_WRITING) and n[1 : -len(_WRITING)] in gone:
+            _remove_quietly(os.path.join(root, n))
+        elif n.startswith(".gbx-progress.") and age >= ORPHAN_AGE:
+            _remove_quietly(os.path.join(root, n))
+        elif n.startswith(".") and _TMP in n and age >= stale:
+            _remove_quietly(os.path.join(root, n))
+    d = _log_dir(root)
+    try:
+        log = os.listdir(d)
+    except OSError:
+        log = []
+    for n in log:
+        # a temporary version, or one cut short by a kill (it never parses), an hour old: no writer is still on it. A
+        # version that parses stays, however old: it may be the only head.
+        path = os.path.join(d, n)
+        if now - (_mtime(path) or now) < stale:
+            continue
+        if _TMP in n or not isinstance((_read_json(path) or {}).get("steps"), dict):
+            _remove_quietly(path)
 
 
 def _clean_orphans(
     root: str, s: Settings, ignored: Dict[str, Optional[str]], names: List[str]
 ) -> None:
-    """Remove what a write that is gone left under ``root``. The write left a mark here (``mark_write``) and it is a day
-    old, so its stamped steps outside the record go with it (a stamp with no mark at this root is not ours: a copy from
-    another series stays); a PMTiles file no one has touched for the stale age and that is no complete archive (a killed
-    task cut it short) goes; so do the task count files of an export a day old. A step with no stamp is never removed.
+    """Remove what a write that is gone left under ``root``.
+
+    - A write is gone when its mark (``mark_write``) is a day old and nothing it left has changed for a day. Its stamped
+      steps outside the record go, finished or not, and so does its mark. A stamp with no mark at this root is not ours:
+      a copy from another series stays.
+    - A file with no owner (a PMTiles file that is no complete archive, an empty step folder) goes once it is an hour old
+      and every write still open at this root began after it: a write that began before it may still be copying it.
+    - Task count files and temporary files a killed writer left go once they are a day and an hour old.
+    A step with no stamp, and a folder that is not empty and names no write, are never removed.
     """
     from databricks.labs.gbx.pyrx.core.local_temp import DEFAULT_STALE_TTL_SECONDS
 
     now = time.time()
+    gone, began = _gone_writes(root, s, ignored, names, now)
 
-    def age(name: str) -> float:
-        try:
-            return now - os.path.getmtime(os.path.join(root, name))
-        except OSError:
-            return 0.0
+    def unclaimed(path: str) -> bool:
+        m = _mtime(path)
+        return (
+            m is not None
+            and now - m >= DEFAULT_STALE_TTL_SECONDS
+            and all(b > m + _SKEW for b in began)
+        )
 
-    gone = {
-        n[1 : -len(_WRITING)]
-        for n in names
-        if n.startswith(".") and n.endswith(_WRITING) and age(n) >= ORPHAN_AGE
-    }
     for tok, write in ignored.items():
         if write == _CUT:
-            if age(f"{tok}.pmtiles") >= DEFAULT_STALE_TTL_SECONDS:
-                _remove_quietly(os.path.join(root, f"{tok}.pmtiles"))
+            path = os.path.join(root, f"{tok}.pmtiles")
+            if unclaimed(path):
+                _remove_quietly(path)
+        elif write == _EMPTY:
+            path = os.path.join(root, tok)
+            if unclaimed(path):
+                try:
+                    os.rmdir(path)  # only while it is empty
+                except OSError:
+                    pass
         elif write in gone:
             try:
                 _delete_steps(root, s, [tok])
             except OSError:
                 pass
-    for n in names:
-        if n.startswith(".") and n.endswith(_WRITING) and n[1 : -len(_WRITING)] in gone:
-            _remove_quietly(os.path.join(root, n))
-        elif n.startswith(".gbx-progress.") and age(n) >= ORPHAN_AGE:
-            _remove_quietly(os.path.join(root, n))
+    _sweep_dotfiles(root, names, gone, now, DEFAULT_STALE_TTL_SECONDS)
 
 
 def _remove_quietly(path: str) -> None:

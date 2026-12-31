@@ -1031,7 +1031,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
         from databricks.labs.gbx.tiles import _series as S
 
         try:
-            vouched = (S.read_marker(self.root) or {}).get("steps", {})
+            vouched = S.recorded_steps(self.root)
             names = [
                 n
                 for n in os.listdir(self.root)

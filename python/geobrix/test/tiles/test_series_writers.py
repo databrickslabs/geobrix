@@ -2953,3 +2953,73 @@ def test_an_in_process_clear_killed_before_the_writer_begins_leaves_a_series_roo
         w.commit([w.write(iter(steps([5 if how == "overwrite" else 6])))])
     got = _on_disk(root) if fmt == "pmtiles" else _folders(root)
     assert got == ["20260601T05Z", "20260601T06Z"]
+
+
+# ---- final review: two writes of one new folder step ----
+
+
+def _covers(outer, inner):
+    return (
+        outer[0] <= inner[0] + 1e-9
+        and outer[1] <= inner[1] + 1e-9
+        and outer[2] >= inner[2] - 1e-9
+        and outer[3] >= inner[3] - 1e-9
+    )
+
+
+def test_two_writes_of_one_new_folder_step_both_land_in_its_extent(tmp_path):
+    """Two writes find the step incomplete and both write tiles into it, before either commits: A z2 in the west, B z5 in
+    the east. Whichever commits first, the step marker, its TileJSON and the root cover both writes' tiles.
+    """
+    from databricks.labs.gbx.tiles import _contract as C
+
+    root = tmp_path / "f"
+    a, b = _xyz_writer(root), _xyz_writer(root)
+    west = [(H0, 2, x, 1, png(1)) for x in (0, 1)]
+    east = [(H0, 5, x, 12, png(2)) for x in (30, 31)]
+    ma, mb = a.write(iter(west)), b.write(iter(east))
+    a.commit([ma])
+    b.commit([mb])
+    step = root / "20260601T00Z"
+    want_w = C.bounds_of(2, 0, 1, 1, 1)
+    want_e = C.bounds_of(5, 30, 31, 12, 12)
+    marker = json.load(open(step / ".gbx-xyz.json"))
+    own = json.load(open(step / "tilejson.json"))
+    top = json.load(open(root / "tilejson.json"))
+    for doc in (marker, own, top):
+        assert (doc["minzoom"], doc["maxzoom"]) == (2, 5)
+        assert _covers(doc["bounds"], want_w) and _covers(doc["bounds"], want_e)
+    assert marker["tiles"] == 4
+    rec = S.recorded_steps(str(root))["20260601T00Z"]
+    assert (rec["minzoom"], rec["maxzoom"]) == (2, 5)
+    assert _covers(rec["bounds"], want_w) and _covers(rec["bounds"], want_e)
+
+
+@pytest.mark.parametrize("owner_first", [True, False])
+def test_a_vector_tile_another_write_made_in_a_step_is_refused(tmp_path, owner_first):
+    """A vector tile already in a step that another write is filling is refused like a raster repeat: never written over."""
+    root = tmp_path / "f"
+    a, b = _xyz_writer(root), _xyz_writer(root)
+    a.write(iter([(H0, 1, 0, 0, mvt(1))]))  # a starts the step
+    first, second = (a, b) if owner_first else (b, a)
+    first.write(iter([(H0, 0, 0, 0, mvt(2))]))
+    tile = root / "20260601T00Z" / "0" / "0" / "0.pbf"
+    before = tile.read_bytes()
+    with pytest.raises(ValueError, match="exists.*Fix:"):
+        second.write(iter([(H0, 0, 0, 0, mvt(3))]))
+    assert tile.read_bytes() == before
+
+
+def test_a_writes_own_vector_rows_of_one_tile_still_take_the_last(tmp_path):
+    """Two tasks of one write that both hold rows of one vector tile: the last task's bytes stay (nothing is refused)."""
+    root = tmp_path / "f"
+    w = _xyz_writer(root)
+    m1 = w.write(iter([(H0, 0, 0, 0, mvt(1))]))
+    m2 = w.write(iter([(H0, 0, 0, 0, mvt(2))]))
+    tile = root / "20260601T00Z" / "0" / "0" / "0.pbf"
+    after_second = tile.read_bytes()
+    w.commit([m1, m2])
+    assert tile.read_bytes() == after_second
+    assert (
+        json.load(open(root / "20260601T00Z" / ".gbx-xyz.json"))["status"] == "complete"
+    )

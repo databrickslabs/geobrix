@@ -66,7 +66,8 @@ Two writes can publish to one series at the same time, on one cluster or on two.
 - A write returns only when the root and the record both name every step it wrote that its window keeps. Until then it publishes again. After 10 minutes it fails with an error that names the root.
 - A publish on another cluster that cannot see that record yet can still write a root without those steps. The record keeps them, and the next publish puts them back in the root.
 - When two writes set different windows, the window set last wins. When they set them at the same time, one window wins on every machine and both writes apply it. The write whose window loses is told. The call prints a note that names both windows and the one that applies. The export's status line shows it while the write runs, and the driver log holds the same warning. A step that one write's window deletes leaves the root.
-- When two clusters write the same new step at once, the file that lands last stays. The root describes that file, and a failed write never removes it.
+- When two clusters write the same new PMTiles step at once, the file that lands last stays. The root describes that file, and a failed write never removes it.
+- When two writes put tiles in the same new folder step, the tiles of both stay. The step's TileJSON and the root cover the tiles of both writes. A write that finds a tile of the other write with other bytes fails with a `Fix:` and leaves that tile as it is.
 
 ## Tokens {#tokens}
 

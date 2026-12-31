@@ -690,10 +690,12 @@ def test_a_single_frame_is_never_refused_and_a_zero_fit_points_to_plot_static(
     _no_read(monkeypatch)
     with pytest.raises(
         ValueError, match=r"not even one frame fits.*Fix:.*sel=.*plot_static"
-    ):
+    ) as err:
         vizx.zarr_cube_layer(
             pyramid, "mean_sea_level_pressure", max_embed_mb=0.01, spark=spark_delta
         )
+    # a stride that leaves one frame is the way a long range reaches the static map
+    assert "stride=" in str(err.value).split("Fix:")[1]
 
 
 # --- the data box: every level is cut to the cells the data covers --------------------------------
@@ -912,3 +914,205 @@ def test_a_global_grid_keeps_every_column_and_the_page_spans_the_world(
     layer = vizx.zarr_cube_layer(out, "t", spark=spark_delta)
     (w, _), _, (e, _), _ = layer.data.corners
     assert w == pytest.approx(-180.0, abs=1.0) and e == pytest.approx(180.0, abs=1.0)
+
+
+# --- round 4: infinite cells, the extent's CRS, the extent after an append, an ascending y axis ------
+
+
+def _inf_store(path):
+    """A plain 8 x 10 latitude/longitude store of one frame whose cells hold +inf and -inf as well as values."""
+    import zarr
+
+    g = zarr.open_group(str(path), mode="w", zarr_format=3)
+    for name, vals, units in (
+        ("latitude", 30.0 - np.arange(8.0), "degrees_north"),
+        ("longitude", -90.0 + np.arange(10.0), "degrees_east"),
+    ):
+        a = g.create_array(
+            name,
+            shape=vals.shape,
+            chunks=vals.shape,
+            dtype="f8",
+            dimension_names=(name,),
+            attributes={"units": units},
+        )
+        a[:] = vals
+    data = np.arange(80, dtype="f4").reshape(8, 10)
+    data[0, :5] = (
+        np.inf
+    )  # far more than 2 percent of the cells: the percentiles must not see them
+    data[1, :5] = -np.inf
+    v = g.create_array(
+        "v",
+        shape=(8, 10),
+        chunks=(8, 10),
+        dtype="f4",
+        dimension_names=("latitude", "longitude"),
+    )
+    v[:] = data
+    return str(path)
+
+
+def test_an_infinite_cell_is_no_value_in_both_precisions(spark_delta, tmp_path):
+    path = _inf_store(tmp_path / "inf.zarr")
+    q = vizx.zarr_cube_layer(path, "v", spark=spark_delta)
+    f = vizx.zarr_cube_layer(path, "v", precision="float32", spark=spark_delta)
+    # the frames hold no infinity: an infinite cell is a cell with no value, as NaN is
+    for layer in (q, f):
+        assert not np.isinf(layer.data.frames).any()
+        assert np.isnan(layer.data.frames).sum() == 10
+        assert np.isfinite([layer.vmin, layer.vmax]).all()
+    assert (q.vmin, q.vmax) == (f.vmin, f.vmax)
+    gone = np.isnan(q.data.frames)
+    assert np.array_equal(gone, np.isnan(f.data.frames))
+    codes = np.frombuffer(_page_values(_html([q])), dtype="<u2").reshape(
+        q.data.frames.shape
+    )
+    assert (codes[gone] == 0).all() and (codes[~gone] > 0).all()
+    html = _html([f])
+    values = np.frombuffer(_page_values(html), dtype="<f4").reshape(f.data.frames.shape)
+    assert np.isnan(values[gone]).all() and np.isfinite(values[~gone]).all()
+    # the page draws and hovers any value that is not finite as no value, whatever the precision
+    assert "Number.isFinite(v)" in html and "v !== v" not in html
+
+
+def _with_extent(src_path, dst, extent):
+    """A copy of a pyramid whose ``gbx:cube`` ``extent`` is ``extent``."""
+    import json
+    import shutil
+
+    shutil.copytree(src_path, dst)
+    with open(f"{dst}/zarr.json") as fh:
+        doc = json.load(fh)
+    doc["attributes"]["gbx:cube"]["extent"] = extent
+    with open(f"{dst}/zarr.json", "w") as fh:
+        json.dump(doc, fh)
+    return dst
+
+
+def test_an_extent_in_another_crs_is_moved_to_the_levels_crs(
+    spark_delta, pyramid, tmp_path
+):
+    same = vizx.zarr_cube_layer(pyramid, "mean_sea_level_pressure", spark=spark_delta)
+    # the same box written in degrees: the viewer moves it to the levels' metres before it cuts
+    lonlat = _with_extent(
+        pyramid,
+        str(tmp_path / "ll.zarr"),
+        {"crs": "EPSG:4326", "bbox": [-100.0, 15.0, -75.0, 35.0]},
+    )
+    moved = vizx.zarr_cube_layer(lonlat, "mean_sea_level_pressure", spark=spark_delta)
+    assert moved.data.crop == "recorded"
+    assert moved.data.frames.shape == same.data.frames.shape
+    assert np.array_equal(moved.data.frames, same.data.frames, equal_nan=True)
+    # a CRS that cannot be read is not guessed at: the box is measured instead
+    bad = _with_extent(
+        pyramid,
+        str(tmp_path / "bad.zarr"),
+        {"crs": "not a crs", "bbox": [-100.0, 15.0, -75.0, 35.0]},
+    )
+    assert (
+        vizx.zarr_cube_layer(
+            bad, "mean_sea_level_pressure", spark=spark_delta
+        ).data.crop
+        == "measured"
+    )
+
+
+def test_an_extent_is_moved_with_its_edges_not_only_its_corners():
+    from databricks.labs.gbx.core.crs import get_transformer
+    from databricks.labs.gbx.zarr import _geozarr
+
+    box = [-10.0, 40.0, 30.0, 70.0]
+    got = _geozarr.extent_box_in({"crs": "EPSG:4326", "bbox": box}, "EPSG:3035")
+    xs, ys = get_transformer("EPSG:4326", "EPSG:3035").transform(
+        [box[0], box[2], box[2], box[0]], [box[1], box[1], box[3], box[3]]
+    )
+    # the south edge bows south of its corners in a Lambert azimuthal grid: corners alone would cut it off
+    assert got[1] < min(ys) - 10_000.0
+    assert got[0] <= min(xs) and got[2] >= max(xs) and got[3] >= max(ys)
+    assert _geozarr.extent_box_in({"crs": "EPSG:3035", "bbox": got}, "EPSG:3035") == got
+    assert _geozarr.extent_box_in({"crs": "no such", "bbox": box}, "EPSG:3035") is None
+    assert (
+        _geozarr.extent_box_in({"crs": "EPSG:4326", "bbox": [1, 2]}, "EPSG:4326")
+        is None
+    )
+
+
+def test_an_append_records_the_union_of_the_extents(spark_delta, tmp_path):
+    src = H.era5_box_store(tmp_path / "s.zarr", hours=2)
+    out = str(tmp_path / "p.zarr")
+    gbx_zarr_pyramid(spark_delta, str(src), out, tms="native")
+    assert _extent(out)["bbox"] == pytest.approx([-100.0, 15.0, -75.0, 35.0])
+    # what the pyramid recorded before (an earlier build's box) and what the appended source covers
+    _edit_extent(out, {**_extent(out), "bbox": [-110.0, 10.0, -95.0, 30.0]})
+    H.extend_plain_hours(src, hours=1)
+    gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
+    after = _extent(out)
+    assert "4326" in after["crs"]
+    assert after["bbox"] == pytest.approx([-110.0, 10.0, -75.0, 35.0])
+
+
+def _edit_extent(path, extent):
+    import json
+
+    with open(f"{path}/zarr.json") as fh:
+        doc = json.load(fh)
+    doc["attributes"]["gbx:cube"]["extent"] = extent
+    with open(f"{path}/zarr.json", "w") as fh:
+        json.dump(doc, fh)
+
+
+def _flip_y(src_path, dst):
+    """A copy of a native pyramid with every level's ``y`` running south to north (rows and labels flipped)."""
+    import shutil
+
+    import zarr
+
+    shutil.copytree(src_path, dst)
+    root = zarr.open_group(dst, mode="r+")
+    flipped = 0
+    for lv in root.group_keys():
+        for name in root[lv].array_keys():
+            a = root[lv][name]
+            dims = list(a.metadata.dimension_names or ())
+            if "y" in dims:
+                a[...] = np.flip(a[...], axis=dims.index("y"))
+                flipped += 1
+    assert flipped
+    return dst
+
+
+def test_an_ascending_y_axis_is_cut_to_the_same_box(spark_delta, tmp_path):
+    from databricks.labs.gbx.zarr import _read as R
+
+    out = str(tmp_path / "n.zarr")
+    gbx_zarr_pyramid(
+        spark_delta,
+        str(H.era5_box_store(tmp_path / "s.zarr", hours=2)),
+        out,
+        tms="native",
+    )
+    up = _flip_y(out, str(tmp_path / "up.zarr"))
+    src_down = R._open_source(spark_delta, out, "path", None, None)
+    src_up = R._open_source(spark_delta, up, "path", None, None)
+    ms = R.multiscales_of(src_up)
+    box = [-95.0, 20.0, -80.0, 30.0]  # inside the data, so every level is cut
+    for lv in ms.levels:
+        down_win = _zarr_cube._crop_window(src_down, "mean_sea_level_pressure", lv, box)
+        up_win = _zarr_cube._crop_window(src_up, "mean_sea_level_pressure", lv, box)
+        ny = src_up.arrays[f"{lv}/mean_sea_level_pressure"].shape[1]
+        (r0, r1), cols = down_win
+        # the same rows, counted from the other end
+        assert up_win == ((ny - r1, ny - r0), cols)
+    _edit_extent(out, {**_extent(out), "bbox": box})
+    _edit_extent(up, {**_extent(up), "bbox": box})
+    down = vizx.zarr_cube_layer(out, "mean_sea_level_pressure", spark=spark_delta)
+    rise = vizx.zarr_cube_layer(up, "mean_sea_level_pressure", spark=spark_delta)
+    assert rise.data.crop == "recorded" and rise.data.level == down.data.level
+    assert (
+        rise.data.frames.shape[1]
+        < src_up.arrays[f"{rise.data.level}/mean_sea_level_pressure"].shape[1]
+    )
+    # north up either way: the same picture on the same place
+    assert np.array_equal(rise.data.frames, down.data.frames, equal_nan=True)
+    np.testing.assert_allclose(rise.data.corners, down.data.corners)

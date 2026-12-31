@@ -245,7 +245,10 @@ def zarr_cube_layer(
     cell: the values are cut in 65,534 steps between the lowest and the highest in the frames (one code is kept
     for no value), the page shows the value read back and, beside it, the largest error, half a step (for example
     ``100110 ±0.0015``). ``"float32"`` embeds the stored values, twice the bytes. The colour scale, ``vmin`` and
-    ``vmax``, is worked out on the stored values and is the same in both modes.
+    ``vmax``, is worked out on the stored values and is the same in both modes. The steps span the lowest to the
+    highest value, not the colour scale, so one outlier far outside it (an unmasked fill value) makes the step
+    coarse: the ``±`` in the hover says by how much, and ``precision="float32"`` or a ``sel=`` that leaves the outlier
+    out keeps the values exact. An infinite value is drawn as no value, as NaN is, in both modes.
 
     ``stride`` (since 0.6.2) keeps every ``stride``-th frame of the time axis (the ``init`` dimension of a forecast
     cube, else ``time``: the one the play button runs), counting from the first one the selection leaves. The other
@@ -296,6 +299,8 @@ def zarr_cube_layer(
     )
     frames = _read_frames(spark, str(path), variable, plan)
     frames, bounds = _on_web_mercator(frames, plan)
+    # an infinite cell is a cell with no value, as NaN is: in the percentiles, in both precisions and in the page
+    frames[np.isinf(frames)] = np.nan
     corners = _corners_of(bounds)
     if not np.isfinite(frames).any():
         raise _fix(
@@ -435,7 +440,8 @@ def _refuse_unfit(
         return _fix(
             message + " (not even one frame fits).",
             "cut a region with sel= so a frame is smaller, or pass a higher max_embed_mb; one frame "
-            "(pin every dimension with sel=) is drawn as a static map by plot_static or plot_interactive.",
+            "(pin every dimension with sel=, or pass a stride= that leaves one frame) is drawn as a static map "
+            "by plot_static or plot_interactive.",
         )
     hints = []
     per = n_frames // time_len if time_len > 1 else 0
@@ -487,24 +493,29 @@ def _crop_window(src, variable, lv, box):
 
 def _data_box(spark, path, src, ms, variable, sel, isel, ydim, xdim):
     """``(box, how)``: the box ``[minx, miny, maxx, maxy]`` (in the levels' CRS) of the cells that hold data, and
-    where it came from. ``"recorded"``: the pyramid's own ``gbx:cube`` extent, which costs no frame. ``"measured"``:
-    for a pyramid that records none, the cells with a value in the coarsest level's frames (``sel`` and the
-    thinned time axis applied), read once and reduced a block at a time. ``(None, "")`` when neither gives a box.
+    where it came from. ``"recorded"``: the pyramid's own ``gbx:cube`` extent, which costs no frame; one recorded in
+    another CRS than the levels' is moved to theirs with its edges densified. ``"measured"``: for a pyramid that
+    records none (or one whose box or CRS cannot be read), the cells with a value in the coarsest level's frames
+    (``sel`` and the thinned time axis applied), read once and reduced a block at a time. ``(None, "")`` when
+    neither gives a box.
     """
     from databricks.labs.gbx.zarr import _read as R
+    from databricks.labs.gbx.zarr._geozarr import extent_box_in
 
-    cube = R._root_attrs(src).get("gbx:cube")
-    extent = cube.get("extent") if isinstance(cube, dict) else None
-    bbox = extent.get("bbox") if isinstance(extent, dict) else None
-    if (
-        isinstance(bbox, list)
-        and len(bbox) == 4
-        and all(isinstance(v, (int, float)) for v in bbox)
-    ):
-        return [float(v) for v in bbox], "recorded"
     coarsest = max(ms.levels, key=lambda lv: ms.cells[lv])  # the largest cell
     apath = _array_of(src, variable, coarsest)
     geo = _array_geometry(src, apath)
+    cube = R._root_attrs(src).get("gbx:cube")
+    extent = cube.get("extent") if isinstance(cube, dict) else None
+    if extent is not None:
+        # the box in the levels' CRS: moved there, edges densified, when it is recorded in another
+        try:
+            level_crs = _grid_crs_of(src, geo)
+        except Exception:  # noqa: BLE001 - a level whose CRS cannot be told is measured
+            level_crs = None
+        box = extent_box_in(extent, level_crs) if level_crs is not None else None
+        if box is not None:
+            return box, "recorded"
     yi, xi = geo["yi"], geo["xi"]
     paths = [geo["coord_paths"][yi], geo["coord_paths"][xi]]
     if None in paths:
@@ -909,20 +920,24 @@ def _spatial_labels(plan: dict):
 def _grid_crs_text(plan: dict) -> str:
     """The CRS of the cube's grid: a tile-matrix pyramid's own, else the array's ``grid_mapping``, else
     EPSG:4326 for a latitude/longitude grid."""
+    return _grid_crs_of(plan["src"], plan["geo"])
+
+
+def _grid_crs_of(src, geo: dict) -> str:
+    """``_grid_crs_text`` of the array ``geo`` describes (``_array_geometry``) in ``src``."""
     from databricks.labs.gbx.zarr import _read as R
     from databricks.labs.gbx.zarr._tiles import _grid_crs, _is_geographic
 
-    tms = R._root_attrs(plan["src"]).get("gbx:tms")
+    tms = R._root_attrs(src).get("gbx:tms")
     tms_id = tms.get("id") if isinstance(tms, dict) else None
     if tms_id == "WebMercatorQuad":
         return "EPSG:3857"
     if tms_id == "WorldCRS84Quad":
         return "EPSG:4326"
-    geo = plan["geo"]
     xdim = geo["meta"].dims[geo["xi"]]
     return _grid_crs(
         geo["meta"],
-        R._grid_mapping_attrs(plan["src"], geo["meta"]),
+        R._grid_mapping_attrs(src, geo["meta"]),
         _is_geographic(xdim, geo["coord_attrs"].get(xdim)),
     )
 
@@ -1225,7 +1240,7 @@ _CUBE_JS = """(function () {
       const base = cur * N, px = img.data;
       for (let i = 0; i < N; i++) {
         const v = valueAt(base + i), o = 4 * i;
-        if (v !== v) { px[o + 3] = 0; continue; }
+        if (!Number.isFinite(v)) { px[o + 3] = 0; continue; }
         let t = (v - C.vmin) / span;
         t = t < 0 ? 0 : (t > 1 ? 1 : t);
         const j = 3 * Math.round(t * 255);
@@ -1272,7 +1287,7 @@ _CUBE_JS = """(function () {
       if (!(fx >= 0 && fx < 1 && fy >= 0 && fy < 1)) { rd.style.display = "none"; return; }
       const v = valueAt(cur * N + Math.floor(fy * C.ny) * C.nx + Math.floor(fx * C.nx));
       // a uint16 value is within half a step of the stored one: say so beside it
-      rd.textContent = C.label + ": " + (v === v
+      rd.textContent = C.label + ": " + (Number.isFinite(v)
         ? Number(v.toPrecision(6)) + (Q ? " \\u00b1" + Number((C.step / 2).toPrecision(2)) : "")
         : "no data");
       rd.style.display = "block";

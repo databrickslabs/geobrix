@@ -1042,3 +1042,19 @@ def test_a_failed_no_step_row_is_a_zarr_error_with_a_fix(spark_delta, cat, tmp_p
     assert "could not be written" in str(got.value) and cat in got.value.message
     assert "Fix:" in str(got.value) and "labels=" in got.value.fix
     assert spark_delta.table(cat).count() == 1
+
+
+def test_an_append_row_and_root_record_the_union_of_the_extents(spark_delta, cat, tmp_path):  # fmt: skip
+    from databricks.labs.gbx.core.crs import get_transformer
+
+    src = H.era5_box_store(tmp_path / "s.zarr", hours=2)
+    out = str(tmp_path / "p.zarr")
+    gbx_zarr_pyramid(spark_delta, str(src), out, catalog_table=cat, tms="native")
+    # an earlier box recorded in another CRS (metres): it is moved to the levels' degrees before the union
+    xs, ys = get_transformer("EPSG:4326", "EPSG:3857").transform([-110.0, -95.0], [10.0, 30.0])  # fmt: skip
+    _edit_cube(out, extent={"crs": "EPSG:3857", "bbox": [xs[0], ys[0], xs[1], ys[1]]})
+    H.extend_plain_hours(src, hours=1)
+    gbx_zarr_pyramid(spark_delta, str(src), out, mode="append", catalog_table=cat)
+    for ext in (_cube_of(out)["extent"], json.loads(_rows(spark_delta, cat)[1]["descriptor"])["extent"]):  # fmt: skip
+        assert "4326" in ext["crs"]
+        assert ext["bbox"] == pytest.approx([-110.0, 10.0, -75.0, 35.0], abs=1e-6)

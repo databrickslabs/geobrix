@@ -355,7 +355,44 @@ def _valid_block(plan) -> dict | None:
     return {"min": _time.iso(first), "max": _time.iso(last)}
 
 
-def data_extent(plan) -> dict:
+def extent_box_in(extent, crs) -> list[float] | None:
+    """The ``bbox`` of a recorded ``extent`` (``{"crs", "bbox"}``) in ``crs``, or ``None`` when it cannot be told
+    (since 0.6.2): a box that is not four finite numbers, a CRS that does not resolve, or a move that gives no
+    finite box. An extent with no ``crs`` is taken to be in ``crs`` already. A box in another CRS is moved with
+    its edges densified (``transform_bounds``), not just its corners, so a curved edge is not cut off.
+    """
+    import math
+
+    from databricks.labs.gbx.core.crs import crs_equal, get_transformer, resolve_crs
+
+    if not isinstance(extent, dict):
+        return None
+    bbox = extent.get("bbox")
+    if not (
+        isinstance(bbox, (list, tuple))
+        and len(bbox) == 4
+        and all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+            for v in bbox
+        )
+    ):
+        return None
+    box = [float(v) for v in bbox]
+    given = extent.get("crs")
+    if given is None:
+        return box
+    try:
+        if crs_equal(resolve_crs(given), resolve_crs(crs)):
+            return box
+        moved = get_transformer(given, crs).transform_bounds(*box, densify_pts=21)
+    except Exception:  # noqa: BLE001 - an extent another tool wrote: not guessed at
+        return None
+    if not all(math.isfinite(v) for v in moved):
+        return None
+    return [float(v) for v in moved]
+
+
+def data_extent(plan, recorded=None) -> dict:
     """The box of the source's cells, in the CRS of the pyramid's levels (since 0.6.2): ``{"crs", "bbox"}`` with
     ``bbox`` ``[minx, miny, maxx, maxy]``. The levels are whole tiles and wider than the data; a viewer reads this
     box to cut the padding off without opening a frame.
@@ -363,6 +400,10 @@ def data_extent(plan) -> dict:
     A web mercator or CRS84 pyramid takes it from the catalog's EPSG:4326 bounds (poles capped as the levels are),
     moved to the level CRS; a native one from the source grid itself. A source that crosses 180 is the whole circle
     (the catalog's rule), so the box spans the full width and only the rows are cut.
+
+    ``recorded`` is the extent the pyramid holds before an append: the box written is the union of it (moved to the
+    level CRS by ``extent_box_in``) and the source's, so an append never shrinks the box over cells already written.
+    A recorded extent that cannot be read is left out of the union.
     """
     from databricks.labs.gbx.core.crs import get_transformer
     from databricks.labs.gbx.zarr._catalog import _bounds
@@ -380,6 +421,14 @@ def data_extent(plan) -> dict:
             box = [xs[0], ys[0], xs[1], ys[1]]
         else:
             box = [w, s, e_, n]
+    held = extent_box_in(recorded, crs) if recorded is not None else None
+    if held is not None:
+        box = [
+            min(box[0], held[0]),
+            min(box[1], held[1]),
+            max(box[2], held[2]),
+            max(box[3], held[3]),
+        ]
     return {"crs": crs, "bbox": [float(v) for v in box]}
 
 
@@ -391,6 +440,7 @@ def cube_descriptor(
     build_id: str | None = None,
     name: str | None = None,
     labels: dict | None = None,
+    recorded_extent: dict | None = None,
 ) -> dict:
     """The ``gbx:cube`` root attribute (``version`` 1): the data contract mapbase and the viewer read. ``source_info``
     is ``{kind, table, version, tag, path}``; ``plan`` is the build's ``PyramidPlan``.
@@ -406,7 +456,8 @@ def cube_descriptor(
     row-filter tags; the key is absent when there are none (a missing key means no labels).
 
     ``extent`` (since 0.6.2) is ``data_extent``: the box of the source's cells in the levels' CRS, which a viewer uses to
-    cut the tile padding off the levels without reading a frame.
+    cut the tile padding off the levels without reading a frame. ``recorded_extent`` (since 0.6.2) is the extent an
+    append finds in the pyramid; the one written is the union of it and the appended source's box.
 
     The descriptor reaches SQL in the catalog's ``descriptor`` and ``dims`` columns (a build writes files in a notebook
     or job; a warehouse reads the catalog table)."""
@@ -460,7 +511,7 @@ def cube_descriptor(
         },
         "variables": variables,
         "dimensions": dimensions,
-        "extent": data_extent(plan),
+        "extent": data_extent(plan, recorded_extent),
         "time": _time.time_block(plan.steps) if plan.steps else None,
         "lead": _lead_block(plan),
         "valid": _valid_block(plan),
@@ -475,9 +526,11 @@ def root_attributes(
     build_id: str | None = None,
     name: str | None = None,
     labels: dict | None = None,
+    recorded_extent: dict | None = None,
 ) -> dict:
     """The root group's attributes: the multiscales convention and layout, ``gbx:tms`` (the tile offsets of each
-    level) and ``gbx:cube`` (the descriptor)."""
+    level) and ``gbx:cube`` (the descriptor; ``recorded_extent`` as ``cube_descriptor`` takes it).
+    """
     from databricks.labs.gbx.zarr._tms import gbx_tms_attr
 
     return {
@@ -491,5 +544,6 @@ def root_attributes(
             build_id=build_id,
             name=name,
             labels=labels,
+            recorded_extent=recorded_extent,
         ),
     }

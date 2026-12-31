@@ -1313,11 +1313,19 @@ def _group(attrs: dict) -> bytes:
 
 
 def _documents_of(
-    plan, arrays, coordinates, source_info, mode, build=None, identity=None
+    plan,
+    arrays,
+    coordinates,
+    source_info,
+    mode,
+    build=None,
+    identity=None,
+    recorded_extent=None,
 ) -> dict[str, bytes]:
     """Every document of the store: the arrays', each level's group (its ``proj:`` and ``spatial:`` attributes), and
     the root's, whose attributes carry the layout, the tile offsets and the descriptor. ``identity`` is
-    ``(build_id, name, labels)``, which the descriptor records for the catalog.
+    ``(build_id, name, labels)``, which the descriptor records for the catalog; ``recorded_extent`` is the extent an
+    append found, which the descriptor's extent takes in (a union).
     """
     docs = {
         f"{a.name}/zarr.json": json.dumps(a.meta.doc).encode() for a in arrays.values()
@@ -1334,6 +1342,7 @@ def _documents_of(
         build_id=build_id,
         name=name,
         labels=labels,
+        recorded_extent=recorded_extent,
     )
     if build is not None:
         attrs["gbx:build"] = build
@@ -3034,6 +3043,7 @@ def _append_held(
                 build_id=identity[0],
                 name=identity[1],
                 labels=identity[2],
+                recorded_extent=cube.get("extent"),
             ),
         )
     budget = _read._budget_bytes()
@@ -3120,6 +3130,7 @@ def _append_held(
             "append",
             attrs.get("gbx:build"),
             identity if catalog_table is None else _advice(cube),
+            recorded_extent=cube.get("extent"),
         )
         write_documents(
             root,

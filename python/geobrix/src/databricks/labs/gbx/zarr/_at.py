@@ -7,11 +7,13 @@ sampler needs (the unit a row belongs to, the positions it reads).
 
 The methods, for a row that wants label ``t`` of the sorted labels ``s``:
 
-- ``nearest``: the label closest to ``t``; a tie goes to the earlier (lower) label. Before the first label or after the
-  last it is that end label, unless ``at_tolerance`` refuses it.
+- ``nearest``: the label closest to ``t``; a tie goes to the label stored first (the lowest stored index), as ``sel`` and
+  the spatial ``nearest`` take it: the lower label on an axis stored upwards, the higher on one stored downwards (a
+  pressure level). Before the first label or after the last it is that end label, unless ``at_tolerance`` refuses it.
 - ``previous``: the last label at or before ``t``. A label equal to ``t`` wins (at or before). Before the first label
   there is none, so the row is not ok.
-- ``exact``: the label equal to ``t``, else the row is not ok.
+- ``exact``: the label equal to ``t``, else the row is not ok. The comparison is in the labels' own dtype, so a
+  ``float32`` label matches the ``DOUBLE`` that was rounded from it.
 - ``linear``: the two labels either side of ``t``, weighted by distance (``w1`` is the weight of the later one). A ``t``
   outside the first and last label is not ok. The label of the output row is ``t`` itself.
 
@@ -94,6 +96,10 @@ def positions(
     present = np.ones(wanted.shape, bool) if valid is None else np.asarray(valid, bool)
     if wanted.dtype.kind == "f":
         present = present & ~np.isnan(wanted)
+    if (
+        method == "exact" and s.dtype.kind == "f" and wanted.dtype.kind == "f"
+    ):  # equal in the labels' dtype: float32 labels, a DOUBLE wanted
+        wanted = wanted.astype(s.dtype)
     zero = np.zeros(wanted.shape)
     if s.size == 0:
         none = np.zeros(wanted.shape, np.int64)
@@ -108,9 +114,11 @@ def positions(
         i0, i1, w1 = prev, prev, zero
         ok = (j > 0) & (s[prev] == wanted)
     elif method == "nearest":
-        i0 = np.where(
-            np.abs(wanted - s[prev]) <= np.abs(s[nxt] - wanted), prev, nxt
-        )  # a tie: the earlier label
+        before, after = np.abs(wanted - s[prev]), np.abs(s[nxt] - wanted)
+        first = np.where(
+            order[prev] <= order[nxt], prev, nxt
+        )  # a tie: the label stored first
+        i0 = np.where(before < after, prev, np.where(after < before, nxt, first))
         i1, w1 = i0, zero
         ok = np.ones(wanted.shape, bool)
     else:  # linear
@@ -137,13 +145,14 @@ def _type_name(dt) -> str:
 
 
 def _tolerance(dim: str, kind: str, value):
-    """One dimension's ``at_tolerance`` as microseconds (time) or a float (numbers)."""
+    """One dimension's ``at_tolerance`` as microseconds (time, duration) or a float (numbers)."""
     from databricks.labs.gbx.tiles._time import parse_duration, parse_period
 
-    if kind == "timestamp":
+    if kind in ("timestamp", "duration"):
         if isinstance(value, bool) or isinstance(value, (int, float)):
+            what = "a time dimension" if kind == "timestamp" else "a duration dimension"
             raise ValueError(
-                f"at_tolerance for {dim!r} is {value!r}, and {dim} is a time dimension. "
+                f"at_tolerance for {dim!r} is {value!r}, and {dim} is {what}. "
                 "Fix: pass an ISO 8601 duration such as 'PT1H' or 'P1D'."
             )
         try:
@@ -203,11 +212,15 @@ def _check_column(dim: str, col, kind: str, fields: dict) -> None:
             "a dimension of text labels",
             f"cast it to STRING, e.g. CAST({col} AS STRING)",
         )
-    elif kind in ("duration", "boolean"):
-        raise ValueError(
-            f"{dim} holds {'durations' if kind == 'duration' else 'booleans'}, which at_cols cannot read a row at. "
-            f"Fix: select {dim} with sel, which takes its labels."
+    elif kind == "duration":
+        good = isinstance(have, T.DayTimeIntervalType)
+        what, fix = (
+            "a duration dimension (a lead time)",
+            f"cast it, e.g. to INTERVAL DAY TO SECOND (INTERVAL '6' HOUR) for {col}",
         )
+    elif kind == "boolean":
+        good = isinstance(have, T.BooleanType)
+        what, fix = "a boolean dimension", f"cast it, e.g. CAST({col} AS BOOLEAN)"
     else:
         good = isinstance(have, T.NumericType) and not isinstance(have, T.DecimalType)
         what, fix = "a numeric dimension", f"cast it, e.g. CAST({col} AS DOUBLE)"
@@ -240,12 +253,17 @@ def _check_methods(at_method, at_cols, kinds) -> dict:
                 f"at_method={m!r} is not a method. Fix: use one of {', '.join(AT_METHODS)}."
             )
         if kinds[dim] == "string":
-            if m == "linear":
+            if m in ("linear", "previous"):
                 raise ValueError(
-                    f"at_method='linear' needs an order, and {dim} has text labels. "
+                    f"at_method={m!r} needs an order, and {dim} has text labels. "
                     "Fix: use at_method='exact' or 'nearest'."
                 )
             methods[dim] = "exact"
+        elif kinds[dim] == "boolean" and m in ("linear", "previous"):
+            raise ValueError(
+                f"at_method={m!r} needs an order, and {dim} holds booleans. "
+                "Fix: use at_method='exact' or 'nearest'."
+            )
     return methods
 
 
@@ -264,9 +282,10 @@ def _check_tolerances(at_tolerance, at_cols, kinds) -> dict:
             f"at_tolerance names {extra}, which at_cols does not. Fix: name only the dimensions in at_cols."
         )
     for dim, value in at_tolerance.items():
-        if kinds[dim] == "string":
+        if kinds[dim] in ("string", "boolean"):
+            what = "text labels have" if kinds[dim] == "string" else "booleans have"
             raise ValueError(
-                f"at_tolerance for {dim!r}: text labels have no distance. Fix: drop it; the label must be equal."
+                f"at_tolerance for {dim!r}: {what} no distance. Fix: drop it; the label must be equal."
             )
         tol[dim] = _tolerance(dim, kinds[dim], value)
     return tol
@@ -278,8 +297,9 @@ def check_at(at_cols, at_method, at_tolerance, sel, dims, kinds, df_schema):
     ``dims`` are the dimensions a row may be read along (the store's others than latitude and longitude), ``kinds``
     the table-column kind of each (``timestamp``, ``double``, ``string``, ...), ``sel`` the caller's ``sel`` and
     ``df_schema`` the schema of the points. Every refusal is a ``ValueError`` ending in a ``Fix:``. A text dimension
-    takes ``exact`` only (a label is equal or it is not), so ``nearest`` and ``previous`` read as ``exact`` there;
-    ``linear`` on one is refused.
+    takes ``exact`` only (a label is equal or it is not), so ``nearest`` reads as ``exact`` there; ``previous`` and
+    ``linear`` have no order to use and are refused. A boolean dimension takes ``exact`` and ``nearest`` and no
+    tolerance. A duration dimension (a lead time) takes all four, the tolerance an ISO 8601 duration.
     """
     if not isinstance(at_cols, dict) or not at_cols:
         raise ValueError(
@@ -313,7 +333,7 @@ class AtDim:
     dim: str
     col: str  # the points_df column that holds each row's label
     pos: int  # the dimension's position among the arrays' dimensions
-    kind: str  # "time" | "number" | "text"
+    kind: str  # "time" | "duration" | "number" | "text" | "bool"
     method: str
     tolerance: object  # microseconds, a float, or None
     labels: Labels  # the dimension's labels as numbers (microseconds for time, the numbers, the text's indices)

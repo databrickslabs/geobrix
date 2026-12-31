@@ -103,6 +103,7 @@ _DRIVER_ROWS = (
     1_000_000  # rows the driver may build (a driver job is small in rows too)
 )
 _MAX_PARTITIONS = 512  # partitions of the Spark stage: its chunks are spread over them
+_ROWS_A_TASK = 20_000  # at_cols: rows (or weighted cells) a task takes before the units are spread over more tasks
 _SPREAD = (
     64  # unmapped points are spread over this many pseudo-chunks, so none is skewed
 )
@@ -444,6 +445,9 @@ class _SampleConfig:
         tuple[str, str], ...
     ] = ()  # (name, kind), in the order of ``at.dims``
     method: str = "nearest"  # the spatial method: "nearest" or "bilinear"
+    parts: int | None = (
+        None  # partitions of the Spark stage (``None``: a partition a unit, up to _MAX_PARTITIONS)
+    )
 
     @property
     def n_at(self) -> int:
@@ -687,25 +691,37 @@ def _build_at(ref, paths, typed, columns, ypos, xpos, at_args) -> _at.AtPlan:
                         fix="make the labels unique, or select the steps you want with isel",
                     )
                 labels = np.arange(names.size, dtype=np.float64)
-            elif kind == "timestamp":
-                us = np.asarray(values).astype("datetime64[us]")
+            elif kind in ("timestamp", "duration"):
+                unit = "datetime64[us]" if kind == "timestamp" else "timedelta64[us]"
+                us = np.asarray(values).astype(unit)
                 if np.isnat(us).any():
                     raise ZarrError(
                         f"dimension {dim!r} has missing labels, so a row's label cannot be placed among them.",
                         fix="write the missing labels, or select the steps you want with sel",
                     )
                 labels = us.astype(np.int64)
-            else:
-                labels = np.asarray(values).astype(np.float64)
+            else:  # numbers and booleans; a float32 label stays float32 (``exact`` compares in the stored dtype)
+                labels = np.asarray(values)
+                if labels.dtype.kind != "f" or labels.dtype.itemsize == 8:
+                    labels = labels.astype(np.float64)
         method = methods[dim]
         chunk = int(ref.chunks[p])
-        out_kind = "double" if method == "linear" and kind != "timestamp" else kind
+        out_kind = (
+            "double"
+            if method == "linear" and kind not in ("timestamp", "duration")
+            else kind
+        )
         dims.append(
             _at.AtDim(
                 dim=dim,
                 col=cols[dim],
                 pos=p,
-                kind={"timestamp": "time", "string": "text"}.get(kind, "number"),
+                kind={
+                    "timestamp": "time",
+                    "duration": "duration",
+                    "string": "text",
+                    "boolean": "bool",
+                }.get(kind, "number"),
                 method=method,
                 tolerance=tols[dim],
                 labels=_at.Labels.of(labels, f"dimension {dim!r}"),
@@ -717,6 +733,22 @@ def _build_at(ref, paths, typed, columns, ypos, xpos, at_args) -> _at.AtPlan:
             )
         )
     return _at.AtPlan(tuple(dims))
+
+
+def _partitions(cfg, units, total: int, rows: int, slots: int) -> int:
+    """Partitions of the Spark stage that reads ``units``: a partition a unit (at most ``_MAX_PARTITIONS``), except
+    with ``at_cols``, where a unit is one hourly chunk and a few KiB. There a partition holds many units (a unit is
+    still read once, whole, by the partition its number hashes to): as many as it takes for a task to hold the read
+    unit target of bytes (``total`` decoded bytes over ``slots``) or ``_ROWS_A_TASK`` rows, whichever needs more.
+    """
+    most = max(1, min(len(units), _MAX_PARTITIONS))
+    if cfg.at is None:
+        return most
+    by_bytes = (
+        -(-total // read_unit_bytes(_budget_bytes(), total, slots)) if total else 1
+    )
+    by_rows = -(-int(rows) // _ROWS_A_TASK)
+    return max(1, min(most, max(by_bytes, by_rows)))
 
 
 def _split_steps(
@@ -1130,7 +1162,13 @@ def _wanted(d: _at.AtDim, values) -> tuple[np.ndarray, np.ndarray]:
     if isinstance(values, pa.ChunkedArray):
         values = values.combine_chunks()
     if not isinstance(values, pa.Array):
-        kind = {"time": pa.int64(), "number": pa.float64(), "text": pa.string()}[d.kind]
+        kind = {
+            "time": pa.int64(),
+            "duration": pa.int64(),
+            "number": pa.float64(),
+            "bool": pa.float64(),
+            "text": pa.string(),
+        }[d.kind]
         values = pa.array(list(values), type=kind)
     present = ~values.is_null().to_numpy(zero_copy_only=False)
     if d.kind == "text":
@@ -1173,10 +1211,9 @@ def _at_labels(cfg: _SampleConfig, rows: _at.AtRows, columns) -> list[pa.Array]:
         if d.linear:
             values, present = _wanted(d, columns[j])
             gone = ~(rows.ok & present)
+            unit = {"time": "datetime64[us]", "duration": "timedelta64[us]"}.get(d.kind)
             col = _arrow_column(
-                values.astype("datetime64[us]") if d.kind == "time" else values,
-                d.out_kind,
-                gone,
+                values.astype(unit) if unit else values, d.out_kind, gone
             )
         out.append(col)
     return out
@@ -1246,22 +1283,22 @@ def _cell_rows(cfg: _SampleConfig, geoms, columns, crs):
 
 
 def _with_at_keys(df, cfg: _SampleConfig):
-    """``df`` with each point's wanted label along each at dimension as a number in ``__gbx_t<j>``: a TIMESTAMP as its
-    instant in microseconds (no session time zone is read, so a time is exact in any zone and an hour that repeats at a
-    clock change is two instants), a TIMESTAMP_NTZ as the microseconds of its wall clock read as UTC, as ``sel`` and
-    the store's labels read it; a number as a DOUBLE; text as it is."""
-    from pyspark.sql import functions as F
-    from pyspark.sql import types as T
+    """``df`` with each point's wanted label along each at dimension as a number in ``__gbx_t<j>``.
 
+    A time is its instant in microseconds, and a ``TIMESTAMP_NTZ`` is made an instant as Spark's
+    ``CAST(ntz AS TIMESTAMP)`` makes it, through ``spark.sql.session.timeZone`` (so a wall clock in a zone with
+    clock changes follows Spark's own rule: a time that does not exist moves on, one that occurs twice is the first).
+    A duration is its microseconds, a number a DOUBLE, a boolean 0 or 1, and text is as it is.
+    """
+    from pyspark.sql import functions as F
+
+    epoch = F.expr("TIMESTAMP_NTZ'1970-01-01 00:00:00'")
     for j, d in enumerate(cfg.at.dims):
         c = _q(d.col)
         if d.kind == "time":
-            if isinstance(df.schema[d.col].dataType, T.TimestampNTZType):
-                expr = F.timestamp_diff(
-                    "MICROSECOND", F.expr("TIMESTAMP_NTZ'1970-01-01 00:00:00'"), c
-                )
-            else:
-                expr = F.unix_micros(c)
+            expr = F.unix_micros(c.cast("timestamp"))
+        elif d.kind == "duration":
+            expr = F.timestamp_diff("MICROSECOND", epoch, epoch + c)
         elif d.kind == "text":
             expr = c.cast("string")
         else:
@@ -1393,7 +1430,7 @@ def _through_spark(df, cfg, units, schema):
     """``df`` (points with ``_UID``, ``_ROW``, ``_COL``) sampled in tasks, one chunk's points
     together: hashed over at most ``_MAX_PARTITIONS`` partitions and sorted within each.
     """
-    parts = max(1, min(len(units), _MAX_PARTITIONS))
+    parts = cfg.parts or max(1, min(len(units), _MAX_PARTITIONS))
     df = _fan_out(df, cfg.n_slabs)
     task, _ = bounded_closure(
         df.sparkSession,
@@ -1716,7 +1753,7 @@ def _bilinear_through_spark(df, cfg: _SampleConfig, units: dict[int, str], schem
     from pyspark.sql import types as T
 
     carry = [f for f in df.schema.fields if _carried(f.name)]
-    parts = max(1, min(len(units), _MAX_PARTITIONS))
+    parts = cfg.parts or max(1, min(len(units), _MAX_PARTITIONS))
     shuffled = _fan_out(df, cfg.n_slabs).repartition(parts, _UID)
 
     def read(kind, task, out_schema):
@@ -1970,14 +2007,21 @@ def _sample_bilinear(spark, points_df, geom_col, src, cfg, schema, key_col=None)
         found = (
             geoms.mapInArrow(add_cells, geom_cells)
             .where(F.col(_UID) >= 0)
-            .select(_UID)
-            .distinct()
+            .groupBy(_UID)
+            .count()
             .collect()
         )
         chunks = sorted(r[_UID] for r in found)
-        _, slabs = _split_steps(cfg, len(chunks), _task_slots(spark), _budget_bytes())
+        slots = _task_slots(spark)
+        total, slabs = _split_steps(cfg, len(chunks), slots, _budget_bytes())
         cfg = dataclasses.replace(cfg, slabs=slabs)
         units = _units(src, cfg, chunks)
+        cfg = dataclasses.replace(
+            cfg,
+            parts=_partitions(
+                cfg, units, total, sum(r["count"] for r in found) * cfg.n_slabs, slots
+            ),
+        )
         keyed_df = _keyed(
             points_df, key_col
         )  # raises for a column it cannot hash, before any task runs
@@ -2003,6 +2047,12 @@ def _sample_bilinear(spark, points_df, geom_col, src, cfg, schema, key_col=None)
         return _bilinear_on_driver(spark, rows, cfg, units, w, schema, labels)
     cfg = dataclasses.replace(cfg, slabs=slabs)
     units = _units(src, cfg, chunks)
+    cfg = dataclasses.replace(
+        cfg,
+        parts=_partitions(
+            cfg, units, total, w.key.size * cfg.n_slabs, _task_slots(spark)
+        ),
+    )
     numbered = spark.createDataFrame([(*r, i, 0) for i, r in enumerate(rows)], keyed)
     return _bilinear_through_spark(
         numbered.mapInArrow(add_cells, cells), cfg, units, schema
@@ -2082,22 +2132,38 @@ def gbx_zarr_sample(
     dimension to the ``points_df`` column that holds the label, such as ``{"time": "obs_time"}`` (a moving point, a
     track, a station's observations). A row is read at that label and is **not** repeated for the dimension, so a
     track of N fixes is N rows, and the dimension's column holds the label read (the store's, not the row's: see
-    ``linear``). A time column is a ``TIMESTAMP`` or ``TIMESTAMP_NTZ`` (a ``TIMESTAMP`` is its instant, a
-    ``TIMESTAMP_NTZ`` its wall clock read as UTC, as ``sel`` reads a time without a zone); a level or other number
-    column is numeric; a text dimension takes a text column. ``at_cols`` and ``sel`` may not both name a dimension.
-    ``at_method`` (a method, or a dict of dimension to method) is how a label is placed among the store's:
-    ``"nearest"`` (the default; an equal distance goes to the lower label, the earlier time), ``"previous"`` (the label at or
-    before: an exact label is read as itself), ``"linear"`` (the two labels either side, blended by distance; in
-    time and in space together the weights multiply, and a variable comes out ``DOUBLE``; the label column is the
-    row's own label) or ``"exact"`` (the label itself). A label outside the store's range is read by ``nearest``
-    and ``previous`` as the end label, unless ``at_tolerance`` is given; ``linear`` and ``exact`` give ``NULL`` there.
-    ``at_tolerance`` is a dict of dimension to the furthest a label may lie from the one read: a time as an ISO 8601
-    duration (``"PT1H"``, ``"P1D"``; a day is 24 hours, and a period of months is refused), a number as a number. A row
-    with no label in reach (or a ``NULL`` label) has ``NULL`` for the dimension and for every variable. A text
-    dimension takes ``exact``, and ``linear`` on one raises ``ValueError``. Above 100,000 rows the order a
-    row's label is read in does not change its result, but ``points_df`` is read more than once, so it must be
-    deterministic. Refusals are a ``ValueError`` that ends in ``Fix:``; a store with repeated or missing labels along
-    an ``at_cols`` dimension raises ``ZarrError``.
+    ``linear``). Any dimension but latitude and longitude may be named, and the column is typed to match: a time
+    dimension takes a ``TIMESTAMP`` or ``TIMESTAMP_NTZ``, a duration dimension (a forecast lead) an ``INTERVAL DAY TO
+    SECOND``, a level or other number a numeric column, a boolean dimension a ``BOOLEAN`` and a text dimension a
+    ``STRING``. A ``TIMESTAMP`` is its instant. A ``TIMESTAMP_NTZ`` is read as Spark and Databricks SQL read
+    ``CAST(ntz AS TIMESTAMP)``, through ``spark.sql.session.timeZone``, clock changes included: a wall clock that does
+    not exist (spring forward) moves on by the gap, and one that occurs twice (fall back) is its first occurrence. (A
+    Python ``datetime`` given to ``sel`` is a store label, not a column, and a time without a zone there is UTC.)
+    ``at_cols`` and ``sel`` may not both name a dimension.
+
+    ``at_method`` (since 0.6.2) is a method, or a dict of dimension to method, for how a label is placed among the
+    store's: ``"nearest"`` (the default; an equal distance goes to the label stored first, as ``sel`` and the spatial
+    ``nearest`` take it), ``"previous"`` (the label at or before: an exact label is read as itself), ``"linear"`` (the
+    two labels either side, blended by distance; in time and in space together the weights multiply, and a variable
+    comes out ``DOUBLE``; the label column is the row's own label) or ``"exact"`` (the label itself, compared in the
+    labels' own dtype). A label outside the store's range is read by ``nearest`` and ``previous`` as the end label,
+    unless ``at_tolerance`` is given; ``linear`` and ``exact`` give ``NULL`` there. ``linear`` needs an order and a
+    distance, so it takes time, duration and number dimensions; ``previous`` takes those and not text or boolean
+    dimensions (``ValueError``), which take ``exact`` and ``nearest`` (an equal label). With ``linear``, a step that has
+    no data (``NaN``, a masked cell) is dropped and the other weights are renormalised to one, as they are for
+    ``bilinear``: with both steps empty the value is ``NULL``.
+
+    ``at_tolerance`` (since 0.6.2) is a dict of dimension to the furthest a label may lie from the one read: a time or
+    duration as an ISO 8601 duration (``"PT1H"``, ``"P1D"``; a day is 24 hours, and a period of months is refused), a
+    number as a number. A row with no label in reach (or a ``NULL`` label) has ``NULL`` for the dimension and for
+    every variable. Above 100,000 rows ``points_df`` is read more than once, so it must be deterministic. Refusals
+    are a ``ValueError`` that ends in ``Fix:``; a store with repeated or missing labels along an ``at_cols``
+    dimension raises ``ZarrError``.
+
+    The sample of a track is the vessel-hour exposure table a SQL warehouse reads: write it with
+    ``df.write.clusterBy("mmsi", "obs_time").saveAsTable(...)`` and ask SQL which vessels spent how many hours where
+    the variable passes a threshold (for example ships in seas over 6 m, from wave height sampled with
+    ``at_method="linear"``, ``method="bilinear"`` and ``version_col``).
 
     ``version_col`` (since 0.6.2) names a ``BIGINT`` column, added after the variables, that holds the snapshot
     version of the table the sample read (what ``version_as_of`` pinned, or the latest): the version a result
@@ -2268,6 +2334,12 @@ def _sample_nearest(spark, work, geom_col, src, cfg, schema):
         return _sample_on_driver(spark, rows, cfg, units, (uid, row, col, at), schema)
     cfg = dataclasses.replace(cfg, slabs=slabs)
     units = _units(src, cfg, chunks)
+    cfg = dataclasses.replace(
+        cfg,
+        parts=_partitions(
+            cfg, units, total, len(rows) * cfg.n_slabs, _task_slots(spark)
+        ),
+    )
     fields = _map_fields(cfg)
     extra = [] if at is None else [[int(v) for v in a] for a in at]
     mapped = spark.createDataFrame(
@@ -2313,15 +2385,20 @@ def _sample_large(spark, points_df, geom_col, src, cfg, schema):
     found = (
         geoms.mapInArrow(add_cells, mapped_schema(geoms))
         .where(F.col(_UID) >= 0)
-        .select(_UID)
-        .distinct()
+        .groupBy(_UID)
+        .count()
         .collect()
     )
     chunks = sorted(r[_UID] for r in found)
-    _, slabs = _split_steps(
-        cfg, len(chunks), _task_slots(points_df.sparkSession), _budget_bytes()
-    )
+    slots = _task_slots(points_df.sparkSession)
+    total, slabs = _split_steps(cfg, len(chunks), slots, _budget_bytes())
     cfg = dataclasses.replace(cfg, slabs=slabs)
     units = _units(src, cfg, chunks)
+    cfg = dataclasses.replace(
+        cfg,
+        parts=_partitions(
+            cfg, units, total, sum(r["count"] for r in found) * cfg.n_slabs, slots
+        ),
+    )
     mapped = points_df.mapInArrow(add_cells, mapped_schema(points_df))
     return _through_spark(mapped, cfg, units, schema)

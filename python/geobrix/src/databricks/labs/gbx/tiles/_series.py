@@ -1735,12 +1735,14 @@ def begin(
     period=None,
     time_format=None,
     scheme="xyz",
+    replace: bool = False,
 ) -> None:
     """Mark ``root`` as a series root before any task writes (a first write only), so a driver killed from here on leaves
     a root that append and overwrite both accept. The marker is provisional until ``publish`` replaces it; it records what
-    a later write must agree with (layout, kind, period, timeFormat, scheme)."""
+    a later write must agree with (layout, kind, period, timeFormat, scheme). ``replace`` writes it over an existing marker
+    (an overwrite: the old marker stays until this one replaces it in one write)."""
     os.makedirs(root, exist_ok=True)
-    if not os.path.exists(os.path.join(root, MARKER)):
+    if replace or not os.path.exists(os.path.join(root, MARKER)):
         write_json(
             os.path.join(root, MARKER),
             {
@@ -1764,9 +1766,10 @@ def prepare_root(
     root: str, overwrite: bool, cleared: Optional[str] = None
 ) -> Optional[dict]:
     """The root of a series write, ready for tasks: an overwrite clears a series root; a folder that is not a series root
-    is refused (always: no option skips it); the folder exists. Returns the marker (None for a new root).
+    is refused (always: no option skips it); the folder exists. Returns the marker, or None for a new series (a new root, or an
+    overwrite: the caller calls ``begin(replace=True)``).
 
-    ``cleared`` is the id a client's clear (``clear_root(keep_marker=True)``) left in the root (a ``.gbx-cleared.{id}``
+    ``cleared`` is the id a client's clear (``clear_root(hand_off=True)``) left in the root (a ``.gbx-cleared.{id}``
     file): when one is there, the steps are already gone, so the writer only removes the old root documents and marker (the
     new series is written under its own settings) and does not clear again, which would delete what was published since.
     Any other value is ignored: the clear and the foreign-folder refusal run.
@@ -1783,7 +1786,8 @@ def prepare_root(
             and os.path.isfile(os.path.join(root, MARKER))
         ):  # the client's clear keeps the marker: a folder without one is no series, whatever files it holds
             os.remove(done)  # this id is spent: it never skips a clear again
-            _remove_root_docs(root)
+            for n in sorted(_OWN_FILES - {MARKER}):
+                _remove_quietly(os.path.join(root, n))
         else:
             clear_root(root)
     elif _is_foreign(root):
@@ -1792,7 +1796,9 @@ def prepare_root(
             "write to an empty or new folder",
         )
     os.makedirs(root, exist_ok=True)
-    return read_marker(root)
+    # an overwrite starts a new series: the old marker (kept so that a kill leaves a series root) is replaced by the
+    # caller's ``begin`` with ``replace=True``, and is not the series' marker meanwhile
+    return None if overwrite else read_marker(root)
 
 
 def _check_unit(unit: Any) -> None:
@@ -1966,7 +1972,7 @@ def clear_root(
     root: str,
     remove: Any = None,
     plan: Optional[Tuple[List[str], "_Record"]] = None,
-    keep_marker: bool = False,
+    hand_off: bool = False,
 ) -> Tuple[int, Optional[str]]:
     """Clear a series root for an overwrite; refuses a non-empty folder that is not a series root. Returns
     ``(entries removed, the clear's id)``.
@@ -1978,10 +1984,12 @@ def clear_root(
     deleted, so a version written from the old record does not bring them back). ``remove(root, names)`` removes the
     entries (the cluster does it for a big series); ``plan`` is the ``clear_plan`` the caller already made.
 
-    ``keep_marker`` is for a caller that clears now and writes later (the client, which clears on the cluster, then runs
-    the write): the marker stays, with the clear's id in it and no steps, so a rerun after a kill finds a series root.
-    The writer that is handed the id (``prepare_root(cleared=...)``) removes the marker when it begins; the id is a file
-    of its own, because a publish in between rewrites the marker.
+    The marker always stays (with no steps): it is replaced by the new write's ``begin``, never removed first, so a kill at
+    any point after the deletes leaves a root that is still a series, which a rerun overwrite or an append accepts.
+
+    ``hand_off`` is for a caller that clears now and writes later (the client, which clears on the cluster, then runs the
+    write): it leaves a file named by the clear's id, and the writer that is handed the id (``prepare_root(cleared=...)``)
+    does not clear again; the id is a file of its own, because a publish in between rewrites the marker.
     """
     if not os.path.isdir(root):
         return 0, None
@@ -2012,16 +2020,12 @@ def clear_root(
             root, rec.heads, {}, None, rec.retain_n + 1, sorted(rec.steps), ""
         )
         _drop_versions(root, rec.heads + rec.merged)
-    if keep_marker:
+    for n in sorted(_OWN_FILES - {MARKER}):
+        _remove_quietly(os.path.join(root, n))
+    write_json(os.path.join(root, MARKER), {**(read_marker(root) or {}), "steps": {}})
+    if hand_off:
         rev = rev or uuid.uuid4().hex
-        for n in sorted(_OWN_FILES - {MARKER}):
-            _remove_quietly(os.path.join(root, n))
-        write_json(
-            os.path.join(root, MARKER), {**(read_marker(root) or {}), "steps": {}}
-        )
         open(os.path.join(root, f"{_CLEARED}{rev}"), "w").close()
-    else:
-        _remove_root_docs(root)
     return removed, rev
 
 

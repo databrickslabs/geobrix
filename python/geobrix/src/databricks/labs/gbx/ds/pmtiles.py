@@ -626,6 +626,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
                 self.kind,
                 period=self.period,
                 time_format=self.time_format,
+                replace=overwrite,
             )
         S.mark_write(self.root, self.write_id)
         try:

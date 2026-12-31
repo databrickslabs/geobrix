@@ -351,7 +351,7 @@ def _clear_old_steps(
             st.note(f"{gone:,} removed")
             return gone
 
-    return S.clear_root(root, remove, keep_marker=True)[1]
+    return S.clear_root(root, remove, hand_off=True)[1]
 
 
 def _write_series(

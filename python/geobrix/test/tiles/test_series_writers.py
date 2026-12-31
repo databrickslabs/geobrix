@@ -2744,7 +2744,7 @@ def test_a_clear_by_the_client_is_handed_to_the_writer_by_its_id_only(tmp_path):
     root = tmp_path / "s"
     first = _whole(root)
     first.commit([first.write(iter(steps([0, 1, 2])))])
-    removed, cleared = S.clear_root(str(root), keep_marker=True)
+    removed, cleared = S.clear_root(str(root), hand_off=True)
     assert removed == 3 and _on_disk(root) == []
     assert os.path.isfile(root / ".gbx-series.json")  # kept until the writer begins
     assert os.path.exists(root / f".gbx-cleared.{cleared}")
@@ -2755,7 +2755,7 @@ def test_a_clear_by_the_client_is_handed_to_the_writer_by_its_id_only(tmp_path):
     other = tmp_path / "t"
     f2 = _whole(other)
     f2.commit([f2.write(iter(steps([0, 1])))])
-    S.clear_root(str(other), keep_marker=True)
+    S.clear_root(str(other), hand_off=True)
     g = _whole(other)
     g.commit([g.write(iter(steps([7])))])
     _pm_over(other, clearedwith="deadbeef" * 4)  # not the id in the marker
@@ -2769,7 +2769,7 @@ def test_a_rerun_after_the_client_cleared_and_was_killed_works(tmp_path):
         root = tmp_path / how
         first = _whole(root)
         first.commit([first.write(iter(steps([0, 1, 2])))])
-        S.clear_root(str(root), keep_marker=True)  # ... and the client is killed here
+        S.clear_root(str(root), hand_off=True)  # ... and the client is killed here
         w = _pm_over(root) if how == "overwrite" else _whole(root)
         w.commit([w.write(iter(steps([5])))])
         assert _on_disk(root) == _published(root) == ["20260601T05Z"]
@@ -2922,3 +2922,34 @@ def test_a_write_id_a_caller_gives_is_never_the_writers_own(tmp_path):
     assert _on_disk(root) == ["20260601T00Z", "20260601T01Z"]
     a.commit([msg])
     assert _published(root) == ["20260601T00Z", "20260601T01Z"]
+
+
+@pytest.mark.parametrize("fmt", ["pmtiles", "xyz"])
+def test_an_in_process_clear_killed_before_the_writer_begins_leaves_a_series_root(
+    tmp_path, monkeypatch, fmt
+):
+    """The marker stays until the writer's ``begin`` replaces it, so a kill after the deletes leaves a root that a rerun
+    overwrite and an append both accept (never a folder holding only the record directory).
+    """
+    root = tmp_path / "s"
+    make = _whole if fmt == "pmtiles" else _xyz_writer
+    first = make(root)
+    first.commit([first.write(iter(steps([0, 1, 2])))])
+    real = S.begin
+
+    def killed(*a, **k):
+        raise KeyboardInterrupt("killed between the deletes and begin")
+
+    monkeypatch.setattr(S, "begin", killed)
+    with pytest.raises(KeyboardInterrupt):
+        _pm_over(root) if fmt == "pmtiles" else _xyz_over(root)
+    monkeypatch.setattr(S, "begin", real)
+    assert os.path.isfile(root / ".gbx-series.json")  # still a series root
+    for how in ("overwrite", "append"):
+        if how == "overwrite":
+            w = _pm_over(root) if fmt == "pmtiles" else _xyz_over(root)
+        else:
+            w = make(root)
+        w.commit([w.write(iter(steps([5 if how == "overwrite" else 6])))])
+    got = _on_disk(root) if fmt == "pmtiles" else _folders(root)
+    assert got == ["20260601T05Z", "20260601T06Z"]

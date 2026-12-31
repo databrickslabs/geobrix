@@ -549,6 +549,17 @@ class XyzSeriesWriter(DataSourceWriter):
                 unit=unit,
             )
         marker = S.prepare_root(self.root, overwrite, opts.get("clearedwith"))
+        if marker is None and overwrite:
+            # before the settings are read: the old marker is replaced in one write, so the old settings are gone
+            S.begin(
+                self.root,
+                "folder",
+                self.kind,
+                period=period,
+                time_format=time_format,
+                scheme=self.scheme,
+                replace=True,
+            )
         self.s = S.settings_for(
             self.root,
             "folder",
@@ -559,7 +570,7 @@ class XyzSeriesWriter(DataSourceWriter):
             scheme=self.scheme,
             unit=unit,
         )
-        if marker is None:
+        if marker is None and not overwrite:
             S.begin(
                 self.root,
                 "folder",

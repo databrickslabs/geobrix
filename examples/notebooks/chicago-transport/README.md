@@ -2,9 +2,9 @@
 
 A notebook series on where trucks park and electric vehicles charge in Chicago and a 250-mile ring around it. It uses [GeoBrix](https://databrickslabs.github.io/geobrix/) and the Databricks built-in H3, ST, vector search and Lakebase features.
 
-The series builds one inventory of truck stops, truck parking, rest areas, charging sites, fuel and warehouses from public sources that you fetch yourself. It resolves the same site seen by several providers into one, first by brute force and then with the search engines Databricks ships, and measures each engine against the exact search. It then gives every charging site the facts the Department of Energy lists for it, looks at 50 DC fast-charging sites in aerial imagery, and puts measured numbers on four inputs of a simulation: how full truck parking is by hour of the week, how long a car waits at a charger, how many trucks and cars set out from where, and what a winter storm does hour by hour.
+The series builds one inventory of truck stops, truck parking, rest areas, charging sites, fuel and warehouses from public sources that you fetch yourself. It resolves the same site seen by several providers into one, first by brute force and then with the search engines Databricks ships, and measures each engine against the exact search. It then gives every charging site the facts the Department of Energy lists for it, looks at 50 DC fast-charging sites in aerial imagery, and puts measured numbers on four inputs of a simulation: how full truck parking is by hour of the week, how long a car waits at a charger, how many trucks and cars set out from where, and what a winter storm does hour by hour. The last notebook builds the road network the simulation drives on, with the turns, the travel time from every origin cell to its sites, and pgRouting in Lakebase.
 
-![Chicago Transport overview: config_nb, notebooks 01 to 03 resolve the sites with the search engines and Lakebase, notebooks 06 and 07 read the sites.](https://raw.githubusercontent.com/databrickslabs/geobrix/main/resources/images/diagrams/chicago-transport/chicago-transport-overview.png)
+![Chicago Transport overview: config_nb, notebooks 01 to 03 resolve the sites with the search engines and Lakebase, notebooks 06 and 07 read the sites, and notebook 08 builds the road network between them.](https://raw.githubusercontent.com/databrickslabs/geobrix/main/resources/images/diagrams/chicago-transport/chicago-transport-overview.png)
 
 > **Requires GeoBrix 0.6.2 or newer.** `config_nb` installs the environment 6 wheel from the v0.6.2 GitHub release. To install it another way, see the [installation page](https://databrickslabs.github.io/geobrix/docs/installation).
 
@@ -38,6 +38,7 @@ The series builds one inventory of truck stops, truck parking, rest areas, charg
 - [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers): 1 format.
 - [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 1 function.
 - [Rasters onto grids: H3, BNG, Quadbin and custom grid cells](https://databrickslabs.github.io/geobrix/docs/api/grid-raster-tessellation): 1 function.
+- [Read and write vector file formats: Shapefile, GeoPackage, File GDB and GeoJSON](https://databrickslabs.github.io/geobrix/docs/readers/vector): 1 format.
 
 ### Functions called
 
@@ -49,7 +50,7 @@ Python helpers: `sample.ArcGisFeatureDownloader`, `sample.NaipDownloader`, `samp
 
 ### Formats
 
-[`raster_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/raster)
+[`raster_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/raster), [`shapefile_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/shapefile)
 
 ### Compute and products
 
@@ -125,6 +126,19 @@ Each notebook says what it needs from the one before. `config_nb` holds the shar
 - **Demand.** Ten segments (four of trucks, six of electric cars) make 1,883,271 rows of trips a day from an H3 resolution 9 cell to a destination cell, by period of the day. The CMAP travel demand model (a 3.22 GB archive), FAF5, LODES, the American Community Survey and the City's ride-hail trips feed them. CMAP's truck trips across the edge of the region are 2.7 times the FAF5 figure inbound (51,317 against 18,949 a day) and 2.6 times outbound (51,317 against 19,589); the two count different things, and the notebook rescales neither.
 - **Weather.** 48 hourly HRRR files (474 MB) of the 2026-01-30 to 01-31 winter storm go to H3 cells of resolution 7: 6,050,160 rows over 126,045 cells, written in 4 min 17 s. A figure sets the 3 km snow depth beside the same field averaged to a 0.25° grid.
 
+### 08 — The road network and routing
+
+![Notebook 08 — Overture roads + FAF5 freeways → two-tier edges and turns → travel times from cell to site → pgRouting in Lakebase](https://raw.githubusercontent.com/databrickslabs/geobrix/main/resources/images/diagrams/chicago-transport/chicago-transport-08.png)
+
+- **Two tiers.** Tier 1 cuts 364,117 Overture road segments of the 40-mile core at their connectors into 855,535 edges. Tier 2 adds the FAF5 freeways outside the core: 28,657 edges, and 48 freeway joins and 17 CMAP points of entry connect the two. The graph has 884,263 edges, 768,873 nodes and 2,312,628 turns.
+- **Traffic and trucks.** CMAP's assigned volumes reach 91% of the edges of the classes it carries, and they weight the turns. 29,005 edges (3.4%) are closed to a 14 ft truck: a low bridge, a posted height limit, an Overture access rule, or CMAP's heavy-truck permission. That permission closes DuSable Lake Shore Drive (1.5% allowed) and leaves the Kennedy open (98.6%).
+- **Joins are a simplification.** A freeway end of tier 2 joins the nearest freeway of tier 1 by a straight line driven at 30 mph. The 48 such joins have a median of 0.54 km and a longest of 6.8 km. Two points of entry still lie about 30 km from a road: 3638 and 3642.
+- **How connected tier 2 is.** FAF5's divided freeways are one-way links that meet only where the data joins them. Read as two-way, 93% of tier 2 is one piece. Driven as they are, 54% is. All 17 points of entry lie in the part that is connected both ways, for trucks too.
+- **Assumed free flow.** CMAP gives a peak factor for 7 to 9 am and 4 to 6 pm only. Every other period is free flow at the speed Overture posts or the class default. `tod_speed_factor` holds the factor of CMAP period `p` at index `p - 1`.
+- **Travel times.** Each of 8,298 origin cells (5,406 for electric cars and 2,892 for trucks) gets its nearest 20 sites of each class in free flow and in the two peaks: 981,793 rows over 5,487 cells and 2,354 sites. Origin cells beyond 500 m of a road node of tier 1 have no rows, which leaves out 3,411 of 8,817 car cells and 723 of 3,615 truck cells. The morning peak takes 1.33 times the free-flow time on average. The run takes 6 min 12 s in 64 tasks.
+- **pgRouting in Lakebase.** `pgr_edges` (884,263 edges) syncs to Lakebase in 49 s. A 50 by 50 many-to-many `pgr_dijkstraCost` takes 22 s, against 17 s for the batch routine (scipy Dijkstra), and the 2,500 costs agree exactly.
+- **Terms.** Every table of the notebook derives from OpenStreetMap through Overture, so `edges`, `nodes`, `turns`, `tt_cell_site`, `pgr_edges` and its Lakebase copy stay in your schema and project.
+
 ---
 
 ## Labelling
@@ -140,7 +154,7 @@ The audit is 200 pairs: 140 calibrate the thresholds and 60 are held out. Twenty
 ## Terms notes
 
 - Fetch only what the provider's terms allow, and read them first. The data stays in your own schema and Volume; do not publish it.
-- OpenStreetMap data and anything derived from it (the Overture parking areas, edges, turns) is ODbL. Keep derived tables in your schema, and credit "© OpenStreetMap contributors" wherever you show them.
+- OpenStreetMap data and anything derived from it (the Overture parking areas, and the road tables `edges`, `nodes`, `turns`, `tt_cell_site` and `pgr_edges`, with the copy of `pgr_edges` in Lakebase) is ODbL. Keep derived tables in your schema, and credit "© OpenStreetMap contributors" wherever you show them.
 - Pilot appears only as a brand in the Overture and All the Places data. The series does not call Pilot's own API.
 - The City of Chicago asks that anything built on its data shows this disclaimer: *This site provides applications using data that has been modified for use from its original source, www.cityofchicago.org, the official website of the City of Chicago. The City of Chicago makes no claims as to the content, accuracy, timeliness, or completeness of any of the data provided at this site. The data provided at this site is subject to change at any time. It is understood that the data provided at this site is being used at one's own risk.*
 
@@ -154,6 +168,7 @@ The audit is 200 pairs: 140 calibrate the thresholds and 60 are held out. Twenty
 | `03_engine_resolution.ipynb` | The search engines, the judge and `sites_resolved`. |
 | `06_ev_site_profile.ipynb` | The charging sites and the NAIP chips. |
 | `07_grounding.ipynb` | Truck parking occupancy, charger queues, demand and weather. |
+| `08_road_network.ipynb` | The two-tier road graph, its turns, the travel times from cells to sites and pgRouting in Lakebase. |
 | `chicago/` | The example package the notebooks import: fetchers, the crosswalk, the resolution rule, the engines, the labeller and the models. Import it with the notebooks. |
 | `jobs/tpims_poll.py` | The TPIMS poll job. |
 | `tests/` | Offline tests of `chicago/`; they need no network. |

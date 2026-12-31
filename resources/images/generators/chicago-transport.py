@@ -5,7 +5,7 @@ primitives of the crop-yield generator. Then PNGs with headless Chrome and a whi
 docstring:
 
     python3 resources/images/generators/chicago-transport.py
-    for n in overview 01 02 03 06 07; do
+    for n in overview 01 02 03 06 07 08; do
       "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --disable-gpu --hide-scrollbars \
         --force-device-scale-factor=2 --window-size=1500,1060 \
         --screenshot=resources/images/diagrams/chicago-transport/chicago-transport-$n.png \
@@ -47,6 +47,7 @@ SERIES = "chicago-transport"
 THEMES = {f"{k:02d}": v for k, v in ve.THEMES.items() if k <= 3}
 THEMES["06"] = {"accent": "#2E7D4F", "tint": "#DDEEE3"}
 THEMES["07"] = {"accent": "#B26A00", "tint": "#FBEBD0"}
+THEMES["08"] = {"accent": "#7A3E9D", "tint": "#EDE0F4"}
 SLATE = {"accent": "#334155", "tint": "#E7EAEE"}
 ENGINE_THEME = {"accent": "#1F7A8C", "tint": "#D9EEF2"}
 
@@ -88,6 +89,14 @@ NOTEBOOKS = {
                        Stage(title="Weather", subtitle="Hourly HRRR bands of the storm averaged into H3 cells", chip_text="weather_h3r7", glyph=eo.g_hex_grid)],
                chips=["raster_gbx", "gbx_rst_h3_rastertogridavg", "gbx_rst_clip", "h3_centeraswkb", "MixedLM"],
                note="databrickslabs/geobrix  ·  TPIMS, CMAP, FAF5, LODES, ACS and HRRR  ·  Serverless environment 6"),
+    "08": dict(title="The road network and routing", subtitle="The roads of the core cut at their junctions, the freeways of the ring joined to them, turns, travel times and a routing copy in Lakebase",
+               stages=[Stage(title="Cut the roads", subtitle="Overture segments cut at their connectors into edges and nodes, with speed, one-way rule and truck access", chip_text="edges · nodes", glyph=eo.g_dense_hex_grid),
+                       Stage(title="Turns", subtitle="Each turn weighted by the daily volume CMAP assigns to the road it takes", chip_text="turns", glyph=_table("turns")),
+                       Stage(title="Join the ring", subtitle="FAF5 freeways of the ring joined to the core where they meet it and at CMAP's 17 points of entry", chip_text="edges (tier 2)", glyph=eo.g_polygon_ak),
+                       Stage(title="Travel times", subtitle="Time and distance from each origin cell to its nearest sites, in free flow and in two peaks", chip_text="tt_cell_site", glyph=_table("tt_cell_site")),
+                       Stage(title="Route in Lakebase", subtitle="The edges synced to Postgres, where pgRouting answers a route or a many-to-many query", chip_text="pgr_edges", glyph=_table("pgr_edges"))],
+               chips=["OvertureClient", "shapefile_gbx", "ArcGisFeatureDownloader", "scipy dijkstra", "pgRouting"],
+               note="databrickslabs/geobrix  ·  Overture, CMAP, NBI, FAF5 and Lakebase  ·  Serverless environment 6"),
 }
 
 
@@ -156,7 +165,7 @@ def render_overview():
         f'<rect x="0" y="0" width="{OV_W}" height="{OV_H}" fill="url(#bg)"/>']
     parts.append(ve.render_header_generic(
         "OV", "Chicago Transport — trucks and EV charging, from public sources",
-        "config_nb → 01 land the providers → 02 brute force → 03 search engines → 06 charging sites and 07 grounding read the sites",
+        "config_nb → 01 land the providers → 02 brute force → 03 search engines → 06 charging sites and 07 grounding read the sites → 08 road network",
         f"{SERIES}  ·  Overview", SLATE["accent"]))
     lx, ly = OV_W - OV_PAD - 250, OV_PAD + 50
     parts.append(om.arrow_xy(lx, ly + 8, lx + 34, ly + 8, color=eo.C_MUTED_3, width=2.4))
@@ -177,13 +186,15 @@ def render_overview():
     parts.append(om.arrow_xy(ex - 4, mid1, _col_x(3) + OV_CARD_W + 4, mid1, color=ENGINE_THEME["accent"], dash="6 5", width=2.4))
 
     # Row 2: 06 and 07 under 03, which they read.
-    parts.append(eo.text(_col_x(2) - 16, OV_ROW2_Y - 14, "PROFILE AND GROUND THE PLAN", size=10, weight=700, fill=eo.C_MUTED_3, letter_spacing="1.6", anchor="end"))
-    row2 = {2: ("06", "Charging sites", "AFDC facts per site, what other sources see, 50 DC sites in NAIP", "ev_sites", th["06"], eo.g_raster_scene),
+    parts.append(eo.text(_col_x(2) - 16, OV_ROW2_Y - 14, "PROFILE, GROUND AND ROUTE", size=10, weight=700, fill=eo.C_MUTED_3, letter_spacing="1.6", anchor="end"))
+    row2 = {4: ("08", "Road network", "Edges, turns and travel times to sites; pgRouting in Lakebase", "tt_cell_site", th["08"], eo.g_dense_hex_grid),
+            2: ("06", "Charging sites", "AFDC facts per site, what other sources see, 50 DC sites in NAIP", "ev_sites", th["06"], eo.g_raster_scene),
             3: ("07", "Grounding", "Parking occupancy, charger queues, demand segments and storm weather", "occupancy_profile", th["07"], _table("demand_segments"))}
     for col, (num, title, cap, chip_text, theme, glyph) in row2.items():
         parts.append(cy._ov_card(_col_x(col), OV_ROW2_Y, OV_CARD_W, OV_CARD_H, num, title, cap, chip_text, theme, glyph))
     mid2 = OV_ROW2_Y + OV_CARD_H / 2 - 20
     parts.append(eo.arrow(_col_x(2) + OV_CARD_W + 6, mid2, _col_x(3) - 6, color=eo.C_MUTED_3))
+    parts.append(eo.arrow(_col_x(3) + OV_CARD_W + 6, mid2, _col_x(4) - 6, color=eo.C_MUTED_3))
     # 03 down to 07 (straight) and to 06 (elbow): both read sites_resolved.
     x03 = _col_x(3) + OV_CARD_W / 2
     x06 = _col_x(2) + OV_CARD_W / 2
@@ -195,7 +206,7 @@ def render_overview():
     fy = OV_H - OV_PAD - 50
     parts.append(eo.text(OV_PAD, fy + 16, "KEY TABLES", size=10, weight=700, fill=eo.C_MUTED_3, letter_spacing="1.6"))
     cx = OV_PAD + 130
-    for c in ("poi_std", "sites_resolved", "ev_sites", "occupancy_profile", "ev_site_params", "demand_segments", "weather_h3r7"):
+    for c in ("poi_std", "sites_resolved", "ev_sites", "occupancy_profile", "demand_segments", "edges", "tt_cell_site"):
         chip_svg, cw = eo.chip(cx, fy + 6, c, fg=SLATE["accent"], bg=SLATE["tint"], mono_font=True, h=24)
         parts.append(chip_svg)
         cx += cw + 8

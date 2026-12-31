@@ -157,7 +157,7 @@ def test_a_spark_conf_without_a_new_cluster_is_refused():
         assert r.returncode == 1 and "--spark-conf goes with --new-cluster" in r.stdout + r.stderr, target
 
 
-def test_the_notebook_packs_the_tests_and_the_doc_test_twin():
+def test_the_notebook_packs_the_tests_and_the_doc_test_twins():
     r = _run("--serverless", "--profile", "oauth-fe", "--dry-run")
     assert r.returncode == 0, r.stdout + r.stderr
     packed = [line for line in r.stdout.splitlines() if line.startswith("PACKED: ")]
@@ -168,6 +168,41 @@ def test_the_notebook_packs_the_tests_and_the_doc_test_twin():
         for p in (ROOT / "docs" / "tests-dbr" / "python").rglob("*")
         if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"
     )
-    twin = ROOT / "docs" / "tests" / "python" / "api" / "native_spatial_types_examples.py"
-    assert n == expected + (1 if twin.is_file() else 0)
-    assert ("twin: tests/python/api/native_spatial_types_examples.py" in packed[0]) == twin.is_file()
+    names = ("native_spatial_types_examples.py", "zarr_cube_sql_examples.py")
+    twins = [t for t in names if (ROOT / "docs" / "tests" / "python" / "api" / t).is_file()]
+    assert n == expected + len(twins)
+    for t in names:
+        assert (f"twin: tests/python/api/{t}" in packed[0]) == (t in twins)
+
+
+def _notebook(*args):
+    """The generated notebook of a run: ``--dry-run`` removes it, so the packer's own output is read from a patched copy."""
+    import json
+    import re
+
+    text = SH.read_text()
+    text = text.replace('rm -rf "$GEN_DIR"\n        exit 0', 'cp "$NOTEBOOK" "$GBX_TEST_NOTEBOOK_OUT"\n        rm -rf "$GEN_DIR"\n        exit 0')
+    assert "GBX_TEST_NOTEBOOK_OUT" in text
+    import os
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        script = Path(d) / "run.sh"
+        script.write_text(text.replace('SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"', f'SCRIPT_DIR="{SH.parent}"'))
+        out = Path(d) / "nb.ipynb"
+        r = subprocess.run(["bash", str(script), *args], capture_output=True, text=True, cwd=ROOT, timeout=120, env={**os.environ, "GBX_TEST_NOTEBOOK_OUT": str(out)})
+        assert r.returncode == 0, r.stdout + r.stderr
+        return json.loads(out.read_text())
+
+
+def test_a_classic_run_installs_extra_deps_in_a_first_pip_cell_and_sets_env():
+    nb = _notebook("--new-cluster", "--profile", "oauth-fe", "--extra-deps", "zarr>=3.4.1,<3.5,obstore>=0.11", "--env", "GBX_ZARR_E2E_KEEP=keep_1", "--dry-run")
+    first = "".join(nb["cells"][0]["source"])
+    assert first.startswith("%pip install -q ") and "'zarr>=3.4.1,<3.5'" in first and "'obstore>=0.11'" in first
+    runner = "".join(nb["cells"][1]["source"])
+    assert "os.environ['GBX_ZARR_E2E_KEEP'] = 'keep_1'" in runner
+
+
+def test_serverless_gets_no_pip_cell_and_no_env_by_default():
+    nb = _notebook("--serverless", "--profile", "oauth-fe", "--extra-deps", "obstore>=0.11", "--dry-run")
+    assert len(nb["cells"]) == 1 and "GBX_ZARR_E2E_KEEP" not in "".join(nb["cells"][0]["source"])

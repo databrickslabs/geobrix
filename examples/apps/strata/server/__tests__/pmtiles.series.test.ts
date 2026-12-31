@@ -62,6 +62,20 @@ describe("a tile series on the Volume", () => {
     expect((await fetch(`${base}/api/pmtiles/naip_lease_a/2012.pmtiles`)).status).toBe(416);
   });
 
+  test("a step is one kept source, whether it is asked for by its flight's name or by its series and token", async () => {
+    const { volume, base } = setup();
+    expect(volume.source("naip_lease_a_2012")).toBe(volume.seriesFile("naip_lease_a", "2012.pmtiles"));
+    // the same range by both routes is read from the archive once
+    await fetch(`${base}/api/pmtiles/naip_lease_a_2012.pmtiles`, { headers: { Range: "bytes=0-3" } });
+    const reads = () => volume.source("naip_lease_a_2012")!["reads" as never] as number;
+    const before = reads();
+    const res = await fetch(`${base}/api/pmtiles/naip_lease_a/2012.pmtiles`, { headers: { Range: "bytes=0-3" } });
+    expect([...new Uint8Array(await res.arrayBuffer())]).toEqual([0, 1, 2, 3]);
+    expect(reads()).toBe(before);
+    // an archive that is no step of a series keeps its own source
+    expect(volume.source("slope")).toBe(volume.source("slope"));
+  });
+
   test("only the series the catalog names are served, and no more than a bounded number of files are kept", () => {
     const { volume } = setup();
     volume.allowSeries(["naip_lease_a"]);

@@ -1,5 +1,5 @@
 {
-  "read": "2026-12-16",
+  "read": "2026-12-31",
   "schema": "geospatial_docs.strata",
   "volume": "/Volumes/geospatial_docs/strata/data/tiles",
   "tables": [
@@ -1876,7 +1876,7 @@
     },
     {
       "name": "naip_lease_a/2018.pmtiles",
-      "bytes": 8572672
+      "bytes": 8572673
     },
     {
       "name": "naip_lease_a/2020.pmtiles",

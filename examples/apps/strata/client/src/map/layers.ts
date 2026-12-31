@@ -226,6 +226,11 @@ export const FLIGHT_SERIES = "naip_lease_a";
  * the series root once it has read it (`loadFlightYears`, which calls `applyFlightYears`); the array is changed in place, so every reader sees the same years.
  */
 export const FLIGHT_YEARS: number[] = [2012, 2014, 2016, 2018, 2020, 2022, 2024];
+/**
+ * The flights the bands step tells its story with (`story: [rgb_2012, rgb_2024, ...]` in `content/acts.yaml`, next to the false-colour and NDVI tiles that exist only for
+ * these two years). They stay as layers whatever the series root lists: with no tiles for one the layer is optional, so it is not drawn and the legend says it is building.
+ */
+export const STORY_FLIGHT_YEARS: readonly number[] = [2012, 2024];
 /** The tileset of one flight: the series and its token (the year), the name the tile routes, the engines and the catalog know (`naip_lease_a_2018` is the step `naip_lease_a/2018`). */
 export const flightTileset = (year: number): string => `${FLIGHT_SERIES}_${year}`;
 /** The layer id of the true-colour picture of a flight in the bands switch. */
@@ -756,11 +761,11 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
 }
 
 /**
- * Makes the layers of the true-colour flights those of `years` (the steps of the series root): the layer, its label, its legend entry and its tip of a year that is
- * not in the list go, and one of each is made for every year in it. The tables are changed in place.
+ * Makes the layers of the true-colour flights those of `years` (the steps of the series root) and of the story's years (`STORY_FLIGHT_YEARS`): the layer, its label, its legend
+ * entry and its tip of any other year go, and one of each is made for every year in it. The tables are changed in place.
  */
 export function applyFlightYears(years: readonly number[]): void {
-  const keep = [...new Set(years)].sort((a, b) => a - b);
+  const keep = [...new Set([...years, ...STORY_FLIGHT_YEARS])].sort((a, b) => a - b);
   const all = new Set([...FLIGHT_YEARS, ...keep]);
   for (const y of all) {
     delete LAYER_DEFS[rgbLayer(y)];

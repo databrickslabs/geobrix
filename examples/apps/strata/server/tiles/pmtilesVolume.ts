@@ -187,6 +187,7 @@ export class PmtilesVolume implements TileVolume {
     const at = (rel: string) => new FileSource(path.join(dir, rel));
     const v = new PmtilesVolume((t) => at(pathOf(t)));
     v.at = at;
+    v.pathOf = pathOf;
     return v;
   }
 
@@ -196,6 +197,7 @@ export class PmtilesVolume implements TileVolume {
     const at = (rel: string) => new FilesApiSource(cfg, `${dir}/${rel}`);
     const v = new PmtilesVolume((t) => at(pathOf(t)));
     v.at = at;
+    v.pathOf = pathOf;
     return v;
   }
 
@@ -211,6 +213,18 @@ export class PmtilesVolume implements TileVolume {
   }
   /** The source of a file below the tiles folder, when the volume has a folder (a series is read from it). */
   private at?: (rel: string) => Source;
+  /** Where a tileset's archive is below the tiles folder, when the volume has a folder. */
+  private pathOf?: (tileset: string) => string;
+
+  /** The kept source of a file of a tile series, by its path below the tiles folder: one for a step whether it is asked for by its flight's name or by its series and token. */
+  private kept(rel: string, bounded: boolean): CachedSource | null {
+    const held = this.seriesSources.get(rel);
+    if (held) return held;
+    if (!this.at || (bounded && this.seriesSources.size >= PmtilesVolume.MAX_SERIES_FILES)) return null;
+    const cached = new CachedSource(this.at(rel) as VersionedSource, { ttlMs: this.ttlMs, now: this.now });
+    this.seriesSources.set(rel, cached);
+    return cached;
+  }
 
   /**
    * A file of a tile series: its root (`series.json`) or one step (`<token>.pmtiles`), kept like the archives are. The names are checked here: a series is a plain
@@ -220,13 +234,7 @@ export class PmtilesVolume implements TileVolume {
     if (!this.at || !SERIES.test(series) || (this.series && !this.series.has(series))) return null;
     const m = /^(.+)\.pmtiles$/.exec(file);
     if (file !== "series.json" && !(m && TOKEN.test(m[1]))) return null;
-    const key = `${series}/${file}`;
-    const held = this.seriesSources.get(key);
-    if (held) return held;
-    if (this.seriesSources.size >= PmtilesVolume.MAX_SERIES_FILES) return null;
-    const cached = new CachedSource(this.at(key) as VersionedSource, { ttlMs: this.ttlMs, now: this.now });
-    this.seriesSources.set(key, cached);
-    return cached;
+    return this.kept(`${series}/${file}`, true);
   }
 
   /**
@@ -235,6 +243,9 @@ export class PmtilesVolume implements TileVolume {
    */
   source(tileset: string): CachedSource | null {
     if (!TILESET.test(tileset)) return null;
+    // a step of a tile series is one kept source, whether it is asked for as a flight (`naip_lease_a_2012`) or by its series and token (`naip_lease_a/2012.pmtiles`)
+    const rel = this.pathOf && this.at ? this.pathOf(tileset) : "";
+    if (rel.includes("/")) return this.kept(rel, false);
     const held = this.sources.get(tileset);
     if (held) return held;
     const raw = this.sourceFor(tileset);

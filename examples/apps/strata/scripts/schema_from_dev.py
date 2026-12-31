@@ -29,6 +29,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 from fixtures_from_dev import run  # noqa: E402
+from tile_paths import without_legacy  # noqa: E402
 
 SERVING = ROOT.parents[1] / "notebooks" / "strata" / "lakeflow" / "serving" / "_serving.py"
 
@@ -197,7 +198,9 @@ def main() -> None:
                     q_ = x.split()
                     if len(q_) >= 4 and q_[0] == "FILE" and q_[3].endswith(".pmtiles"):
                         archives.append({"name": f"{parts[3]}/{q_[3]}", "bytes": int(q_[1])})
-    archives.sort(key=lambda x: x["name"])
+    # a flat `<series>_<token>.pmtiles` that a series step replaced is legacy (the rule of scale_stats' legacy_archive rows): it is left out, as the series holds it
+    keep = set(without_legacy([x["name"] for x in archives]))
+    archives = sorted((x for x in archives if x["name"] in keep), key=lambda x: x["name"])
     fmt = {r["tileset"]: r["tile_type"] for r in q(a.profile, a.warehouse, f"SELECT tileset, tile_type FROM {a.schema}.tiles GROUP BY tileset, tile_type")} if any(t["name"] == "tiles" for t in tables) else {}
 
     out = {

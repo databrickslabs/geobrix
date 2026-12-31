@@ -2,7 +2,9 @@
 
     .venv-spatial/bin/python examples/apps/strata/scripts/fixtures_from_tiles.py --profile <cli profile> [--volume /Volumes/<catalog>/<schema>/data] [--cache DIR]
 
-For each tileset below it reads the real archive (`<volume>/tiles/<name>.pmtiles`, copied with the Databricks CLI) and writes `fixtures/<name>.pmtiles`.
+For each tileset below it reads the real archive (`<volume>/tiles/<name>.pmtiles`, copied with the Databricks CLI) and writes `fixtures/<name>.pmtiles`. A flight of
+the NAIP timelapse is a step of a tile series, so it is read from `<volume>/tiles/naip_lease_a/<year>.pmtiles` (`scripts/tile_paths.py`, the path the server reads)
+and the fixture keeps the flat name `naip_lease_a_<year>.pmtiles` the fixture server reads.
 Which tiles it keeps is the touch rule of `client/src/map/fixturePlan.ts` (run here through `scripts/fixture_plan.ts`): for every map step that draws the
 tileset, at both stage sizes, for each view of the step (its own, its zoom_in, each lease of the switch) and each tile level the map asks for from the archive's
 first up to the view's, every tile that touches the frame plus a buffer of whole tiles. Each tile is the archive's own bytes, copied whole; a tile the real archive
@@ -26,13 +28,19 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import sys
+
 import mercantile
 from pmtiles.reader import MmapSource, Reader
 from pmtiles.tile import Compression, TileType, zxy_to_tileid
 from pmtiles.writer import Writer
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from tile_paths import archive_rel  # noqa: E402
+
 FIXTURES = ROOT / "fixtures"
+CATALOG = json.loads((ROOT / "config" / "tile_catalog.json").read_text())["tilesets"]
 RECORD = FIXTURES / "cut_record.json"
 # A cut over this is not committed without asking: the fixtures are in the repo and the clone.
 MAX_BYTES = 6_000_000
@@ -62,7 +70,7 @@ TILESETS = (
     "ndvi_2024",
     "lrm",
     "lrm_naip",
-    # The bands step draws the first and the last NAIP flight over Lease A.
+    # The bands step draws the first and the last NAIP flight over Lease A (steps of the tile series `naip_lease_a/`).
     "naip_lease_a_2012",
     "naip_lease_a_2024",
 )
@@ -184,7 +192,7 @@ def main() -> None:
             src = cache / f"{name}.pmtiles"
             if not src.exists():
                 try:
-                    cp(a.profile, f"{a.volume}/tiles/{name}.pmtiles", src)
+                    cp(a.profile, f"{a.volume}/tiles/{archive_rel(CATALOG, name)}", src)
                 except subprocess.CalledProcessError:
                     # Not on this Volume (the raster lane has not made it, or it lives on another workspace: the methane tiles): no stand-in, and a fixture cut
                     # from another workspace is left as it is. With none, the app lists the layer as building.

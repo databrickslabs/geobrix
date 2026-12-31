@@ -68,3 +68,41 @@ def test_the_app_is_granted_every_table_it_reads_a_tile_from():
 
     granted = set(S.READ_TABLES) | set(ST.TILE_BASE_TABLES)
     assert {c["table"] for c in CATALOG.values()} <= granted
+
+
+def _tile_paths():
+    """`apps/strata/scripts/tile_paths.py` (pure Python, the paths of the series the cut and the schema scripts share), loaded by path."""
+    import importlib.util
+
+    path = pathlib.Path(__file__).resolve().parents[4] / "apps" / "strata" / "scripts" / "tile_paths.py"
+    spec = importlib.util.spec_from_file_location("tile_paths", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_a_flight_is_read_from_its_step_in_the_series_and_every_other_tileset_from_its_own_archive():
+    tp = _tile_paths()
+    assert tp.archive_rel(CATALOG, "naip_lease_a_2012") == "naip_lease_a/2012.pmtiles"
+    assert tp.archive_rel(CATALOG, "naip_lease_a_2024") == "naip_lease_a/2024.pmtiles"
+    assert tp.archive_rel(CATALOG, "slope") == "slope.pmtiles"
+    assert tp.archive_rel(CATALOG, "not_in_the_catalog") == "not_in_the_catalog.pmtiles"
+    # the same path the server reads (`stepPath` in server/tiles/pmtilesVolume.ts): the series folder and the token
+    for name, c in CATALOG.items():
+        if "time_col" in c:
+            assert tp.archive_rel(CATALOG, name) == f"{c['tileset']}/{c['token']}.pmtiles"
+
+
+def test_the_schema_script_drops_the_flat_archives_a_series_replaced_by_the_rule_of_the_stats_task():
+    """`scale_stats` marks a flat per-year archive `legacy_archive` when a series step holds its tileset: the schema script leaves the same ones out."""
+    from serving import scale_stats as X
+
+    tp = _tile_paths()
+    names = ["naip_lease_a/2012.pmtiles", "naip_lease_a/2014.pmtiles", "naip_lease_a_2012.pmtiles", "naip_lease_a_2014.pmtiles", "naip_lease_a_2016.pmtiles",
+             "slope.pmtiles", "naip.pmtiles", "naip_2012.pmtiles"]
+    kept = tp.without_legacy(names)
+    assert kept == ["naip_lease_a/2012.pmtiles", "naip_lease_a/2014.pmtiles", "naip_lease_a_2016.pmtiles", "slope.pmtiles", "naip.pmtiles", "naip_2012.pmtiles"]
+    # the same verdict as the stats task's rule on the same objects
+    stats = [X.row(("raster",), "tiles", f"tiles/{n}", "archive", 1, None, 1, 1, "x", None, 0) for n in names]
+    X.decide_counts(stats, {})
+    assert {r["object"].removeprefix("tiles/") for r in stats if r["rule"] == "legacy_archive"} == set(names) - set(kept)

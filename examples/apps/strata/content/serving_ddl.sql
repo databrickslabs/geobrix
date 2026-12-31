@@ -393,7 +393,7 @@ CREATE TABLE IF NOT EXISTS public.annotation (id serial PRIMARY KEY, aoi_id int 
 --   naip_lease_a/2012.pmtiles  8,422,196 bytes
 --   naip_lease_a/2014.pmtiles  7,226,249 bytes
 --   naip_lease_a/2016.pmtiles  5,832,489 bytes
---   naip_lease_a/2018.pmtiles  8,572,672 bytes
+--   naip_lease_a/2018.pmtiles  8,572,673 bytes
 --   naip_lease_a/2020.pmtiles  6,970,226 bytes
 --   naip_lease_a/2022.pmtiles  6,837,521 bytes
 --   naip_lease_a/2024.pmtiles  5,766,867 bytes

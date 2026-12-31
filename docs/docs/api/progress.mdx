@@ -60,11 +60,11 @@ The heartbeat names its step, cut to 40 characters, so it stays clear inside a l
 
 A long step is easy to mistrust when the line only counts minutes. Each `still running` line can carry more.
 
-- **Spark stage and tasks.** On a Spark Connect session (Serverless, and notebooks on DBR 17.3 and later) the line shows the stage, how many of its tasks are done, how many are running and how much it has read, for example `Spark: stage 41, 212 of 864 tasks, 8 running, 3.2 GB read`. `step` registers a progress callback on the session for the block and removes it at the end. The callback only stores the latest report, so the heartbeat reads memory and makes no Spark call. When no task finishes for five minutes, the line adds `no task finished in the last 5 min`. A classic session offers no such callback, and the line then shows no Spark part.
+- **Spark stage and tasks.** On a Spark Connect session the line shows the stage. That means Serverless, or a cluster in standard access mode. It shows how many tasks are done, how many are running and how much was read, for example `Spark: stage 41, 212 of 864 tasks, 8 running, 3.2 GB read`. `step` registers a progress callback on the session for the block and removes it at the end. The callback only stores the latest report, so the heartbeat reads memory and makes no Spark call. When no task finishes for five minutes, the line adds `no task finished in the last 5 min`. A dedicated cluster is a classic session. It offers no such callback, so its line shows no Spark part.
 - **Your own status.** Pass `status=` a function that returns a short text. The function runs on the heartbeat thread, so it must not call Spark. Listing a folder is fine. An error in it is ignored, and one that takes longer than `status_timeout` leaves it out of that line. Inside the block, `.status(text)` sets a text for a loop that knows its own progress.
 - **Past the expected time.** When the step runs longer than the upper bound of `expected` (`"1 to 15 min"` reads as 15 minutes), each line adds `(past the expected 1 to 15 min)`.
 
-`series_status(root)` is a ready `status=` function for a series export. `gbx_tiles_to_pmtiles` and `gbx_tiles_to_folder` record how many steps they will write under the series root while they run, and the function counts the archives (or step folders) on disk. It shows how many steps are written, the bytes and the time left. The time left comes from the steps done over the time since the first one appeared. It counts the steps this export has created, so a step an append replaces is not counted.
+`series_status(root)` is a ready `status=` function for a series export. `gbx_tiles_to_pmtiles` and `gbx_tiles_to_folder` record how many steps they will write under the series root. The function counts the archives, or the step folders, on disk. It shows how many steps are written, the bytes and the time left. The time left comes from the steps done over the time since the first one appeared. It counts the steps this export has created, so a step an append replaces is not counted. A step counts once its file has been unchanged for a few seconds. A beat measures at most 128 new files, so a fast export does not slow the line. The other new files count once their names have been listed for a few seconds, and the bytes then read `about`.
 
 <CodeFromTest
   code={progressExamples}
@@ -76,9 +76,9 @@ A long step is easy to mistrust when the line only counts minutes. Each `still r
 />
 
 ```text
-... Exporting the series (expect 1 to 15 min)
-...     still running (Exporting the series): 6 min 0 s - Spark: stage 41, 212 of 864 tasks, 8 running, 3.2 GB read; 1,204 of 8,760 steps written, 3.1 GB, ~14 min left
-...     still running (Exporting the series): 16 min 0 s (past the expected 1 to 15 min) - 8,100 of 8,760 steps written, 9.6 GB, ~1 min left
+... Exporting the series (expect 1 to 5 min)
+...     still running (Exporting the series): 3 min 9 s - Spark: stage 156, 8 of 32 tasks, 8 running, 66.3 MB read; 2,919 of 8,760 steps written, 140.0 MB, ~6 min left
+...     still running (Exporting the series): 6 min 25 s (past the expected 1 to 5 min) - Spark: stage 155, 0 of 2 tasks, 66.3 MB read; 8,760 of 8,760 steps written, 417.2 MB, writing the root
 ```
 
 ### When the block fails

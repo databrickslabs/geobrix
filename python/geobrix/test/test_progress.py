@@ -560,3 +560,33 @@ def test_series_status_counts_a_step_once_its_file_has_settled(tmp_path):
     os.utime(writing, (now + 2, now + 2))
     clock[0] = now + 10
     assert status() == "2 of 10 steps written, 600 B"
+
+
+def test_series_status_keeps_up_with_a_flood_of_new_steps(tmp_path, monkeypatch):
+    """A beat may find thousands of new archives. A call measures a few, and counts the rest by how long their name has
+    been listed, so the count moves at every beat and does not wait for a stat of each file.
+    """
+    import os
+
+    monkeypatch.setattr(P, "STAT_PER_CALL", 10)
+    root = str(tmp_path)
+    P.export_started(root, 1000, "pmtiles")
+    started = P.read_export(root)["started"]
+    for i in range(300):
+        p = tmp_path / f"2015{i:05d}.pmtiles"
+        p.write_bytes(b"x" * 1000)
+        os.utime(p, (started + 1, started + 1))
+    clock = [started + 10]
+    status = P.series_status(root, now=lambda: clock[0])
+    first = status()
+    assert first.startswith("10 of 1,000 steps written, 10.0 KB")  # only the measured
+    clock[0] += 5  # a beat later the others have been listed long enough
+    second = status()
+    assert second.startswith("300 of 1,000 steps written, about 300.0 KB")
+    clock[0] += 5
+    for i in range(300, 330):  # a step in flight is not counted before it settles
+        q = tmp_path / f"2015{i:05d}.pmtiles"
+        q.write_bytes(b"x" * 1000)
+        os.utime(q, (clock[0], clock[0]))
+    third = status()
+    assert third.startswith("300 of 1,000 steps written")

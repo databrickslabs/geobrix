@@ -177,6 +177,7 @@ class _StatusCall:
 
 
 STALL_AFTER = 300.0  # seconds with no finished task before a beat says so
+STAT_PER_CALL = 128  # steps one ``series_status`` call measures (see there)
 SETTLE_AFTER = (
     3.0  # seconds a step file must be unchanged before a status counts it as written
 )
@@ -522,52 +523,70 @@ def series_status(root: str, now: Callable[[], float] = time.time) -> Callable[[
     ``"1,204 of 8,760 steps written, 3.1 GB, ~14 min left"``. It counts the steps this export has created (names the root did not hold when it began), so a step an
     append replaces is not counted. The rate and the time left come from the steps done over the time since the first
     one appeared (the time the tiles took to gather is not in them). A step counts once its file has not changed for
-    a few seconds, so one still being written is not counted. No Spark call; each call stats the names it has not
-    counted yet.
+    a few seconds, so one still being written is not counted. No Spark call.
+
+    A Volume answers a ``stat`` in tens of milliseconds, and a beat may find thousands of new steps, so a call stats
+    at most ``STAT_PER_CALL`` of them. The others count once their name has been listed for a few seconds, and the
+    bytes are then the mean of the steps measured, times the count (the line says ``about``).
     """
-    seen: dict = {}  # name -> (size, mtime) of a step counted
-    held: Optional[set] = None
+    count = _StepCount(root, now)
 
     def status() -> str:
-        nonlocal held
         rec = read_export(root)
-        if rec is None:
-            return ""
-        total = int(rec["total"])
-        if held is None:
-            held = set(rec.get("held", ()))
-        pm = rec.get("layout") == "pmtiles"
-        phases = rec.get("phases") or [[PHASE_GATHERING, 0]]
-        phase = phases[-1][0]
+        return count.text(rec) if rec is not None else ""
+
+    return status
+
+
+def _stat_of(root: str, name: str):
+    try:
+        st = os.stat(os.path.join(root, name))
+        return name, (st.st_size, st.st_mtime)
+    except OSError:
+        return None
+
+
+class _StepCount:
+    """The steps a series export has written, from a listing of its root (see :func:`series_status`)."""
+
+    def __init__(self, root: str, now: Callable[[], float]) -> None:
+        self.root = root
+        self.now = now
+        self.seen: dict = {}  # name -> (size, mtime) of a step counted and measured
+        self.listed: dict = (
+            {}
+        )  # name -> when it was first listed, of a step not yet counted
+        self.unmeasured: set = set()  # names counted by the time they were listed
+        self.held: Optional[set] = None
+
+    def _new_names(self, rec: dict, pm: bool, clock: float) -> list:
         try:
-            names = [e.name for e in os.scandir(root) if pm or e.is_dir()]
+            names = [e.name for e in os.scandir(self.root) if pm or e.is_dir()]
         except OSError:
-            return ""
-        look = [
+            return []
+        look = sorted(
             n
             for n in names
             if not n.startswith(".")
-            and n not in seen
-            and n not in held
+            and n not in self.seen
+            and n not in self.unmeasured
+            and n not in (self.held or ())
             and (not pm or n.endswith(".pmtiles"))
-        ]
+        )
+        for n in look:
+            self.listed.setdefault(n, clock)
+        for n in [n for n in self.listed if n not in look]:
+            del self.listed[n]  # gone before it counted (a step another write replaced)
+        return look
 
-        def stat_of(name):
-            try:
-                st = os.stat(os.path.join(root, name))
-                return name, (st.st_size, st.st_mtime)
-            except OSError:
-                return None
-
-        # a stat on a Volume takes tens of milliseconds, and a beat may find thousands of new steps: a few at a time
-        if len(look) > 16:
+    def _measure(self, names: list, phase: str, clock: float) -> None:
+        if len(names) > 16:
             from concurrent.futures import ThreadPoolExecutor
 
             with ThreadPoolExecutor(8) as pool:
-                found = list(pool.map(stat_of, look))
+                found = list(pool.map(lambda n: _stat_of(self.root, n), names))
         else:
-            found = [stat_of(n) for n in look]
-        clock = now()
+            found = [_stat_of(self.root, n) for n in names]
         for f in found:
             if f is None:
                 continue
@@ -575,18 +594,35 @@ def series_status(root: str, now: Callable[[], float] = time.time) -> Callable[[
             # a file is a step once it has not changed for a few seconds (or the root is being written: no archive is
             # still being written then); until then it is looked at again, so its bytes are the final ones
             if phase == PHASE_ROOT or (size > 0 and clock - mtime >= SETTLE_AFTER):
-                seen[name] = (size, mtime)
-        done = len(seen)
+                self.seen[name] = (size, mtime)
+                del self.listed[name]
+
+    def text(self, rec: dict) -> str:
+        total = int(rec["total"])
+        if self.held is None:
+            self.held = set(rec.get("held", ()))
+        pm = rec.get("layout") == "pmtiles"
+        phase = (rec.get("phases") or [[PHASE_GATHERING, 0]])[-1][0]
+        clock = self.now()
+        look = self._new_names(rec, pm, clock)
+        # a call stats a few at a time and keeps the beat short; the rest count by how long their name has been listed
+        self._measure(look[:STAT_PER_CALL], phase, clock)
+        for name in look[STAT_PER_CALL:]:
+            if phase == PHASE_ROOT or clock - self.listed[name] >= SETTLE_AFTER:
+                self.unmeasured.add(name)
+                del self.listed[name]
+        done = len(self.seen) + len(self.unmeasured)
         if done == 0:
             return f"0 of {total:,} steps written yet ({phase})"
         text = f"{done:,} of {total:,} steps written"
-        if pm:
-            text += f", {_size(sum(v[0] for v in seen.values()))}"
-        window = clock - min(v[1] for v in seen.values())
-        if done >= 5 and window > 0 and done < total:
-            text += f", ~{_approx((total - done) * window / done)} left"
+        if pm and self.seen:
+            mean = sum(v[0] for v in self.seen.values()) / len(self.seen)
+            about = "about " if self.unmeasured else ""
+            text += f", {about}{_size(int(mean * done))}"
+        if self.seen:
+            window = clock - min(v[1] for v in self.seen.values())
+            if done >= 5 and window > 0 and done < total:
+                text += f", ~{_approx((total - done) * window / done)} left"
         if phase == PHASE_ROOT:
             text += f", {phase}"
         return text
-
-    return status

@@ -156,8 +156,9 @@ class _AxisMap:
     def nearest(self, v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """``(index, ok)``: the nearest cell of each coordinate, and whether it is inside the
         axis (the cells are intervals centred on their labels, as the pixels of a raster
-        are). A tie goes to the lowest index, as ``argmin`` does. A wrapping axis has no
-        outside."""
+        are). One rule for a tie, on every axis however it is stored or wrapped: it goes to the
+        cell stored first (the lowest index), as ``argmin`` does and as ``gbx_zarr_read``'s ``sel``
+        does. A wrapping axis has no outside."""
         v = np.asarray(v, dtype=np.float64)
         finite = np.isfinite(v)
         v = np.where(finite, v, 0.0)
@@ -169,8 +170,15 @@ class _AxisMap:
             left, right = (at - 1) % n, at % n
             d_left = _circular(v - lab[left])
             d_right = _circular(lab[right] - v)
-            index = np.where(d_right < d_left, right, left)
-            return (n - 1 - index if self.flipped else index), finite
+            at_left, at_right = (
+                (n - 1 - left, n - 1 - right) if self.flipped else (left, right)
+            )  # stored indices
+            index = np.where(
+                d_right < d_left,
+                at_right,
+                np.where(d_left < d_right, at_left, np.minimum(at_left, at_right)),
+            )
+            return index, finite
         if n == 1:
             return np.zeros(v.shape, np.int64), finite & (v == self.labels[0])
         ascending = self.labels[0] <= self.labels[-1]

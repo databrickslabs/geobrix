@@ -961,7 +961,10 @@ def test_a_descending_global_longitude_wraps_as_the_pyramid_does():
         _mean_at(g_up, field, _wkt(zip(xs, ys))),
         rtol=RTOL,
     )
-    # nearest: the same cell (by label) on both
+    # nearest: the same cell (by label) on both, away from the ties (a tie goes to the cell stored first, so which
+    # of two cells that is depends on the storage: test_a_tie_goes_to_the_lowest_stored_index_on_every_axis)
+    keep = np.abs(xs - np.round(xs)) > 1e-9
+    xs, ys = xs[keep], ys[keep]
     for gx, f in ((g_up, field), (g_down, down_field)):
         _, r, c = gx.map(_wkt(zip(xs, ys)), None)
         if gx is g_up:
@@ -1025,3 +1028,76 @@ def test_grid_crs_end_to_end_for_bilinear(spark_delta, tmp_path):
     np.testing.assert_allclose(
         [got[i] for i in range(12)], ref(np.column_stack([py, px])), rtol=1e-9
     )
+
+
+# --- the tie rule of nearest, and read and sample agree on a descending global longitude -------------------------
+
+
+def _tie_cell(labels, x, lat_attrs=None):
+    """The stored index ``nearest`` gives a longitude ``x`` on the longitude ``labels``."""
+    ax = _sample._axis_map(
+        "longitude", "longitude", np.asarray(labels, "f8"), {"units": "degrees_east"}
+    )
+    index, ok = ax.nearest(np.array([x]))
+    assert ok.all()
+    return int(index[0])
+
+
+def test_a_tie_goes_to_the_lowest_stored_index_on_every_axis():
+    """One rule: a coordinate midway between two cells takes the one stored first (argmin's rule, and ``sel``'s)."""
+    # a regional axis, either way round
+    up = np.arange(100.0, 110.0)
+    ax = _sample._axis_map("x", "x", up, None)
+    assert ax.nearest(np.array([104.5]))[0].tolist() == [4]  # 104 is stored first
+    ax = _sample._axis_map("x", "x", up[::-1], None)
+    assert ax.nearest(np.array([104.5]))[0].tolist() == [
+        4
+    ]  # 105 is stored first (index 4 of 109..100)
+    # a global axis, west to east: 99.5 is stored before 100.5, and across the seam 0.5 before 359.5
+    west_east = 0.5 + np.arange(360.0)
+    assert _tie_cell(west_east, 100.0) == 99
+    assert [_tie_cell(west_east, x) for x in (0.0, 360.0, -360.0)] == [0, 0, 0]
+    # a global axis stored east to west: 100.5 is stored (index 259) before 99.5 (260); across the seam 359.5 first
+    east_west = west_east[::-1]
+    assert _tie_cell(east_west, 100.0) == 259
+    assert [_tie_cell(east_west, x) for x in (0.0, 360.0, -360.0)] == [0, 0, 0]
+    # a coordinate that is not a tie goes to the nearer cell, either way round
+    assert _tie_cell(west_east, 99.8) == 99 and _tie_cell(east_west, 99.8) == 260
+    assert _tie_cell(west_east, 100.2) == 100 and _tie_cell(east_west, 100.2) == 259
+
+
+def test_read_and_sample_pick_the_same_cell_on_a_global_longitude_either_way_round():
+    """``gbx_zarr_read``'s ``sel`` and the sampler agree: wrapped, and on a tie, for an axis stored either way round."""
+    from databricks.labs.gbx.zarr._select import _sel_axis
+
+    rng = np.random.default_rng(6)
+    xs = np.concatenate(
+        [
+            [0.0, 100.0, 180.0, 359.999, 360.0, 360.2, -0.3, 0.2, 719.9, -179.75],
+            rng.uniform(-400, 800, 120),
+        ]
+    )
+    for labels in (
+        0.5 + np.arange(360.0),
+        (0.5 + np.arange(360.0))[::-1],
+        -179.5 + np.arange(360.0),
+        (-179.5 + np.arange(360.0))[::-1],
+    ):
+        ax = _sample._axis_map(
+            "longitude", "longitude", labels, {"units": "degrees_east"}
+        )
+        got, ok = ax.nearest(xs)
+        assert ok.all()
+        for x, g in zip(xs, got):
+            picked = _sel_axis(
+                "longitude", labels.size, labels, float(x), {"units": "degrees_east"}
+            ).ranges
+            assert picked == ((int(g), int(g) + 1),), (labels[0], labels[-1], x)
+
+
+def test_a_regional_descending_longitude_is_not_wrapped_by_sel():
+    from databricks.labs.gbx.zarr._select import _sel_axis
+
+    labels = np.arange(100.0, 120.0)[::-1]
+    with pytest.raises(ValueError, match="not found"):
+        _sel_axis("longitude", labels.size, labels, 460.0, {"units": "degrees_east"})

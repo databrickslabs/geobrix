@@ -378,6 +378,35 @@ class _Axis:
             return None
         return origin, span >= 360.0 - slack
 
+    @cached_property
+    def wrap(self) -> tuple[float, bool] | None:
+        """``(origin, repeats_origin)`` for a label looked up on a global longitude axis, else ``None``.
+
+        It is ``period`` for an ascending axis. A global axis stored east to west wraps too, by the rule the sampler
+        and the pyramid apply (``_tms.goes_round`` on the labels read west to east, the origin the lowest label), so a
+        label looked up here and a point sampled give the same cell. A slice does not use it: only ``period`` (an
+        ascending axis) turns a slice across the seam into two arcs.
+        """
+        if self.period is not None:
+            return self.period
+        if (
+            not self.lon_like
+            or self.kind not in "fi"
+            or self.num.size < 2
+            or self.step <= 0
+            or self.direction != -1
+        ):
+            return None
+        from databricks.labs.gbx.zarr._tms import goes_round
+
+        origin = float(self.num[-1])
+        if not -360.0 <= origin <= 360.0 or not goes_round(
+            self.num[::-1].astype(np.float64), self.step
+        ):
+            return None
+        span = float(self.num[0]) - origin
+        return origin, span >= 360.0 - _PERIOD_TOL * self.step
+
 
 def _sel_axis(dim: str, n: int, coord, v, attrs: dict | None) -> AxisSel:
     if coord is None:
@@ -721,7 +750,7 @@ def _label_index(ax: _Axis, value) -> int:
         raise ValueError(
             f"{value!r} not found in {ax.dim}: it is outside the times a {ax.coord.dtype} axis can represent. Fix: pick a label on the axis, or use isel."
         )
-    period = ax.period
+    period = ax.wrap
     if period is not None:
         origin, repeats = period
         top = origin + 360.0

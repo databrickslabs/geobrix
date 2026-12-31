@@ -4,7 +4,7 @@ Example notebooks for **tile series**: map-tile pyramids that differ by time. A 
 
 | Notebook | What it shows |
 |---|---|
-| [`01_raster_frames_era5`](01_raster_frames_era5.ipynb) | Hurricane Ida in ERA5 pressure. It writes 144 hourly steps to one tile table and exports a PMTiles series. A map shows the series with a time slider, a legend and the data credit. A one-hour append keeps it current. It then builds a GeoZarr data cube of the same hours with the wind added: a pyramid that GDAL opens and a map reads values from. An hour is appended to it without a rebuild, and a catalog table lists each build. |
+| [`01_raster_frames_era5`](01_raster_frames_era5.ipynb) | Hurricane Ida in ERA5 pressure. It writes 144 hourly steps to one tile table and exports a PMTiles series. A map shows the series with a time slider, a legend and the data credit. A one-hour append keeps it current. It then builds a GeoZarr cube of the same hours, wind added: a pyramid that GDAL opens and a map reads values from. An hour is appended to it without a rebuild, and a catalog table lists each build. |
 | [`02_taxi_h3_hourly`](02_taxi_h3_hourly.ipynb) | New York taxi pickups of 2015, counted in each H3 cell for each hour. It writes 744 hourly steps, or 8,760 for the year, to one tile table as vector tiles and exports a PMTiles series. A map shows one day with a time slider. A SQL warehouse names the steps. |
 | [`03_vector_time_geojson`](03_vector_time_geojson.ipynb) | One day of New York taxi pickups with the time inside each feature. It cuts 100,000 points into MVT tiles with `time` and `fare` as numbers and exports one PMTiles archive. It prints the client filter for one hour. It cuts the same points as a static GeoJSON tile tree, and measures its size against the archive. |
 

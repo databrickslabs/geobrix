@@ -92,6 +92,10 @@ def _time_token(value, period, zone):
     TIMESTAMP to a wall clock exactly as at the SQL level. A bare row UDF cannot tell a TIMESTAMP from a TIMESTAMP_NTZ
     (PySpark 4.0 hands both over as a naive datetime), so a session with no SQL functions has no name for it
     (``needs_sql_wrapper``). A year outside 1 to 9999 is refused by Python's own conversion before this function runs.
+
+    A NULL ``value`` or a NULL ``period`` gives NULL, as at the SQL level. A NULL period is never taken as the value's
+    finest unit (``tiles._time.token(v, None)``): that unit changes from row to row in an irregular series, so the tokens
+    would differ in length; pass the root's ``time.unit`` word instead.
     """
     from databricks.labs.gbx.tiles import _time as T
     from databricks.labs.gbx.tiles.errors import TileTableError

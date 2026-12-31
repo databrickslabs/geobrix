@@ -32,6 +32,8 @@ _time_token_rows = (
     Case("time_token_microsecond_edge", TT, (dt.datetime(2026, 6, 1, 12, 5, 30, 999999), "PT0.000001S"), "exact", "20260601T120530.999999Z"),
     Case("time_token_millisecond_edge", TT, (dt.datetime(2026, 6, 1, 12, 5, 30, 1000), "PT0.001S"), "exact", "20260601T120530.001Z"),
     Case("time_token_null", TT, (None, "PT1H"), "null"),
+    # a NULL period gives NULL, never the value's finest unit: tokens of one length need the period (or its unit word)
+    Case("time_token_null_period", TT, (dt.datetime(2026, 6, 1, 12, 5), None), "null"),
     Case("time_token_bad_period", TT, (dt.datetime(2026, 6, 1), "1H"), "raises", "ISO 8601"),
     Case("time_token_mixed_period", TT, (dt.datetime(2026, 6, 1), "P1MT1H"), "raises", "mixes"),
     Case("time_token_bad_zone", TT, (dt.datetime(2026, 6, 1), "PT1H", "Europe/Paris"), "raises", "zone"),

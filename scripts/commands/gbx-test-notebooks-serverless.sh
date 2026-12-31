@@ -5,7 +5,7 @@
 # submits each as a one-time Serverless notebook job via jobs.submit, polls to terminal,
 # and stops on the first failure.
 #
-# Default run (no --notebook or --dir): runs all four Helios notebooks
+# Default run (no --notebook or --dir): runs all five Helios notebooks
 # (examples/notebooks/helios/0*.ipynb) on the env6 wheel with --extras stac,vizx and
 # --extra-deps rich and the overturemaps CLI.
 
@@ -118,7 +118,7 @@ show_help() {
     echo -e "                      databricks-sdk is added on top when the venv lacks it)"
     echo ""
     echo -e "${CYAN}Default behavior (no --notebook or --dir):${NC}"
-    echo -e "  Runs all four Helios notebooks (examples/notebooks/helios/0*.ipynb) on the env6 wheel"
+    echo -e "  Runs all five Helios notebooks (examples/notebooks/helios/0*.ipynb) on the env6 wheel"
     echo -e "  with extras=stac,vizx and --extra-deps rich,overturemaps (the Overture CLI fast path)."
     echo ""
     echo -e "${CYAN}Examples:${NC}"
@@ -179,7 +179,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 # ---------------------------------------------------------------------------
-# If no --notebook or --dir supplied, default to the four Helios notebooks.
+# If no --notebook or --dir supplied, default to the five Helios notebooks.
 # ---------------------------------------------------------------------------
 if [[ "$HAS_NOTEBOOK_OR_DIR" == false ]]; then
     HELIOS_DIR="$PROJECT_ROOT/examples/notebooks/helios"

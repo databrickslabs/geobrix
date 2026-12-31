@@ -98,7 +98,7 @@ For a TMS client, write the folder with `scheme` set to `tms`:
 
 _Since:_ `timeCol` **v0.6.2**
 
-Add the option `timeCol` and the writer makes a [tile series](./tile-series): one `{token}/{z}/{x}/{y}.{ext}` folder for each time step, and a root `tilejson.json` with a `time` block. The input then has five columns: `z`, `x`, `y`, `bytes` and the time column, a DATE, TIMESTAMP or TIMESTAMP_NTZ.
+Add the option `timeCol` to make a [tile series](./tile-series): one `{token}/{z}/{x}/{y}.{ext}` folder for each time step, and a root `tilejson.json` with a `time` block. The input then has five columns: `z`, `x`, `y`, `bytes` and the time column, a DATE, TIMESTAMP or TIMESTAMP_NTZ.
 
 | Option | Description |
 |---|---|
@@ -125,9 +125,9 @@ We wrote tiles of about 6 KB to a Volume from one Serverless job:
 | 10,000 | 32 | about 3 minutes | about 50 |
 | 100,000 | 64 | about 13 minutes | about 125 |
 
-Repartition the frame before the write to use more tasks, for example `tiles.repartition(64)`. A rerun that skips every tile took a quarter to a half of the time of the first write.
+Repartition the frame before the write to use more tasks, for example `tiles.repartition(64)`. `gbx_tiles_to_folder` does this for you: it writes through 64 partitions. A rerun that skips every tile took a quarter to a half of the time of the first write.
 
-**Deleting is slow on a Volume too.** `overwrite` deletes the old tree file by file on the driver, before any task runs. Deleting 100,000 tiles took about 45 minutes, against 13 minutes for their write. For a large tree, write to a new folder instead of using `overwrite`.
+**Deleting is slow on a Volume too.** `overwrite` deletes the old tree file by file on the driver, before any task runs. Deleting 100,000 tiles took about 45 minutes, against 13 minutes for their write. A pool of 16 threads deleted 10,800 files at 30 a second, no faster than one thread at 38. A county is the same order. The 17,825 files of San Francisco County (z10 to z18) take 8 to 10 minutes to delete at those rates. The 57,203 files of the three-box `large` area take about 30. The tile table holds the same tiles, so keep it as the copy to rebuild from. Write each folder to a new path and delete the old one when it suits you, rather than using `overwrite`.
 
 ## Save modes
 

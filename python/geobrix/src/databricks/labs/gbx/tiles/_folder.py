@@ -12,8 +12,9 @@ from databricks.labs.gbx.tiles._pmtiles import (
     _slice_filter,
     _write_series,
 )
-from databricks.labs.gbx.tiles._write import _check_table_name, table_properties
+from databricks.labs.gbx.tiles._write import _check_table_name, _q, table_properties
 
+_FOLDER_PARTITIONS = 64  # 1,002 tiles: 2 partitions 116 s, 16 partitions 26 s, 64 partitions 25 s (Serverless)
 _OPTIONS = (
     "scheme",
     "tilecompression",
@@ -44,7 +45,20 @@ def to_folder(
         frame, opts, mode = _series_frame(
             spark, table, info, sel, conds, options, layout="folder"
         )
-        return _write_series(spark, "xyz_gbx", frame, opts, mode, path)
+        # as the plain write below: one file per tile in one loop per partition, so fan out by step and tile
+        frame = frame.repartition(
+            _FOLDER_PARTITIONS, F.col(_q(info["time_col"])), "z", "x", "y"
+        )
+        return _write_series(
+            spark,
+            "xyz_gbx",
+            frame,
+            opts,
+            mode,
+            path,
+            layout="folder",
+            kind=sel.kind,
+        )
     for cond in conds:
         frame = frame.where(cond)
     mode = str(options.pop("mode", "append"))
@@ -55,9 +69,11 @@ def to_folder(
             "Fix: pass mode, time, tileset, scheme, tileCompression or catalog"
         )
     manager.register_sources(spark, only=["xyz_gbx"])
-    # no ordering: the folder writer is order-free (only PMTiles needs tile-id order)
+    # No ordering: the folder writer is order-free (only PMTiles needs tile-id order). It writes one file per tile in one
+    # loop per partition, so a plain scan (a few partitions) writes a county one tile at a time: fan out by tile.
     writer = (
         frame.select("z", "x", "y", F.col("tile").alias("bytes"))
+        .repartition(_FOLDER_PARTITIONS, "z", "x", "y")
         .write.format("xyz_gbx")
         .mode(mode)
     )

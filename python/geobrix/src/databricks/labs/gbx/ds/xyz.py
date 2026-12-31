@@ -51,8 +51,13 @@ EXT = {
     "avif": "avif",
     "geojson": "geojson",
 }
-#: Vector tile types: rows of one tile are merged upstream, the tile may be gzipped, and a repeated file is overwritten.
+#: Vector tile types: rows of one tile are merged upstream, the tile may be gzipped, and a repeated file of the same write
+#: is overwritten (a tile another write made is refused).
 VECTOR_TYPES = ("mvt", "geojson")
+# a folder-series step holds one ``.gbx-part.{write id}.json`` per write that put tiles in it: a task writes it before its
+# first tile there (so a second write knows the step is shared), and the commit fills it with that write's extent. The
+# step marker is the union of the parts, so two writes of one new step both land in its extent.
+_PART = ".gbx-part."
 
 
 def _refuse(what: str, fix: str) -> ValueError:
@@ -68,13 +73,9 @@ def _metadata_option(opts: Dict[str, str]) -> Dict:
 
 def _scheme_and_compression(opts: Dict[str, str]):
     """``(scheme, gzip)`` of the lower-cased options of either writer."""
-    scheme = opts.get("scheme", "xyz").lower()
-    if scheme not in ("xyz", "tms"):
-        raise _refuse(f"scheme {scheme!r}", "use xyz or tms")
-    compression = opts.get("tilecompression", "none").lower()
-    if compression not in ("none", "gzip"):
-        raise _refuse(f"tileCompression {compression!r}", "use none or gzip")
-    return scheme, compression == "gzip"
+    from databricks.labs.gbx.tiles import _series as S
+
+    return S.scheme_and_compression(opts)
 
 
 def _grow(rect: List[int], x0: int, x1: int, y0: int, y1: int) -> None:
@@ -140,6 +141,69 @@ _EXT_KIND = {ext: kind for kind, ext in EXT.items()}
 
 
 REPEAT_FIX = "one mosaic per step: combine the step's rasters (mint_vrt or a VRT per step) before the pyramid"
+
+
+def _remove_own_tiles(rec: dict) -> None:
+    """Remove the tiles a task message says it created, each only while it holds the bytes the task wrote (``sums``): a
+    tile another write put over it in the meantime stays. A message with no sums (no tile written) removes what it names.
+    """
+    sums = rec.get("sums") or {}
+    for p in rec["paths"]:
+        want = sums.get(p)
+        try:
+            if want is not None:
+                if os.path.getsize(p) != want[0]:
+                    continue
+                with open(p, "rb") as fh:
+                    if zlib.crc32(fh.read()) != want[1]:
+                        continue
+            os.remove(p)
+        except FileNotFoundError:
+            continue
+
+
+def _covers(outer: Dict, bounds, minzoom: int, maxzoom: int) -> bool:
+    """Whether the TileJSON-like ``outer`` (a root or a step marker) holds ``bounds`` and the zooms. A side with no
+    bounds to compare (none is written so) is judged by its zooms alone."""
+    ob = outer.get("bounds")
+    held = (
+        not (isinstance(bounds, list) and len(bounds) == 4)
+        or not (isinstance(ob, list) and len(ob) == 4)
+        or (
+            ob[0] <= bounds[0]
+            and ob[1] <= bounds[1]
+            and ob[2] >= bounds[2]
+            and ob[3] >= bounds[3]
+        )
+    )
+    return (
+        held
+        and outer.get("minzoom", minzoom) <= minzoom
+        and outer.get("maxzoom", maxzoom) >= maxzoom
+    )
+
+
+def _part_path(step_dir: str, write_id: str) -> str:
+    return os.path.join(step_dir, f"{_PART}{write_id}.json")
+
+
+def _parts(step_dir: str) -> Dict[str, dict]:
+    """The parts of a folder-series step by write id (a part whose name is no write id is skipped)."""
+    from databricks.labs.gbx.tiles import _series as S
+
+    out: Dict[str, dict] = {}
+    try:
+        names = os.listdir(step_dir)
+    except OSError:
+        return out
+    for n in names:
+        if not (n.startswith(_PART) and n.endswith(".json")):
+            continue
+        w = n[len(_PART) : -len(".json")]
+        doc = S._read_json(os.path.join(step_dir, n)) if S.safe_write(w) else None
+        if doc is not None:
+            out[w] = doc
+    return out
 
 
 def _check_in_grid(z: int, x: int, y: int) -> None:
@@ -535,21 +599,9 @@ class XyzSeriesWriter(DataSourceWriter):
             )
         self.root = root.rstrip("/") or "/"
         self.scheme, self.gzip = _scheme_and_compression(opts)
-        self.catalog = opts.get("catalog", "none").lower()
-        if self.catalog not in ("none", "stac"):
-            raise _refuse(
-                f"a series catalog is none or stac, not {self.catalog!r}",
-                "pass catalog='stac' or leave it unset",
-            )
+        self.catalog = S.check_writer_options("folder", opts, self.kind)
         self.retain = opts.get("retain")
         period = opts.get("period")
-        S.check_options(
-            self.kind,
-            period=period,
-            retain=self.retain,
-            catalog=self.catalog,
-            unit=unit,
-        )
         self.metadata = _metadata_option(opts)
         time_format = opts.get("timeformat")
         if (
@@ -564,7 +616,18 @@ class XyzSeriesWriter(DataSourceWriter):
                 scheme=self.scheme,
                 unit=unit,
             )
-        marker = S.prepare_root(self.root, overwrite)
+        marker = S.prepare_root(self.root, overwrite, opts.get("clearedwith"))
+        if marker is None and overwrite:
+            # before the settings are read: the old marker is replaced in one write, so the old settings are gone
+            S.begin(
+                self.root,
+                "folder",
+                self.kind,
+                period=period,
+                time_format=time_format,
+                scheme=self.scheme,
+                replace=True,
+            )
         self.s = S.settings_for(
             self.root,
             "folder",
@@ -575,7 +638,7 @@ class XyzSeriesWriter(DataSourceWriter):
             scheme=self.scheme,
             unit=unit,
         )
-        if marker is None:
+        if marker is None and not overwrite:
             S.begin(
                 self.root,
                 "folder",
@@ -584,6 +647,31 @@ class XyzSeriesWriter(DataSourceWriter):
                 time_format=time_format,
                 scheme=self.scheme,
             )
+        self.write_id = (
+            S.new_write_id()
+        )  # in the marker of every step this write completes
+        self.note_id = S.note_id_for(
+            opts
+        )  # the export call that reads this write's notes names them
+        S.mark_write(self.root, self.write_id)
+        try:
+            # internal: how many steps a tile-table export writes, for the status line of a long export
+            total = opts.get("steptotal")
+            if total and str(total).isdigit():
+                from databricks.labs.gbx import progress
+
+                progress.export_started(
+                    self.root,
+                    int(total),
+                    "folder",
+                    write=self.write_id,
+                    note=self.note_id,
+                    export=self.note_id or self.write_id,
+                )  # the write: its publish marks what it waits for under this id
+        except BaseException:  # a write that never began leaves no mark
+            S.unmark_write(self.root, self.write_id)
+            S.end_unfinished(self.root)
+            raise
 
     def write(self, iterator: Iterator) -> WriterCommitMessage:
         from databricks.labs.gbx.ds._series_rows import row_value
@@ -599,6 +687,7 @@ class XyzSeriesWriter(DataSourceWriter):
         complete: Dict[str, bool] = (
             {}
         )  # a step is complete when its marker says so (read once per task)
+        joined: set = set()  # steps whose part file this task saw or wrote
         try:
             for row in iterator:
                 v = row_value(row[it], self.kind)
@@ -680,6 +769,13 @@ class XyzSeriesWriter(DataSourceWriter):
                             f"the tile {z}/{x}/{y} is repeated at {T.iso(v)} (or left by a stopped write)",
                             REPEAT_FIX,
                         )
+                    if self._shared(step_dir):
+                        # the file may be another write's: a vector tile is never written over across writes
+                        raise _refuse(
+                            f"the tile {z}/{x}/{y} of step {tok} exists: another write put it there",
+                            "write each tile of a step in one write (merge the rows of a tile upstream), or delete that "
+                            "step's folder first",
+                        )
                 elif complete[tok]:
                     raise _refuse(
                         f"step {tok} is complete and this write adds {z}/{x}/{y} to it",
@@ -693,14 +789,27 @@ class XyzSeriesWriter(DataSourceWriter):
                                 "writer": "xyz_gbx",
                                 "scheme": self.scheme,
                                 "status": "writing",
+                                # whose step this is: a publish removes it once that write has been gone a day
+                                "write": self.write_id,
                             },
                             fh,
                         )
                     written.append(step_dir)
+                if tok not in joined:
+                    # before this task's first tile in the step: another write that meets the step sees this one
+                    part = _part_path(step_dir, self.write_id)
+                    if not os.path.exists(part):
+                        S.write_json(part, {"write": self.write_id})
+                    joined.add(tok)
                 existed = os.path.exists(target)
                 _make_dirs(self.root, os.path.dirname(target), made)
                 if not existed:
                     rec["paths"].append(target)
+                    # what this task put there: a failure removes the file only while it still holds these bytes
+                    rec.setdefault("sums", {})[target] = [
+                        len(payload),
+                        zlib.crc32(payload),
+                    ]
                 with open(
                     target, "wb"
                 ) as fh:  # one sequential write: no rename on a Volume
@@ -715,22 +824,34 @@ class XyzSeriesWriter(DataSourceWriter):
         """A failed task leaves what it found: its files, the directories it made, and the markers it wrote on a step that
         holds nothing else."""
         for rec in msg.steps.values():
-            for p in rec["paths"]:
-                if os.path.exists(p):
-                    os.remove(p)
+            _remove_own_tiles(rec)
         _undo_dirs([d for d in made if d not in written])
         for step_dir in written:
             self._drop_empty_step(step_dir)
 
-    @staticmethod
-    def _drop_empty_step(step_dir: str) -> None:
-        """Remove a step folder that holds only its ``writing`` marker."""
+    def _shared(self, step_dir: str) -> bool:
+        """Whether another write has a hand in the step: its ``writing`` marker names another write, or another write's
+        part is there. Read only when a vector tile is already on the disk with other bytes.
+        """
+        from databricks.labs.gbx.tiles import _series as S
+
+        m = S._read_json(os.path.join(step_dir, MARKER)) or {}
+        return m.get("write") != self.write_id or any(
+            w != self.write_id for w in _parts(step_dir)
+        )
+
+    def _drop_empty_step(self, step_dir: str) -> None:
+        """Remove a step folder that holds only its ``writing`` marker (and this write's part)."""
         marker = os.path.join(step_dir, MARKER)
+        own = f"{_PART}{self.write_id}.json"
         try:
-            if os.listdir(step_dir) == [MARKER]:
+            names = set(os.listdir(step_dir))
+            if MARKER in names and names - {MARKER, own} == set():
                 with open(marker) as fh:
                     status = json.load(fh).get("status")
                 if status == "writing":
+                    if own in names:
+                        os.remove(os.path.join(step_dir, own))
                     os.remove(marker)
                     os.rmdir(step_dir)
         except (OSError, ValueError, AttributeError):
@@ -781,8 +902,14 @@ class XyzSeriesWriter(DataSourceWriter):
         return merged
 
     def commit(self, messages: List[Optional[WriterCommitMessage]]) -> None:
-        from databricks.labs.gbx import __version__
-        from databricks.labs.gbx.tiles import _contract as C
+        from databricks.labs.gbx.tiles import _series as S
+
+        try:
+            self._commit(messages)
+        finally:
+            S.unmark_write(self.root, self.write_id)
+
+    def _commit(self, messages: List[Optional[WriterCommitMessage]]) -> None:
         from databricks.labs.gbx.tiles import _series as S
 
         try:
@@ -808,43 +935,255 @@ class XyzSeriesWriter(DataSourceWriter):
             self.abort(messages)
             raise
         if not merged:
+            self._end_progress()
             S.end_unfinished(self.root)
             return
         self.s.ext = self.s.ext or ext
-        touched = {}
-        for tok, rec in merged.items():
+
+        recorded = S.recorded_steps(self.root)
+
+        def complete(item):
+            tok, rec = item
             step_dir = os.path.join(self.root, tok)
             # re-read: a concurrent writer may have completed this step since a task looked
-            if (
-                rec["complete"]
-                or not rec["paths"]
-                or S.folder_step(step_dir) is not None
-            ):
-                continue
+            have = S.folder_step(step_dir)
+            if not rec["paths"]:
+                return None
+            if have is not None and not rec["made"]:
+                if tok in recorded or have.get("write") == self.write_id:
+                    return None
+                # complete, no record names it, and this write made no tile in it: a write that was killed after its
+                # step markers, or one still running. The tiles are the same bytes (a task refuses others), so this write
+                # publishes the step as it stands. The marker keeps the other write's stamp: if this write fails, the
+                # step stays for that write's publish.
+                return tok, have
+            self._complete_step(step_dir, tok, rec)
+            return tok, S.folder_step(step_dir)
+
+        try:
+            # each step is a few small files on a FUSE Volume: a pool, not a loop
+            touched = dict(r for r in S.pmap(complete, merged.items()) if r is not None)
+            from databricks.labs.gbx import progress
+
+            progress.export_phase(
+                self.root, "writing the root", export=self.note_id or self.write_id
+            )
+            # always rebuilt, at least once: a rerun after a kill between the step markers and the root finds the root
+            # missing, and a rerun whose tiles are all there still applies the window and settings it names
+            deadline = time.monotonic() + S.CHANGE_WAIT
+            first = True
+            while first or touched:
+                first = False
+                S.publish(
+                    self.root,
+                    self.s,
+                    base=self.metadata,
+                    touched=touched,
+                    retain=self.retain,
+                    catalog=self.catalog,
+                    write_id=self.write_id,
+                    note=self.note_id is not None,
+                    note_id=self.note_id,
+                )
+                # another write's merge, from a listing that did not show this write's part yet, may have left a step
+                # marker without this write's tiles: such a step is merged again from this write's own extent
+                self._restore_own_extents(merged)
+                # another write may have merged its tiles into one of these steps after this write read the step: the
+                # record and the root are read back against the step markers, for every step this write has tiles in
+                # (a rerun's too, whose tiles a failed write left), and a step they describe otherwise is published again
+                touched = self._stale_steps(list(merged))
+                if touched and time.monotonic() > deadline:
+                    raise _refuse(
+                        f"the series at {self.root} does not describe the steps {sorted(touched)[:5]} as their markers "
+                        f"do, after {S.CHANGE_WAIT:.0f} s of publishing: other writes keep adding tiles to them",
+                        f"rerun the write to {self.root}: it rebuilds the root from the steps on disk",
+                    )
+        except BaseException:
+            self._remove_own_steps(list(merged))
+            raise
+        finally:
+            self._end_progress()
+
+    def _complete_step(self, step_dir: str, tok: str, rec: dict) -> None:
+        """Complete a step this write made tiles in. This write's part gets its extent first; then the step's TileJSON and
+        marker are written as the union of every part (and of a marker already there), and read back: while another
+        write changed them meanwhile, they are merged and written again. Each write's part is on the disk before its
+        first marker write, and every write reads back after its last one, so the last marker written holds every part.
+        """
+        from databricks.labs.gbx.tiles import _series as S
+        from databricks.labs.gbx.tiles import _time as T
+
+        S.write_json(
+            _part_path(step_dir, self.write_id),
+            {
+                "write": self.write_id,
+                "rects": {str(z): list(r) for z, r in rec["rects"].items()},
+                "made": len(rec["made"]),
+                "paths": len(rec["paths"]),
+            },
+        )
+        deadline, k, wrote = time.monotonic() + S.CHANGE_WAIT, 0, None
+        while True:
+            cur = S._read_json(os.path.join(step_dir, MARKER))
+            if cur is not None and cur.get("status") != "complete":
+                cur = None  # a ``writing`` marker: no extent yet
+            if cur is not None and isinstance(cur.get("gbx:time"), dict):
+                was = cur["gbx:time"].get("value")
+                if was is not None and T.micros(T.from_iso(was)) != T.micros(
+                    T.from_iso(rec["value"])
+                ):
+                    raise T.same_token_error(
+                        tok,
+                        T.from_iso(was),
+                        T.from_iso(rec["value"]),
+                        self.s.time_format,
+                    )
+            want = self._step_marker(tok, rec, _parts(step_dir), cur)
+            fields = ("minzoom", "maxzoom", "bounds", "tiles", "tile_type")
+            if cur is not None and all(cur.get(f) == want[f] for f in fields):
+                return
+            if wrote is not None and cur != wrote:
+                # another write wrote the marker since this one did: spread out before merging again
+                if time.monotonic() > deadline:
+                    raise _refuse(
+                        f"step {tok} at {self.root} kept changing for {S.CHANGE_WAIT:.0f} s while this write merged "
+                        "its tiles into it",
+                        f"rerun the write to {self.root}: the rerun skips the tiles that are there and merges again",
+                    )
+                k = S._back_off(k)
+            # the step's own TileJSON first, the marker last: the marker is the commit point of the step. Each is
+            # written whole (a temporary name moved over it), so a reader never finds half a marker
+            S.write_json(
+                os.path.join(step_dir, "tilejson.json"),
+                _tilejson_doc(want, self.metadata),
+            )
+            S.write_json(os.path.join(step_dir, MARKER), want)
+            wrote = json.loads(json.dumps(want))
+
+    def _step_marker(
+        self, tok: str, rec: dict, parts: Dict[str, dict], cur: Optional[dict]
+    ) -> dict:
+        """The complete marker of a step: the union of the parts' extents, this write's and the marker ``cur`` holds."""
+        from databricks.labs.gbx import __version__
+        from databricks.labs.gbx.tiles import _contract as C
+
+        rects: Dict[int, List[int]] = {int(z): list(r) for z, r in rec["rects"].items()}
+        made = {self.write_id: len(rec["made"])}
+        paths = [len(rec["paths"])]
+        for w, part in parts.items():
+            for z, r in (part.get("rects") or {}).items():
+                _grow(rects.setdefault(int(z), list(r)), *r)
+            if w != self.write_id:
+                made[w] = int(part.get("made") or 0)
+                paths.append(int(part.get("paths") or 0))
+        rows = [
+            {"z": z, "xmin": r[0], "xmax": r[1], "ymin": r[2], "ymax": r[3]}
+            for z, r in rects.items()
+        ]
+        bounds = list(C.leaf_bounds(rows))
+        zooms = list(rects)
+        tiles = max(sum(made.values()), max(paths))
+        if cur is not None:
+            b = cur.get("bounds")
+            if isinstance(b, list) and len(b) == 4:
+                bounds = [min(bounds[0], b[0]), min(bounds[1], b[1]),
+                          max(bounds[2], b[2]), max(bounds[3], b[3])]  # fmt: skip
+            zooms += [cur["minzoom"], cur["maxzoom"]]
+            tiles = max(tiles, int(cur.get("tiles") or 0))
+        # which write completed it first: only that write publishes it from outside the record
+        stamp = (
+            cur.get("write") if cur is not None and cur.get("write") else self.write_id
+        )
+        return {
+            "writer": "xyz_gbx", "version": __version__, "scheme": self.scheme, "status": "complete",
+            "tile_type": rec["tile_type"], "minzoom": min(zooms), "maxzoom": max(zooms),
+            "tiles": tiles, "bounds": bounds,
+            "gbx:time": {"value": rec["value"], "token": tok, "period": self.s.period},
+            "write": stamp,
+        }  # fmt: skip
+
+    def _restore_own_extents(self, merged: Dict[str, dict]) -> None:
+        """Merge again each step whose marker does not cover this write's own tiles (made or found there)."""
+        from databricks.labs.gbx.tiles import _contract as C
+        from databricks.labs.gbx.tiles import _series as S
+
+        def short(item):
+            tok, rec = item
+            if not rec["paths"] or not rec["rects"]:
+                return None
+            step_dir = os.path.join(self.root, tok)
+            m = S.folder_step(step_dir)
+            if m is None:
+                return None  # dropped by a window, or not complete: nothing to describe
             rows = [
                 {"z": z, "xmin": r[0], "xmax": r[1], "ymin": r[2], "ymax": r[3]}
                 for z, r in rec["rects"].items()
             ]
-            marker = {
-                "writer": "xyz_gbx", "version": __version__, "scheme": self.scheme, "status": "complete",
-                "tile_type": rec["tile_type"], "minzoom": min(rec["rects"]), "maxzoom": max(rec["rects"]),
-                "tiles": len(rec["paths"]), "bounds": list(C.leaf_bounds(rows)),
-                "gbx:time": {"value": rec["value"], "token": tok, "period": self.s.period},
-            }  # fmt: skip
-            # the step's own TileJSON first, the marker last: the marker is the commit point of the step
-            with open(os.path.join(step_dir, "tilejson.json"), "w") as fh:
-                json.dump(_tilejson_doc(marker, self.metadata), fh)
-            with open(os.path.join(step_dir, MARKER), "w") as fh:
-                json.dump(marker, fh)
-            touched[tok] = S.folder_step(step_dir)
-        # always rebuilt: a rerun after a kill between the step markers and the root finds the root missing
-        S.publish(
-            self.root,
-            self.s,
-            base=self.metadata,
-            touched=touched,
-            retain=self.retain,
-            catalog=self.catalog,
+            zooms = [int(z) for z in rec["rects"]]
+            if _covers(m, list(C.leaf_bounds(rows)), min(zooms), max(zooms)):
+                return None
+            self._complete_step(step_dir, tok, rec)
+            return tok
+
+        S.pmap(short, merged.items())
+
+    def _stale_steps(self, tokens: List[str]) -> Dict[str, dict]:
+        """The steps among ``tokens`` that the record or the root describe otherwise than their markers now do, as the
+        markers describe them (the ``touched`` of another publish)."""
+        from databricks.labs.gbx.tiles import _series as S
+
+        now = dict(
+            r
+            for r in S.pmap(
+                lambda t: (t, S.folder_step(os.path.join(self.root, t))), tokens
+            )
+            if r[1] is not None
+        )
+        if not now:
+            return {}
+        try:
+            recorded = S.recorded_steps(self.root)
+        except ValueError:
+            return {}
+        top = S._read_json(os.path.join(self.root, "tilejson.json")) or {}
+        out = {}
+        for t, e in now.items():
+            r = recorded.get(t)
+            if r is None:
+                continue  # dropped by a window, or deleted by an overwrite: not this write's to bring back
+            same = all(r.get(f) == e.get(f) for f in ("minzoom", "maxzoom", "bounds"))
+            inside = _covers(top, e.get("bounds"), e["minzoom"], e["maxzoom"])
+            if not (same and inside):
+                out[t] = e
+        return out
+
+    def _remove_own_steps(self, tokens: List[str]) -> None:
+        """After a failure, remove the steps among ``tokens`` that this write completed and no record names: a later write
+        must not publish what this one could not. A step the record names stays."""
+        from databricks.labs.gbx.tiles import _series as S
+
+        try:
+            recorded = S.recorded_steps(self.root)
+        except ValueError:
+            return
+        for tok in tokens:
+            have = S.folder_step(os.path.join(self.root, tok))
+            if (
+                have is not None
+                and have.get("write") == self.write_id
+                and tok not in recorded
+                and not any(
+                    w != self.write_id and p.get("rects")
+                    for w, p in _parts(os.path.join(self.root, tok)).items()
+                )  # another write's tiles are in it too: that write publishes it
+            ):
+                S._delete_steps(self.root, self.s, [tok])
+
+    def _end_progress(self) -> None:
+        from databricks.labs.gbx import progress
+
+        progress.export_finished(
+            self.root, export=self.note_id or self.write_id, write=self.write_id
         )
 
     def abort(self, messages: List[Optional[WriterCommitMessage]]) -> None:
@@ -852,15 +1191,25 @@ class XyzSeriesWriter(DataSourceWriter):
         commit marked it, or an earlier write did) is kept whole."""
         from databricks.labs.gbx.tiles import _series as S
 
+        self._end_progress()
+        self._remove_own_steps(
+            [tok for m in messages if isinstance(m, XyzSeriesCommit) for tok in m.steps]
+        )
         for m in messages:
             if isinstance(m, XyzSeriesCommit):
                 for tok, rec in m.steps.items():
                     step_dir = os.path.join(self.root, tok)
+                    part = _part_path(step_dir, self.write_id)
                     if S.folder_step(step_dir) is not None:
+                        if (S._read_json(part) or {}).get("rects"):
+                            continue  # this write's extent is in the step's: its tiles stay with it
+                        # another write completed the step without this write's tiles in its extent: they go
+                        _remove_own_tiles(rec)
+                        if os.path.exists(part):
+                            os.remove(part)
                         continue
-                    for p in rec["paths"]:
-                        if os.path.exists(p):
-                            os.remove(p)
+                    _remove_own_tiles(rec)
                     _prune_empty_dirs(step_dir)
                     self._drop_empty_step(step_dir)
+        S.unmark_write(self.root, self.write_id)
         S.end_unfinished(self.root)

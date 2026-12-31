@@ -1,7 +1,7 @@
 ---
 title: Changes in 0.6.2
 sidebar_label: Changes
-description: Behavior in GeoBrix 0.6.2 that differs from 0.6.1 — the time coordinate of the NetCDF reader, the time label of Zarr tiles and the Zarr read engine, the time of a tile table, the name of a CRS and the first call of a Python function.
+description: Behavior in GeoBrix 0.6.2 that differs from 0.6.1 — the time coordinate of the NetCDF reader, the time label of Zarr tiles and the Zarr read engine, the time of a tile table, the time properties of vector tiles, the name of a CRS and the first call of a Python function.
 ---
 
 # Changes in 0.6.2
@@ -13,7 +13,7 @@ This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0
 - **[`netcdf_gbx`](../../readers/netcdf.mdx#time-dim) writes the `sliceCoord_<dim>` of a date coordinate as ISO 8601 UTC text.**
   - An example is `2026-06-01T12:00:00Z`. A fraction of a second adds `.ffffff` before the `Z`.
   - A date in the `standard`, `gregorian`, `proleptic_gregorian` or `julian` calendar is written as its UTC instant.
-  - A model date in the `noleap`, `all_leap` or `360_day` calendar is written as its own ISO text with no `Z`, because it is not an instant.
+  - A model date in the `noleap`, `all_leap` or `360_day` calendar has no `Z`, because it is not an instant. It is written as its own ISO text.
   - Before, the value was a float, or the key was missing for a calendar that has no float.
   - A numeric coordinate is still its number as text.
 - **The new `timeDim` option adds a `time` TIMESTAMP column to the NetCDF tiles.**
@@ -51,6 +51,15 @@ This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0
   - Before, it was read in the session time zone, so the same call picked a different step on a cluster with another zone.
   - A `datetime` with a zone, and a DATE or TIMESTAMP_NTZ table, are as before.
   - To pick a local wall clock, use a TIMESTAMP_NTZ time column.
+
+## Vector tiles {#vector}
+
+- **[`gbx_st_asmvt`](../../api/vectorx-functions.mdx#st_asmvt) and [`gbx_st_asmvt_pyramid`](../../api/vectorx-functions.mdx#st_asmvt_pyramid) write DATE and TIMESTAMP properties as epoch milliseconds.**
+  - Before, they wrote text. A client can now filter a number, which it cannot do with a range of text. [Breaking](./breaking.mdx#epoch-millis) says what to do.
+  - `gbx_st_asmvt` takes a new optional fourth argument, `attrs_json`: pass `to_json(attrs)`. It makes a TIMESTAMP exact in any session time zone. The Python API passes it for you.
+  - The hour a clock goes back keeps its data. With `to_json(attrs)`, both passes of that hour get their own epoch milliseconds. A TIMESTAMP_NTZ is read as UTC.
+  - Without `to_json(attrs)`, GeoBrix sees only local clock times. It reads them as Spark does: in the session time zone, with the earlier offset for a repeated hour. A TIMESTAMP_NTZ is read the same way. In a UTC session the result is exact.
+  - `gbx_st_asmvt_array` and the Unity Catalog pyramid take their attributes as JSON text. They write a time as the JSON holds it. To get epoch milliseconds, pass `unix_millis(t)` for that field.
 
 ## First call of a Python function {#first-use-kernel}
 

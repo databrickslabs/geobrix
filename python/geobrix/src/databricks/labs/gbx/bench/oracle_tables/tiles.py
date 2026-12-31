@@ -32,12 +32,24 @@ _time_token_rows = (
     Case("time_token_microsecond_edge", TT, (dt.datetime(2026, 6, 1, 12, 5, 30, 999999), "PT0.000001S"), "exact", "20260601T120530.999999Z"),
     Case("time_token_millisecond_edge", TT, (dt.datetime(2026, 6, 1, 12, 5, 30, 1000), "PT0.001S"), "exact", "20260601T120530.001Z"),
     Case("time_token_null", TT, (None, "PT1H"), "null"),
+    # a NULL period gives NULL, never the value's finest unit: tokens of one length need the period (or its unit word)
+    Case("time_token_null_period", TT, (dt.datetime(2026, 6, 1, 12, 5), None), "null"),
     Case("time_token_bad_period", TT, (dt.datetime(2026, 6, 1), "1H"), "raises", "ISO 8601"),
     Case("time_token_mixed_period", TT, (dt.datetime(2026, 6, 1), "P1MT1H"), "raises", "mixes"),
     Case("time_token_bad_zone", TT, (dt.datetime(2026, 6, 1), "PT1H", "Europe/Paris"), "raises", "zone"),
     # A UC function keeps the zone it was created under: a TIMESTAMP gives the UTC token under any session zone (the
     # runner sets the zone: see oracles.session_zone_of), a TIMESTAMP_NTZ is taken as it stands, and the cast of a
     # TIMESTAMP to TIMESTAMP_NTZ is the session's own wall clock (12:05 UTC is 07:05 in Chicago in June).
+    # inside a top-level transform on a warehouse: a SQL function that read a parameter more than once failed there
+    # (PHOTON_EXPR_COMPILATION_FAILED); the body reads each one once
+    Case(
+        "uc_time_token_in_transform", TT, (), "exact", "20260601T12Z|20260601T13Z|20260601|20260602", ("uc",),
+        sql=(
+            "SELECT concat_ws('|', transform(array(TIMESTAMP_NTZ'2026-06-01 12:05:00', TIMESTAMP_NTZ'2026-06-01 13:35:00'), "
+            "x -> {q}gbx_tiles_time_token(x, 'PT1H')), transform(array(TIMESTAMP_NTZ'2026-06-01 12:05:00', "
+            "TIMESTAMP_NTZ'2026-06-02 13:35:00'), x -> {q}gbx_tiles_time_token(x, 'P1D', 'local'))) AS out"
+        ),
+    ),
     Case(
         "uc_time_token_session_zone_chicago", TT, (), "exact",
         "America/Chicago|20260601T12Z|20260601T12Z|20260601T07Z", ("uc",),

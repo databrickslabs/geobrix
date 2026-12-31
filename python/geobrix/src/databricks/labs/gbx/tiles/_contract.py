@@ -92,6 +92,23 @@ def _refuse(what: str, fix: str) -> TileTableError:
     return TileTableError(f"{what}. Fix: {fix}")
 
 
+# Spark Connect (Serverless, standard access mode) reports no parallelism and often has spark.sql.shuffle.partitions
+# "auto", so a step that spreads work over the cluster cuts it into this many partitions then. MEASURED on Serverless: a
+# year of 8,761 hourly steps exported in 387 s in 32 tasks and 258 s in 128, because many queued tasks make the pool add
+# nodes sooner (8 running tasks at first, 32 after 90 s), and each node writes a small file to a Volume at its own rate.
+SPREAD_DEFAULT = 128
+
+
+def spread_cap(spark) -> int:
+    """The most partitions a step that spreads work over the cluster cuts it into: the session's
+    ``spark.sql.shuffle.partitions`` when that is a number, else ``SPREAD_DEFAULT``."""
+    try:
+        given = str(spark.conf.get("spark.sql.shuffle.partitions"))
+    except Exception:  # noqa: BLE001 - a session that does not answer gets the default
+        given = ""
+    return int(given) if given.isdigit() and int(given) > 0 else SPREAD_DEFAULT
+
+
 def series_kind(dtype) -> Optional[str]:
     """The series kind of a time column type: DATE, TIMESTAMP (UTC) or TIMESTAMP_NTZ (local); None for any other key."""
     if isinstance(dtype, TimestampNTZType):

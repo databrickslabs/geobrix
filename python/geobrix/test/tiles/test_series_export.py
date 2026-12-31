@@ -369,7 +369,7 @@ def test_user_metadata_is_merged_and_each_step_keeps_gbx_time(
     assert doc["name"] == "wind" and doc["attribution"] == "me"
     meta = step_meta(os.path.join(root, "20260601T02Z.pmtiles"))
     assert meta["name"] == "wind"
-    assert meta["gbx:time"] == {
+    assert {k: v for k, v in meta["gbx:time"].items() if k != "write"} == {
         "value": "2026-06-01T02:00:00Z",
         "token": "20260601T02Z",
         "period": "PT1H",
@@ -439,7 +439,8 @@ def test_a_steps_own_period_is_the_declared_one_in_both_layouts(
         root = tf.gbx_tiles_to_pmtiles(
             spark, table, str(tmp_path / f"p-{name}"), time="all"
         )
-        assert step_meta(os.path.join(root, "20260601T02Z.pmtiles"))["gbx:time"] == {
+        stamped = step_meta(os.path.join(root, "20260601T02Z.pmtiles"))["gbx:time"]
+        assert {k: v for k, v in stamped.items() if k != "write"} == {
             "value": "2026-06-01T02:00:00Z",
             "token": "20260601T02Z",
             "period": want,
@@ -572,3 +573,188 @@ def test_every_token_unit_has_an_example_period_for_the_fix_text():
             _time.time_block([_time.dt.datetime(2026, 1, 1)], period=period)["unit"]
             == unit
         )
+
+
+def test_a_series_export_frame_fans_out_by_step(spark, request):
+    """A table of one file is one read task: the export frame is cut into partitions by step, up to a cap."""
+    from databricks.labs.gbx.tiles import _contract as C
+    from databricks.labs.gbx.tiles import _pmtiles as PM
+
+    table = _table(spark, request, hourly_rows(range(50)), time_col="t", period="PT1H")
+    info = C.read_properties(PM.table_properties(spark, table), None)
+    conds, sel = PM._slice_filter(spark, table, info, "all", None)
+    frame, opts, _ = PM._series_frame(
+        spark, table, info, sel, conds, {}, layout="pmtiles"
+    )
+    assert frame.rdd.getNumPartitions() == min(
+        50, int(spark.conf.get("spark.sql.shuffle.partitions"))
+    )
+    assert opts["stepsWhole"] == "true" and opts["stepTotal"] == 50
+    conds, sel = PM._slice_filter(spark, table, info, "latest", None)
+    frame, opts, _ = PM._series_frame(
+        spark, table, info, sel, conds, {}, layout="pmtiles"
+    )
+    assert opts["stepTotal"] == 1 and "stepsWhole" not in opts  # one step: no fan-out
+
+
+def test_the_fan_out_follows_the_sessions_shuffle_partitions_when_numeric():
+    from databricks.labs.gbx.tiles import _contract as C
+    from databricks.labs.gbx.tiles import _pmtiles as PM
+
+    class Conf:
+        def __init__(self, value):
+            self.value = value
+
+        def get(self, key):
+            if isinstance(self.value, Exception):
+                raise self.value
+            return self.value
+
+    class Session:
+        def __init__(self, value):
+            self.conf = Conf(value)
+
+    assert PM._series_fan_out(Session("8"), 50) == 8
+    assert PM._series_fan_out(Session("8"), 3) == 3  # never more partitions than steps
+    assert PM._series_fan_out(Session("auto"), 8760) == C.SPREAD_DEFAULT
+    assert PM._series_fan_out(Session(RuntimeError("no")), 8760) == C.SPREAD_DEFAULT
+
+
+def test_an_overwrite_of_a_big_series_is_cleared_on_the_cluster(
+    spark, hourly, tmp_path, monkeypatch
+):
+    """A Volume deletes about 27 files a second on one node: an overwrite of thousands of steps would clear for minutes
+    before its first archive, so from a size on the tasks remove the old steps, each on its own node.
+    """
+    from databricks.labs.gbx.tiles import _pmtiles as PM
+
+    root = str(tmp_path / "s")
+    tf.gbx_tiles_to_pmtiles(spark, hourly, root, time="all")
+    old = sorted(n for n in os.listdir(root) if n.endswith(".pmtiles"))
+    assert len(old) == 6
+    monkeypatch.setattr(PM, "_PARALLEL_CLEAR_MIN", 3)
+    gone = []
+    real = PM._clear_old_steps
+
+    def spy(*a, **k):
+        gone.append(real(*a, **k))
+        return gone[-1]
+
+    monkeypatch.setattr(PM, "_clear_old_steps", spy)
+    tf.gbx_tiles_to_pmtiles(spark, hourly, root, time="all")
+    assert (
+        len(gone) == 1 and gone[0]
+    )  # the job cleared (it returns the clear's id) and the writer did not
+    assert len(series_doc(root)["time"]["tokens"]) == 6
+    assert sorted(n for n in os.listdir(root) if n.endswith(".pmtiles")) == old
+
+
+def test_a_small_series_is_cleared_by_the_writer(spark, hourly, tmp_path, monkeypatch):
+    from databricks.labs.gbx.tiles import _pmtiles as PM
+
+    root = str(tmp_path / "s")
+    tf.gbx_tiles_to_pmtiles(spark, hourly, root, time="all")
+    called = []
+    monkeypatch.setattr(
+        PM, "_old_steps", lambda *a, **k: called.append(1) or ["a.pmtiles"]
+    )
+    tf.gbx_tiles_to_pmtiles(spark, hourly, root, time="all")  # below the threshold
+    assert called and len(series_doc(root)["time"]["tokens"]) == 6
+
+
+def test_a_refused_overwrite_leaves_the_old_series_whole(
+    spark, hourly, tmp_path, monkeypatch
+):
+    """The options the writer refuses are checked before the cluster removes a step."""
+    from databricks.labs.gbx.tiles import _pmtiles as PM
+
+    root = str(tmp_path / "s")
+    tf.gbx_tiles_to_pmtiles(spark, hourly, root, time="all")
+    before = sorted(os.listdir(root))
+    monkeypatch.setattr(PM, "_PARALLEL_CLEAR_MIN", 3)
+    with pytest.raises(Exception):
+        tf.gbx_tiles_to_pmtiles(spark, hourly, root, time="all", retain="nonsense")
+    assert sorted(os.listdir(root)) == before
+
+
+def test_a_folder_that_is_no_series_is_never_cleared_by_the_job(
+    spark, hourly, tmp_path, monkeypatch
+):
+    from databricks.labs.gbx.tiles import _pmtiles as PM
+
+    monkeypatch.setattr(PM, "_PARALLEL_CLEAR_MIN", 1)
+    stray = tmp_path / "s"
+    stray.mkdir()
+    for i in range(4):
+        (stray / f"keep{i}.pmtiles").write_bytes(b"x")  # no series marker: not ours
+    assert PM._old_steps(str(stray), "pmtiles") == []
+    with pytest.raises(Exception):
+        tf.gbx_tiles_to_pmtiles(spark, hourly, str(stray), time="all")
+    assert len(list(stray.glob("keep*.pmtiles"))) == 4
+
+
+@pytest.mark.parametrize(
+    "layout,bad",
+    [
+        ("pmtiles", {"catalog": "bogus"}),
+        ("folder", {"catalog": "bogus"}),
+        ("folder", {"scheme": "bogus"}),
+        ("folder", {"tileCompression": "bogus"}),
+        ("pmtiles", {"retain": "nonsense"}),
+    ],
+)
+def test_a_refusal_the_writer_makes_leaves_the_old_series_whole(
+    spark, hourly_declared, tmp_path, monkeypatch, layout, bad
+):
+    """The cluster clear of a big overwritten series runs after every refusal the writer makes without data."""
+    from databricks.labs.gbx.tiles import _pmtiles as PM
+
+    export = tf.gbx_tiles_to_pmtiles if layout == "pmtiles" else tf.gbx_tiles_to_folder
+    root = str(tmp_path / "s")
+    export(spark, hourly_declared, root, time="all", mode="overwrite")
+
+    def tree():
+        return sorted(os.path.join(d, f) for d, _, fs in os.walk(root) for f in fs)
+
+    before = tree()
+    assert before
+    monkeypatch.setattr(PM, "_PARALLEL_CLEAR_MIN", 3)
+    with pytest.raises(Exception, match="Fix"):
+        export(spark, hourly_declared, root, time="all", mode="overwrite", **bad)
+    assert tree() == before
+
+
+@pytest.mark.parametrize(
+    "layout,bad",
+    [
+        ("pmtiles", {"tileType": "bogus"}),
+        ("pmtiles", {"tileCompression": "bogus"}),
+        ("pmtiles", {"metadata": "not json"}),
+        ("pmtiles", {"metadata": "[1]"}),
+        ("pmtiles", {"bounds": "[1, 2]"}),
+        ("pmtiles", {"bounds": "nope"}),
+        ("pmtiles", {"shardZoom": "3"}),
+        ("folder", {"metadata": "not json"}),
+        ("folder", {"scheme": "bogus"}),
+    ],
+)
+def test_every_refusal_of_the_writer_comes_before_the_clear(
+    spark, hourly_declared, tmp_path, monkeypatch, layout, bad
+):
+    """The values a table's properties hand the writer (tile type, compression, bounds, metadata, shard zoom) are checked
+    by the same function before the cluster removes a step; the exporter's own options never reach them.
+    """
+    from databricks.labs.gbx.tiles import _pmtiles as PM
+
+    export = tf.gbx_tiles_to_pmtiles if layout == "pmtiles" else tf.gbx_tiles_to_folder
+    root = str(tmp_path / "s")
+    export(spark, hourly_declared, root, time="all", mode="overwrite")
+
+    def tree():
+        return sorted(os.path.join(d, f) for d, _, fs in os.walk(root) for f in fs)
+
+    before = tree()
+    monkeypatch.setattr(PM, "_PARALLEL_CLEAR_MIN", 3)
+    with pytest.raises(ValueError, match="Fix"):
+        PM._clear_old_steps(spark, root, layout, bad, "utc")
+    assert tree() == before

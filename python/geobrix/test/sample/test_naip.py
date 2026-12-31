@@ -942,3 +942,46 @@ def test_the_naip_allow_list_names_the_one_storage_account():
     from databricks.labs.gbx.sample.naip import NAIP_ALLOWED_HOSTS
 
     assert NAIP_ALLOWED_HOSTS == ("naipeuwest.blob.core.windows.net",)
+
+
+def test_whole_mode_fans_out_over_spark_tasks(spark, tmp_path):
+    """``partitions=n`` copies the files from n tasks at once (each its own part and manifest file),
+    not from the driver: every item once, one result frame."""
+    import os
+
+    from databricks.labs.gbx.sample import _volume_io as V
+
+    src = _write_cog(str(tmp_path / "src.tif"))
+    out = str(tmp_path / "naip")
+    nd, _mock = _whole_downloader(spark)
+    items = nd.items_for_aoi((-104, 32, -103, 33), "all", spark)
+    size = os.path.getsize(src)
+
+    def blob(
+        url, outpath, allowed_hosts=None, **kw
+    ):  # runs in a task: made here, not in a module the task can import
+        import shutil
+
+        shutil.copyfile(src, outpath)
+        return outpath
+
+    from types import SimpleNamespace
+
+    blob.probe = lambda url, allowed_hosts=None: SimpleNamespace(size=size)
+    rows = nd.download(
+        None,
+        out,
+        whole=True,
+        items=items,
+        partitions=2,
+        workers=2,
+        spark=spark,
+        _fetch=blob,
+    ).collect()
+    assert sorted(r["item_id"] for r in rows) == sorted(i for i, _, _ in items)
+    assert all(r["is_out_file_valid"] and r["out_file_sz"] > 0 for r in rows)
+    assert sorted(os.listdir(os.path.join(out, V.MANIFEST_DIR))) == [
+        "part-0-of-2.json",
+        "part-1-of-2.json",
+    ]
+    assert len(V.load_entries(out)) == 4

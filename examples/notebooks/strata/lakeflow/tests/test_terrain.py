@@ -238,8 +238,8 @@ def test_the_tiles_view_lists_the_scale_tables_and_names_each_timelapse_year():
     assert "SELECT tileset, tile_id, z, x, y, tile, 'mvt' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `c`.`s`.scale_tiles_mvt" in sql
     assert "'png' AS tile_type, 'terrain-rgb' AS encoding FROM `c`.`s`.scale_tiles_terrain" in sql
     assert "'webp' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `c`.`s`.scale_tiles_naip" in sql
-    # the timelapse table holds one tileset for every year: the view names each slice as its archive is named
-    assert "SELECT concat(tileset, '_', CAST(year AS STRING)) AS tileset, tile_id, z, x, y, tile, 'webp' AS tile_type" in sql
+    # the timelapse table holds one tileset for every vintage (a DATE): the view names each slice as its archive is named, by the year
+    assert "SELECT concat(tileset, '_', CAST(year(vintage) AS STRING)) AS tileset, tile_id, z, x, y, tile, 'webp' AS tile_type" in sql
     assert sql.count("UNION ALL") == len(T.VIEW_TABLES) - 1
     # a staging table of a scale writer is never a tile table
     assert not any("_p1" in t or "_render" in t for t in T.VIEW_TABLES)

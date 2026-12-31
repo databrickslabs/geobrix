@@ -103,6 +103,7 @@ meta = downloader.download(
 | `batch_size` | `int` | Files per batch. A batch is a progress line and a manifest write. Default `50`. |
 | `items` | `list \| DataFrame \| None` | `(item_id, year, href)` tuples from `items_for_aoi`, or the rows of `discover`. Nothing is searched. |
 | `part` | `(k, n) \| None` | Take part `k` of `n`, counting from 0. Run the `n` parts as separate tasks. Each keeps its own manifest file. |
+| `partitions` | `int \| None` | Copy the `n` parts from `n` Spark tasks at once, instead of from the driver. The result is a lazy frame; `collect()` copies the files. `workers` then counts files per task: a Serverless worker's local disk holds about one quad, so pass `workers=1`. Exclusive with `part`. |
 | `manifest` | `bool \| str` | `True` (default) writes one file in the `_gbx_manifest/` folder of `out_dir`. A path moves it. `False` turns it off. |
 | `force` | `bool` | `True` fetches every file again. |
 
@@ -112,7 +113,8 @@ Files land in `out_dir/<year>/<file name>`. `discover` and `items_for_aoi(aoi, y
 - Each file goes to local disk first. It is checked as a raster and against the size the server states, then written whole to the Volume. See [Robust Volume writes](./overview.mdx#robust-volume-writes).
 - A re-run fetches only the files that are missing or fail the check. The manifest folder lists path, size, sha256 and status for each file.
 - A write that does not land whole, or a file that could not be fetched, does not stop the other files. Every batch runs, then one error names them all: `VolumeWriteError` when a write failed, else `FetchFailed`.
-- To split one AOI across tasks, list once and pass the result to every part: `items = downloader.items_for_aoi(aoi, year)` on the driver, then `download(None, out_dir, whole=True, items=items, part=(k, n))` in task `k`. If each part searched on its own, a catalog change between task starts could give two parts different lists. Then a file would land in two parts or in none.
+- San Francisco County is 12 quads of about 400 MB each (4.8 GB). On Serverless, `partitions=12` copied all 12 in 16 seconds, after a 54-second catalogue search.
+- To split one AOI across tasks by hand, list once on the driver with `items = downloader.items_for_aoi(aoi, year)`. Then pass the result to every part: `download(None, out_dir, whole=True, items=items, part=(k, n))` in task `k`. If each part searched on its own, a catalog change between task starts could give two parts different lists. Then a file would land in two parts or in none.
 - A full local disk stops the run with a `Fix:` line. Lower `workers`, or free disk. Each worker holds one whole file on local disk.
 - Only `naipeuwest.blob.core.windows.net`, the storage account of the collection, may serve a file.
 

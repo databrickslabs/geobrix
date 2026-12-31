@@ -276,6 +276,7 @@ LISTINGS = {
     "orthomosaic",
     "xview",
     "zarr-weather-features",
+    "tile-series",
     "bigdata-formats",
     "strata",
     "uc-functions",
@@ -331,6 +332,7 @@ def test_the_listing_facts_follow_the_plan(examples):
         "orthomosaic",
         "xview",
         "zarr-weather-features",
+        "tile-series",
         "bigdata-formats",
         "uc-functions",
     ):

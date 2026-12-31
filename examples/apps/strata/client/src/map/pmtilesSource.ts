@@ -16,6 +16,11 @@ export function archiveUrl(tileset: string, epoch: string = cacheEpoch.get()): s
   return withEpoch(`/api/pmtiles/${tileset}.pmtiles`, epoch);
 }
 
+/** The root of a tile series on the Volume (`tiles/<series>/series.json`), by the server's route: it lists the steps, the period and the unit of the tokens. */
+export function seriesRootUrl(series: string, epoch: string = cacheEpoch.get()): string {
+  return withEpoch(`/api/pmtiles/${series}/series.json`, epoch);
+}
+
 /**
  * The tile URL template MapLibre gets for a source.
  * Volume: the pmtiles protocol on the archive. Engines: the `strata` protocol, which asks the tile route.

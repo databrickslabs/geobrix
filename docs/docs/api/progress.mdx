@@ -13,12 +13,12 @@ A cell that runs for ten minutes with no output looks stuck. The `databricks.lab
 
 The module has two helpers. `step` wraps one slow block. `each` wraps a loop over parts.
 
-It runs on Serverless and on classic compute. The heartbeat runs on a thread and makes no Spark calls.
+It runs on Serverless and on classic compute. The heartbeat runs on a thread and makes no Spark calls of its own.
 
 ## `step`
 
 ```python
-step(name, expected=None, of=None, beat=60)
+step(name, expected=None, of=None, beat=60, status=None, expected_s=None, status_timeout=3.0, spark=None)
 ```
 
 | Argument | Meaning |
@@ -27,8 +27,14 @@ step(name, expected=None, of=None, beat=60)
 | `expected` | Free text shown as given, for example `"about 5 min"`. |
 | `of` | A pair such as `(3, 9)`. The lines then start with `[3/9]`. |
 | `beat` | Seconds between `still running` lines. `None` turns them off. |
+| `status` | Since 0.6.2. A function that returns text. Each `still running` line appends it. It must not call Spark. |
+| `expected_s` | Since 0.6.2. The upper bound of `expected` in seconds. Leave it unset and `step` reads it from `expected`. |
+| `status_timeout` | Since 0.6.2. Seconds a `status` call may take before that beat leaves it out. |
+| `spark` | Since 0.6.2. The session to report on. Leave it unset to use the active session. |
 
 `step` is a context manager. It prints a start line, then a `still running` line every `beat` seconds, then an end line.
+
+Since 0.6.2, `step` takes `status=`, `expected_s=`, `status_timeout=` and `spark=`, and the block's object has `.status(text)`. The `series_status` function is also new in 0.6.2.
 
 Call `.rows(n)` on the yielded object to show a row count on the end line. Pass a number you already have, because `step` never counts rows. Call `.note(text)` to add a short note.
 
@@ -51,6 +57,44 @@ The cell prints these lines:
 ```
 
 The heartbeat names its step, cut to 40 characters, so it stays clear inside a loop. It stops when the block ends or raises an error.
+
+### What a `still running` line shows
+
+A long step is easy to mistrust when the line only counts minutes. Each `still running` line can carry more.
+
+- **Spark stage and tasks.** On a Spark Connect session the line shows the stage. That means Serverless, or a cluster in standard access mode. It shows how many tasks are done, how many are running and how much was read, for example `Spark: stage 41, 212 of 864 tasks, 8 running, 3.2 GB read`. `step` registers a progress callback on the session for the block and removes it at the end. The callback only stores the latest report, so the heartbeat reads memory and makes no Spark call. When no task finishes for five minutes, the line adds `no task finished in the last 5 min`. A dedicated cluster is a classic session. It offers no such callback, so its line shows no Spark part.
+- **Your own status.** Pass `status=` a function that returns a short text. The function runs on the heartbeat thread, so it must not call Spark. Listing a folder is fine. An error in it is ignored, and one that takes longer than `status_timeout` leaves it out of that line. Inside the block, `.status(text)` sets a text for a loop that knows its own progress.
+- **Past the expected time.** When the step runs longer than the upper bound of `expected` (`"1 to 15 min"` reads as 15 minutes), each line adds `(past the expected 1 to 15 min)`.
+
+`series_status(root)` is a ready `status=` function for a series export. `gbx_tiles_to_pmtiles` and `gbx_tiles_to_folder` record how many steps they will write under the series root. The function counts the archives, or the step folders, on disk. It shows how many steps are written, the bytes and the time to the last step. That time comes from the steps counted since the first call that saw one, over the time on the caller's own clock since then. It counts the steps this export has created, so a step an append replaces is not counted. The tasks of a PMTiles export count their finished steps in small files in the root. The function adds them up, so the steps and the bytes are exact. A step that a retried task wrote twice counts once. For another export it reads the listing. A step counts once its file has been unchanged for a few seconds, and a beat measures at most 128 new files. The other new names count at once, and the bytes then read `about`. That rate shows after five steps and 20 seconds. Before then, from the first beat, the line shows an `about` time. It is all the steps done over the time since `series_status` was called, on the same clock. That time holds the gathering of the tiles. Both times end at the last step, so the line reads `~6 min to the last step, then the root`. The root is written after the last step, and its time is not in them. While the export waits on another write's publish to the same series, the line ends with `waiting 12 s on another write's publish`. While the files of its own steps do not show on this cluster yet, it ends with `waiting 12 s for this write's steps to show`.
+
+<CodeFromTest
+  code={progressExamples}
+  language="python"
+  title="A heartbeat that shows how far a series export has got"
+  source="docs/tests/python/api/progress_examples.py"
+  testFile="docs/tests/python/api/test_progress_examples.py"
+  functionName="step_status_example"
+/>
+
+```text
+... Exporting the series (expect 1 to 5 min)
+...     still running (Exporting the series): 3 min 9 s - Spark: stage 156, 8 of 32 tasks, 8 running, 66.3 MB read; 2,919 of 8,760 steps written, 140.0 MB, ~6 min to the last step, then the root
+...     still running (Exporting the series): 6 min 25 s (past the expected 1 to 5 min) - Spark: stage 155, 0 of 2 tasks, 66.3 MB read; 8,760 of 8,760 steps written, 417.2 MB, writing the root
+```
+
+#### Two exports to one root
+
+Two exports can write to one series root at the same time. Each keeps its own record file, `.gbx-export-progress.<id>.json`. With no `export=`, `series_status(root)` follows the export that began last. Pass `export=` the id in a record's file name to follow another. Since 0.6.2, `series_status` takes `export=`.
+
+<CodeFromTest
+  code={progressExamples}
+  language="python"
+  title="Follow one of two exports to one root"
+  source="docs/tests/python/api/progress_examples.py"
+  testFile="docs/tests/python/api/test_progress_examples.py"
+  functionName="series_status_two_exports_example"
+/>
 
 ### When the block fails
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from databricks.labs.gbx.tiles import _contract as C
 from databricks.labs.gbx.tiles import _steps
@@ -156,6 +156,11 @@ _SERIES_OPTIONS = {"mode", "retain", "catalog", "timeformat", "metadata", "perio
 _FOLDER_SERIES_OPTIONS = {"scheme", "tilecompression"}
 
 
+def _series_fan_out(spark, n_steps: int) -> int:
+    """How many partitions the frame of a series export is cut into: one for each step up to ``C.spread_cap``."""
+    return max(1, min(n_steps, C.spread_cap(spark)))
+
+
 def _declared_period(info: Dict[str, Any]) -> Optional[str]:
     """The period the table was DECLARED with, else None: an inferred period is a fact about the values and is never
     handed to a writer, which would hold every value to it."""
@@ -225,6 +230,9 @@ def _series_frame(
             "pass period= the step to cut to (for example PT1H), or export the series with gbx_tiles_to_pmtiles",
         )
     opts: Dict[str, Any] = {"timeCol": info["time_col"], "metadata": json.dumps(meta)}
+    opts["stepTotal"] = len(
+        sel.values
+    )  # internal: the status line of a long export counts toward it
     if period is not None:
         opts["period"] = period
     else:
@@ -251,18 +259,139 @@ def _series_frame(
     frame = frame.select(
         "z", "x", "y", F.col("tile").alias("bytes"), F.col(_q(info["time_col"]))
     )
+    if layout == "pmtiles" and len(sel.values) > 1:
+        # cut by step: all the tiles of a step are in one task, which folds the repeats of a tile there and writes the
+        # step's archive on its own node (stepsWhole), so the steps spread over the cluster and not over the driver's
+        # Volume writes. This shuffle is not skipped for a table of many files: the archives need whole steps.
+        frame = frame.repartition(
+            _series_fan_out(spark, len(sel.values)), F.col(_q(info["time_col"]))
+        )
+        opts["stepsWhole"] = "true"  # internal
     return frame, opts, mode
 
 
-def _write_series(spark, writer_format: str, frame, opts, mode, path: str) -> str:
+#: An overwrite clears the old series first. A Volume deletes about 27 files a second on one node (8 or 32 threads gave the
+#: same, and a rename costs as much as a delete), so a series of thousands of steps would clear for minutes before its first
+#: archive. From this many old steps the clear is a Spark job: each task removes a share, on its own node.
+#: A pool of 16 removes in each task did not help: 8,761 steps cleared in 2 min 14 s (128 tasks), inside the 85 s to 2.7 min
+#: of one remove at a time. A Volume answers a directory of thousands of entries at its own rate, whatever is in flight.
+_PARALLEL_CLEAR_MIN = 1000
+
+
+def _old_steps(root: str, layout: str):
+    """The step entries an overwrite of the series at ``root`` clears (``S.clear_plan``: the steps the record names and
+    old orphans), or [] when ``root`` is no series root (the writer refuses that)."""
+    from databricks.labs.gbx.tiles import _series as S
+
+    try:
+        if not os.path.isfile(os.path.join(root, S.MARKER)):
+            return []
+        return S.clear_plan(root)[0]
+    except OSError:
+        return []
+
+
+def _clear_old_steps(
+    spark, path: str, layout: str, opts: Dict[str, Any], kind: str
+) -> Optional[str]:
+    """Clear the series an overwrite replaces, on the cluster, when it has many steps (see ``_PARALLEL_CLEAR_MIN``);
+    returns the id of its clear (a file named by it is left in the root; the writer is handed the id), or None when it left the clear
+    to the writer (a small series). It removes only what the record named when it looked, plus old orphans
+    (``S.clear_root``), so a step another machine publishes meanwhile stays, and it keeps the marker until the writer
+    begins, so a kill in between leaves a root a rerun accepts. The options the writer checks first are checked here
+    first (``S.check_writer_options``, the function the writers call), so a write it would refuse leaves the old series
+    whole. A failure of the cluster job leaves the removal to this process, one file at a time.
+    """
+    from databricks.labs.gbx.ds._listing import to_local_path
+    from databricks.labs.gbx.tiles import _series as S
+
+    root = to_local_path(path).rstrip("/")
+    names = _old_steps(root, layout)
+    if len(names) < _PARALLEL_CLEAR_MIN:
+        return None
+    # the writer's own refusals, before a step is removed: a write it would refuse raises here and leaves the series whole
+    S.check_writer_options(
+        "pmtiles" if layout == "pmtiles" else "folder",
+        {k.lower(): v for k, v in opts.items()},
+        kind,
+    )
+
+    def remove(where: str, planned: List[str]) -> int:
+        from databricks.labs.gbx import progress
+
+        with progress.step(
+            f"Clearing the {len(planned):,} steps of the old series", beat=30
+        ) as st:
+            try:
+                parts = max(1, min(C.spread_cap(spark), len(planned) // 50))
+
+                def work(batches):
+                    import pyarrow as pa
+
+                    from databricks.labs.gbx.tiles import _series as WS
+
+                    # one remove after another in a task: a pool of 16 in each task gave no gain on a Volume (it answers a
+                    # directory of thousands of entries at about the same rate whatever the number of calls in flight)
+                    for batch in batches:
+                        yield pa.RecordBatch.from_pydict(
+                            {
+                                "gone": [
+                                    WS._remove_entries(
+                                        where, batch.column(0).to_pylist()
+                                    )
+                                ]
+                            }
+                        )
+
+                frame = spark.createDataFrame([(n,) for n in planned], "name string")
+                rows = frame.repartition(parts).mapInArrow(work, "gone long").collect()
+                gone = sum(r["gone"] for r in rows)
+            except Exception:  # noqa: BLE001 - this process removes them instead
+                gone = S._remove_entries(where, planned)
+            st.note(f"{gone:,} removed")
+            return gone
+
+    return S.clear_root(root, remove, hand_off=True)[1]
+
+
+def _write_series(
+    spark,
+    writer_format: str,
+    frame,
+    opts,
+    mode,
+    path: str,
+    *,
+    layout: str = "pmtiles",
+    kind: Optional[str] = None,
+) -> str:
     """One write of every selected step; returns the series root ``path``."""
     from databricks.labs.gbx import manager
 
     manager.register_sources(spark, only=[writer_format])
+    import uuid
+
+    from databricks.labs.gbx import progress
+    from databricks.labs.gbx.ds._listing import to_local_path
+
+    note_id = uuid.uuid4().hex[
+        :12
+    ]  # names the notes of this write: this call reads only its own (the writer's own id is its own)
+    opts = {**opts, "noteId": note_id}
+    if mode == "overwrite" and kind is not None:
+        cleared = _clear_old_steps(spark, path, layout, opts, kind)
+        if cleared is not None:
+            opts = {
+                **opts,
+                "clearedWith": cleared,
+            }  # the root holds a file named by this id; any other id is ignored
     writer = frame.write.format(writer_format).mode(mode)
     for key, value in opts.items():
         writer = writer.option(key, str(value))
     writer.save(path)
+    progress.say_notes(
+        to_local_path(path).rstrip("/"), note_id
+    )  # what the publish left for the user (a window that lost)
     return path
 
 
@@ -288,7 +417,9 @@ def to_pmtiles(
         frame, opts, mode = _series_frame(
             spark, table, info, sel, conds, options, layout="pmtiles"
         )
-        return _write_series(spark, "pmtiles_gbx", frame, opts, mode, path)
+        return _write_series(
+            spark, "pmtiles_gbx", frame, opts, mode, path, kind=sel.kind
+        )
 
     opts: Dict[str, Any] = {}
     if info["tile_type"] is not None:

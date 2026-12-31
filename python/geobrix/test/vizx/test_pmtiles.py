@@ -32,7 +32,9 @@ _VL_DEFAULT = object()  # sentinel: distinguish "not given" from None ("omit met
 _MVT_OPTS = {"extents": 4096, "y_coord_down": True}
 
 
-def _build_archive(tiles, tile_type, *, name="demo", vector_layers=_VL_DEFAULT):
+def _build_archive(
+    tiles, tile_type, *, name="demo", vector_layers=_VL_DEFAULT, attribution=None
+):
     buf = io.BytesIO()
     w = Writer(buf)
     zs = [z for z, _, _, _ in tiles]
@@ -55,6 +57,8 @@ def _build_archive(tiles, tile_type, *, name="demo", vector_layers=_VL_DEFAULT):
     ):
         w.write_tile(zxy_to_tileid(z, x, y), payload)
     md = {"name": name}
+    if attribution:
+        md["attribution"] = attribution
     if vector_layers is _VL_DEFAULT:
         md["vector_layers"] = [{"id": "demo"}]
     elif vector_layers is not None:  # None -> a metadata-less archive
@@ -451,3 +455,18 @@ def test_static_pmtiles_basemap_gets_a_georeferenced_extent_not_pixel_space(
     assert xmax == pytest.approx(xmin + 2 * tile, rel=1e-9)
     assert ymin < ymax
     assert ymax == pytest.approx(_WORLD_M / 2 - y0 * tile, rel=1e-9)
+
+
+def test_the_static_fallback_carries_the_archive_credit():
+    """The credit line in the archive's metadata (a data licence can require it) rides on the decoded layer."""
+    credited = _build_archive(
+        [(2, 1, 1, _solid_png(64, 120))],
+        TileType.PNG,
+        attribution="Imagery: NAIP, USDA",
+    )
+    assert (
+        mlib._decode_pmtiles_for_static(pmtiles_layer(credited)).attribution
+        == "Imagery: NAIP, USDA"
+    )
+    plain = _build_archive([(2, 1, 1, _solid_png(64, 120))], TileType.PNG)
+    assert mlib._decode_pmtiles_for_static(pmtiles_layer(plain)).attribution is None

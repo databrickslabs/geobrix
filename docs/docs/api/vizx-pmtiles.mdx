@@ -127,7 +127,8 @@ _Since:_ **v0.6.2**
 from databricks.labs.gbx.vizx import pmtiles_series_layer
 pmtiles_series_layer(
     root, *, steps=None, max_steps=24, column=None, cmap="viridis",
-    vmin=None, vmax=None, opacity=None, color=None, label=None
+    vmin=None, vmax=None, opacity=None, color=None, label=None,
+    legend_title=None, legend_stops=None
 )
 ```
 
@@ -146,6 +147,10 @@ Draw a [tile series](../writers/tile-series) on one map with a time slider. `roo
 | `opacity` | `float` or `None` | `None` | The layer opacity. |
 | `color` | `str` or `None` | `None` | One fill colour. `column` and `color` together raise. |
 | `label` | `str` or `None` | `None` | The legend title. Default: `column`. |
+| `legend_stops` | list or `None` | `None` | Since 0.6.2. The legend of a raster series: `(value, "#hex")` or `(value, "#hex", "text")` stops in ascending value order. The bar blends the colours. Each stop is labelled with its value, or its text, where the value falls on the bar. `column` and `legend_stops` together raise. |
+| `legend_title` | `str` or `None` | `None` | Since 0.6.2. The legend title, for example the quantity and its unit. Default: `label`. It needs `legend_stops`. |
+
+**Legend and credit.** A vector series with `column` draws its colour ramp as the legend. A raster series draws the legend you describe with `legend_stops`. Either way the map shows one legend, whatever the number of steps. The `attribution` in the root's metadata is the map's credit line. Write it with the `metadata` option of the series writer.
 
 **Embed budget.** Every shown step goes into the page, so the page holds the steps that fit `max_embed_mb`. The layer keeps the newest steps and drops the oldest first. It always keeps one step. When some steps do not fit, the audit line says how many were shown, for example `(showing 6 of 24 steps, embed budget)`. A static render shows the newest step only, with a warning.
 

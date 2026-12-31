@@ -225,6 +225,7 @@ class NaipDownloader:
                 spark=spark,
                 items=items,
                 part=part,
+                partitions=partitions,
                 _fetch=_fetch,
             )
         from pyspark.sql import SparkSession
@@ -371,6 +372,7 @@ class NaipDownloader:
         spark=None,
         items=None,
         part: Optional[Tuple[int, int]] = None,
+        partitions: Optional[int] = None,
         _fetch=None,
     ) -> "DataFrame":
         """Copy the whole source COGs over an AOI, as published, to ``out_dir/<year>/<file>``.
@@ -379,7 +381,8 @@ class NaipDownloader:
         ``aoi`` (a bbox, or a GeoJSON polygon) in the STAC catalog; ``year`` is ``"latest"``, ``"all"``, a year or a
         list of years. Or pass ``items``: ``(item_id, year, href)`` tuples from ``items_for_aoi``, or ``discover``'s
         rows, and nothing is searched. ``part=(k, n)`` takes the k-th of n parts (from 0), so n tasks can copy one AOI
-        at once; each part keeps its own manifest file. The files are fetched ``workers`` at once, in batches of
+        at once; each part keeps its own manifest file. ``partitions=n`` does that for you: n Spark tasks copy the n parts
+        at once, each fetching ``workers`` files at a time (``part`` and ``partitions`` are exclusive). The files are fetched ``workers`` at once, in batches of
         ``batch_size``. A signed URL lasts 45 minutes, so each file is signed again when it is fetched, and again on a
         retry or on a 403, never from the search.
 
@@ -392,11 +395,7 @@ class NaipDownloader:
         Returns ``item_id``, ``asset_name``, ``out_file_path``, ``out_file_sz``, ``is_out_file_valid`` and
         ``last_update``, as the bbox mode does.
         """
-        from urllib.parse import urlsplit
-
-        from databricks.labs.gbx.ds._listing import to_local_path
         from databricks.labs.gbx.sample import _http_assets as H
-        from databricks.labs.gbx.sample import _volume_io as V
         from databricks.labs.gbx.stac._sign import resolve_signer
 
         if items is None and aoi is None:
@@ -408,46 +407,23 @@ class NaipDownloader:
             if items is not None
             else self.items_for_aoi(aoi, year=year, spark=spark)
         )
-        found = H.select_part(found, part)
-        assets = []
-        for item_id, yr, href in found:
-            name = urlsplit(href).path.rsplit("/", 1)[-1] or f"{item_id}.tif"
-
-            def signed(h=href):
-                return signer(h)
-
-            signed.source = href.split("?", 1)[0]  # type: ignore[attr-defined]
-            assets.append((item_id, _NAIP_ASSET, signed, f"{yr}/{name}"))
-        batch_size = max(1, batch_size)
-        ledger = H._ledger(manifest, to_local_path(out_dir), H.part_name(part))
-        n_batches = -(-len(assets) // batch_size)
-        rows: list = []
-        write_errors: list = []
-        for k in range(n_batches):
-            batch = assets[k * batch_size : (k + 1) * batch_size]
-            try:
-                rows += H.fetch_rows(
-                    batch,
-                    out_dir,
-                    H.raster_valid,
-                    NAIP_ALLOWED_HOSTS,
-                    force=force,
-                    fetch=_fetch,
-                    label=f"NAIP batch {k + 1} of {n_batches}",
-                    workers=workers,
-                    manifest=ledger if ledger is not None else False,
-                    probe=True,
+        if partitions is not None and partitions > 1 and len(found) > 1:
+            if part is not None:
+                raise ValueError(
+                    "download_whole takes part or partitions, not both. Fix: pass one."
                 )
-            except V.VolumeWriteError as exc:  # the rest of the batches still run
-                write_errors.append(str(exc))
-                rows += getattr(exc, "rows", [])
-        failed = [(r[0], "not fetched") for r in rows if not r[4]]
-        if write_errors:
-            raise V.VolumeWriteError(
-                f"{len(failed)} of {len(assets)} file(s) not copied. "
-                + " | ".join(write_errors)
+            return _whole_fanned_out(
+                found,
+                out_dir,
+                signer,
+                min(partitions, len(found)),
+                (workers, batch_size, manifest, force, _fetch),
+                spark,
             )
-        V.raise_if_failed(failed)
+        found = H.select_part(found, part)
+        rows = _whole_rows(
+            found, out_dir, signer, workers, batch_size, manifest, force, part, _fetch
+        )
         return H._spark(spark).createDataFrame(rows, H.RESULT_DDL)
 
     def read(self, out_dir: str, spark=None) -> "DataFrame":
@@ -480,6 +456,97 @@ class NaipDownloader:
             .repartition(64, F.col("source"))
             .select("tile")
         )
+
+
+def _whole_rows(
+    found, out_dir, signer, workers, batch_size, manifest, force, part, fetch
+):
+    """Copy the source COGs of ``found`` (``(item_id, year, href)``) into ``out_dir/<year>/<file>``; the result tuples
+    (``RESULT_DDL``). Every batch runs, then one error names the files that did not land. No Spark and no catalog client:
+    it runs on the driver or in a task."""
+    from urllib.parse import urlsplit
+
+    from databricks.labs.gbx.ds._listing import to_local_path
+    from databricks.labs.gbx.sample import _http_assets as H
+    from databricks.labs.gbx.sample import _volume_io as V
+
+    assets = []
+    for item_id, yr, href in found:
+        name = urlsplit(href).path.rsplit("/", 1)[-1] or f"{item_id}.tif"
+
+        def signed(h=href):
+            return signer(h)
+
+        signed.source = href.split("?", 1)[0]  # type: ignore[attr-defined]
+        assets.append((item_id, _NAIP_ASSET, signed, f"{yr}/{name}"))
+    batch_size = max(1, batch_size)
+    ledger = H._ledger(manifest, to_local_path(out_dir), H.part_name(part))
+    n_batches = -(-len(assets) // batch_size)
+    rows: list = []
+    write_errors: list = []
+    for k in range(n_batches):
+        batch = assets[k * batch_size : (k + 1) * batch_size]
+        try:
+            rows += H.fetch_rows(
+                batch,
+                out_dir,
+                H.raster_valid,
+                NAIP_ALLOWED_HOSTS,
+                force=force,
+                fetch=fetch,
+                label=f"NAIP batch {k + 1} of {n_batches}",
+                workers=workers,
+                manifest=ledger if ledger is not None else False,
+                probe=True,
+            )
+        except V.VolumeWriteError as exc:  # the rest of the batches still run
+            write_errors.append(str(exc))
+            rows += getattr(exc, "rows", [])
+    failed = [(r[0], "not fetched") for r in rows if not r[4]]
+    if write_errors:
+        raise V.VolumeWriteError(
+            f"{len(failed)} of {len(assets)} file(s) not copied. "
+            + " | ".join(write_errors)
+        )
+    V.raise_if_failed(failed)
+    return rows
+
+
+def _whole_fanned_out(found, out_dir, signer, n, knobs, spark):
+    """``n`` Spark tasks, each copying its part of ``found`` (``part=(k, n)``, its own manifest file): a lazy frame of the
+    result rows, which copies the files when it is collected. A task knows the items, the signer and the knobs, not this
+    object: nothing here needs the catalog client or a session on a worker."""
+    from pyspark.sql import functions as F
+    from pyspark.sql.types import ArrayType
+
+    from databricks.labs.gbx.sample import _http_assets as H
+
+    workers, batch_size, manifest, force, fetch = knobs
+    items = [tuple(i) for i in H.select_part(found, None)]
+    spark = H._spark(spark)
+    schema = spark.createDataFrame([], H.RESULT_DDL).schema
+
+    @F.udf(ArrayType(schema))
+    def copy_part(k):
+        part = (int(k), n)
+        return _whole_rows(
+            H.select_part(items, part),
+            out_dir,
+            signer,
+            workers,
+            batch_size,
+            manifest,
+            force,
+            part,
+            fetch,
+        )
+
+    # a Range scan, not a shuffle: AQE cannot coalesce it back to one task on Serverless
+    return (
+        spark.range(0, n, 1, numPartitions=n)
+        .select(F.explode(copy_part("id")).alias("r"))
+        .select("r.*")
+    )
 
 
 def download_naip_aoi(

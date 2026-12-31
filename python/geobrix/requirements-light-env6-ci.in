@@ -33,10 +33,11 @@ pyspark==4.0.0
 numpy==2.3.4
 pandas==2.3.3
 # pyarrow and urllib3 sit ABOVE the env6 runtime's versions (pyarrow 21.0.0, urllib3 2.5.0) on purpose: this is a
-# CI-only test lock, and the runtime versions carry published security advisories (urllib3 < 2.8.0, pyarrow < 23.0.1).
+# CI-only test lock, and the runtime versions carry published security advisories (urllib3 < 2.8.0, pyarrow < 26.0.1:
+# GHSA-9v8h-qqgm-4m35).
 # The env wheel does not vendor either package and the plain wheel's caps/floors admit both
 # (pyarrow>=14.0.1; no urllib3 pin), so CI testing the patched releases changes nothing a user installs.
-pyarrow==23.0.1
+pyarrow==26.0.1
 urllib3==2.8.0
 
 # --- lightweight raster stack (rasterio ships bundled GDAL — no native install) ---

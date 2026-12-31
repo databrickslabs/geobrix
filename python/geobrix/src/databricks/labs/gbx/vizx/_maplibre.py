@@ -554,7 +554,8 @@ def build_html(
         load_view_js = f"map.jumpTo({{ center: {_json_for_script(eff_center)}, zoom: {eff_zoom} }});"
 
     container = f"gbx-map-{uid}"
-    legend_html = _legend_html(legends, style)
+    credit = any(sdef.get("attribution") for sdef in sources.values())
+    legend_html = _legend_html(legends, style, credit=credit)
     series_html, series_js = _series_slider(series_list, uid)
     # the cube sliders sit under any series sliders
     from databricks.labs.gbx.vizx._zarr_cube import cube_blocks
@@ -708,6 +709,23 @@ _WEB_MERCATOR_HALF = 20037508.342789244
 
 
 def _decode_pmtiles_for_static(layer) -> "Layer":
+    """The static layer of a pmtiles layer, with the archive's credit line (``attribution``) on it."""
+    import dataclasses
+
+    from databricks.labs.gbx.pmtiles import pmtiles_info
+
+    out = _decode_pmtiles_layer(layer)
+    data = layer.data
+    if isinstance(data, str):
+        credit = pmtiles_info(data)["metadata"].get("attribution")
+    elif isinstance(data, (bytes, bytearray)):
+        credit = pmtiles_info(bytes(data))["metadata"].get("attribution")
+    else:
+        credit = None
+    return dataclasses.replace(out, attribution=str(credit)) if credit else out
+
+
+def _decode_pmtiles_layer(layer) -> "Layer":
     """Convert a pmtiles Layer into a raster_layer or vector_layer for plot_static.
 
     Reads the raw archive bytes, calls the appropriate static fallback renderer
@@ -1660,12 +1678,13 @@ def _legend_num(v) -> str:
     return f"{v:,.0f}" if abs(v) >= 1000 else f"{v:.3g}"
 
 
-def _legend_html(legends, style=None):
+def _legend_html(legends, style=None, credit=False):
     """An absolute-positioned legend overlay for the layers of a map (or "").
 
     Without ``style`` the box keeps its original light look. With a style it takes the
     style's surface and ink, so a dark map gets a dark legend. Flat labelled layers
-    arrive as ``{"flat": True, "items": [...]}`` entries and share one list.
+    arrive as ``{"flat": True, "items": [...]}`` entries and share one list. ``credit`` marks a map whose sources carry
+    an attribution: the credit line can wrap to two lines on a narrow map, so the legend sits higher.
     """
     if not legends:
         return ""
@@ -1728,6 +1747,27 @@ def _legend_html(legends, style=None):
             f'<div style="font:600 11px {font};color:{ink};margin-bottom:3px">'
             f'{_html.escape(lg["label"])}</div>'
         )
+        if lg.get(
+            "marks"
+        ):  # colour stops: a blended bar, each value labelled where it falls
+            marks = lg["marks"]
+            grad = ", ".join(
+                f'{_html.escape(m["color"])} {100 * m["pos"]:.1f}%' for m in marks
+            )
+            labels = []
+            for m in marks:
+                at = f'left:{100 * m["pos"]:.1f}%;transform:translateX(-{100 * m["pos"]:.0f}%)'
+                labels.append(
+                    f'<span style="position:absolute;top:0;{at}">{_html.escape(m["text"])}</span>'
+                )
+            entries.append(
+                f'<div style="margin:3px 0 5px">{title if lg["label"] else ""}'
+                f'<div style="width:210px;height:10px;border:1px solid {rim};'
+                f'background:linear-gradient(to right,{grad})"></div>'
+                f'<div style="position:relative;width:210px;height:13px;'
+                f'font:10px {font};color:{muted};margin-top:2px">{"".join(labels)}</div></div>'
+            )
+            continue
         if lg.get("edges"):  # classed ramp: one block per class, a tick at each edge
             blocks = "".join(
                 f'<span style="flex:1;height:10px;background:{_html.escape(c)}"></span>'
@@ -1769,10 +1809,10 @@ def _legend_html(legends, style=None):
             f"background:{_html.escape(bg)};opacity:0.96;padding:9px 12px;border-radius:8px;"
             f"border:1px solid {_html.escape(rim)}55;box-shadow:0 1px 6px rgba(0,0,0,0.25)"
         )
-        pos = "bottom:44px;right:12px"
+        pos = f"bottom:{66 if credit else 44}px;right:12px"
     else:
         box = "background:rgba(255,255,255,0.92);padding:8px 10px;border-radius:6px;box-shadow:0 1px 4px rgba(0,0,0,0.3)"
-        pos = "bottom:44px;right:14px"
+        pos = f"bottom:{66 if credit else 44}px;right:14px"
     return (
         f'<div style="position:absolute;{pos};z-index:2;{box}">'
         + "".join(entries)
@@ -2782,9 +2822,13 @@ def _pmtiles_series(layer, idx, embed_budget_bytes) -> tuple:
             label=layer.label,
         )
         src, lys, eb = _pmtiles(step_layer, f"{idx}_s{k}")
-        if k < last:
-            for sdef in src.values():
+        for sdef in src.values():
+            if layer.attribution:
+                sdef["attribution"] = layer.attribution  # the root's credit line
+            if k < last:
                 sdef.pop("_gbx_legend", None)  # one legend: the shown step's
+            elif layer.legend:
+                sdef["_gbx_legend"] = layer.legend
         for ly in lys:
             ly["layout"] = {"visibility": "visible" if k == last else "none"}
         sources.update(src)

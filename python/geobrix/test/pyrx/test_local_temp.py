@@ -200,6 +200,43 @@ def test_stage_cap_honors_env(monkeypatch, tmp_path):
     assert lt._stage_cap_bytes(str(tmp_path), 100) == (free + 100) // 2
 
 
+def test_stage_cap_is_shared_with_the_sibling_processes_on_the_disk(
+    monkeypatch, tmp_path
+):
+    """Worker processes share one disk (Serverless: a 1 GiB /tmp): each cache takes its
+    share of the space, so N live caches together stay within the disk, not N halves of it.
+    """
+    from databricks.labs.gbx.pyrx.core import local_temp as lt
+
+    monkeypatch.delenv("GBX_STAGE_CACHE_MB", raising=False)
+    monkeypatch.setattr(
+        lt.shutil, "disk_usage", lambda d: shutil._ntuple_diskusage(1000, 0, 900)
+    )
+    mine = tmp_path / f"gbx_pmtiles_rst_{os.getpid()}_aaa"
+    mine.mkdir()
+    assert lt._stage_cap_bytes(str(mine), 100) == 1000 // 2  # alone: half, as before
+    (tmp_path / f"gbx_pmtiles_rst_{os.getppid()}_bbb").mkdir()  # a live sibling
+    (tmp_path / "gbx_pmtiles_rst_999999999_ccc").mkdir()  # its owner is gone
+    (tmp_path / "gbx_pmtiles_arc_1_ddd").mkdir()  # another cache
+    assert lt._stage_cap_bytes(str(mine), 100) == 1000 // 3
+
+
+def test_stage_cap_for_is_the_share_a_new_cache_would_get(monkeypatch, tmp_path):
+    """Before a process has staged anything (it has no folder yet) the cap it would get counts it among the live caches."""
+    from databricks.labs.gbx.pyrx.core import local_temp as lt
+
+    monkeypatch.delenv("GBX_STAGE_CACHE_MB", raising=False)
+    monkeypatch.setenv("GBX_LOCAL_TEMP_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        lt.shutil, "disk_usage", lambda d: shutil._ntuple_diskusage(1000, 0, 900)
+    )
+    assert lt.stage_cap_for("gbx_x_") == 900 // 2
+    (tmp_path / f"gbx_x_{os.getppid()}_aaa").mkdir()  # one live cache already
+    assert lt.stage_cap_for("gbx_x_") == 900 // 3
+    monkeypatch.setenv("GBX_STAGE_CACHE_MB", "2")
+    assert lt.stage_cap_for("gbx_x_") == 2 * 1024 * 1024
+
+
 def test_stage_cache_sizes_the_local_copy_not_the_source(monkeypatch, tmp_path):
     """Only copy_fn touches the source (readers wrap it in their transient-retry):
     the cache measures the staged local copy, never the remote source path."""

@@ -8,7 +8,7 @@ import seriesEx from '!!raw-loader!../../tests/python/formats/tile_series_exampl
 
 # Tile Series
 
-_Since:_ tile series **v0.6.2**
+_Since:_ `gbx_tiles_to_pmtiles` **v0.6.2**
 
 A tile series is a set of tile pyramids that differ by time, such as one map of sea-level pressure for each hour. GeoBrix writes every step as its own PMTiles archive or XYZ folder. It adds one root document that lists the steps. A client reads the root, then loads the step the user picks.
 
@@ -55,7 +55,19 @@ The root document is a TileJSON 3.0 document with one extra block, `time`. A cli
 
 Each step also carries its own time. The PMTiles metadata and the step's `tilejson.json` hold `"gbx:time": {"value", "token", "period"}`, so a step that you copy out still says what it is.
 
-The writer finishes a step before it lists it. A killed write never shows in the root. Two appends at the same time cannot lose a step, because the last root rewrite lists both.
+A PMTiles step also holds `"write"` in `gbx:time`: the id of the write that made it. A folder step holds it in `.gbx-xyz.json`. A client can ignore it.
+
+The writer finishes a step before it lists it, so a step that is still being written is not in the root. A write that fails, or that Spark aborts, removes the steps it made. A later write publishes its own steps and the steps the root already names. It does not publish a complete step that a killed write left, because nothing cleaned up after the kill. A write that reruns the same input rewrites those steps, and a folder series takes them over. The leftovers of a killed write go once nothing that write left has changed for a day. A file a killed task cut short goes once it is an hour old and no write still open began before it. An unfinished step folder goes with the other leftovers of its write, and an empty one by the same hour rule. The steps of a write that is still running join the root when that write publishes.
+
+Two writes can publish to one series at the same time, on one cluster or on two. Neither loses a step of the other from the root's record:
+
+- Each publish adds its record as a new file and never writes over another's. It then reads the record again and merges what another write added.
+- On a Volume, a file another cluster wrote can show late in a listing. A publish then looks up each recorded step by its path. When that misses too, the record keeps the step for 20 minutes. A step kept that way holds no place in a rolling window, so the window never deletes a real step in its stead.
+- A write returns only when the root and the record both name every step it wrote that its window keeps. Until then it publishes again. After 10 minutes it fails with an error that names the root.
+- A publish on another cluster that cannot see that record yet can still write a root without those steps. The record keeps them, and the next publish puts them back in the root.
+- When two writes set different windows, the window set last wins. When they set them at the same time, one window wins on every machine and both writes apply it. The write whose window loses is told. The call prints a note that names both windows and the one that applies. The export's status line shows it while the write runs, and the driver log holds the same warning. A step that one write's window deletes leaves the root.
+- When two clusters write the same new PMTiles step at once, the file that lands last stays. The root describes that file, and a failed write never removes it.
+- When two writes put tiles in the same new folder step, the tiles of both stay. The step's TileJSON and the root cover the tiles of both writes. A write that finds a tile of the other write with other bytes fails with a `Fix:` and leaves that tile as it is.
 
 ## Tokens {#tokens}
 
@@ -73,7 +85,7 @@ A token names a step's archive or folder. It is the time in ISO 8601 basic form,
 
 A TIMESTAMP is cut in UTC and its token ends in `Z`, at hour and finer. A TIMESTAMP_NTZ and a DATE are cut as they stand, with no `Z`. Pass `timeFormat`, a Python `strftime` pattern, to name the files another way. A pattern that gives two steps one name is refused.
 
-The period is an ISO 8601 duration. Pass `period=` to declare it. Without it, GeoBrix infers it from the gaps between steps. Steps of 28 to 31 days infer `P1M`, and 365 or 366 days infer `P1Y`. A series with uneven gaps has no period. A declared period holds every value to it: 12:05 does not sit on `P1D`.
+The period is an ISO 8601 duration. Pass `period=` to declare it. Without it, GeoBrix infers it from the gaps between steps. Steps of 28 to 31 days infer `P1M`, and 365 or 366 days infer `P1Y`. A step that is a whole multiple infers a multiple, such as `P2Y`. A series whose gaps share no common step has no period. A declared period holds every value to it: 12:05 does not sit on `P1D`.
 
 The time column of a series is a DATE, TIMESTAMP or TIMESTAMP_NTZ. Cast any other type first. For an integer year, use `make_date(year, 1, 1)` with `P1Y`. The token is still `2024`.
 
@@ -130,7 +142,7 @@ The `pmtiles_gbx` and `xyz_gbx` writers take a frame of `z`, `x`, `y`, `bytes` a
 | `catalog` | `stac` writes `collection.json` and `items.json`. The default is `none` |
 | `metadata` | A JSON object: `name`, `description`, `attribution`, `vector_layers` |
 
-A PMTiles series is one archive for each step, so `shardZoom` must be 0. `mode` is `append` or `overwrite`. A repeated `(time, z, x, y)` of a raster tile is refused with a `Fix:`. Make one mosaic for each step, for example with `mint_vrt`.
+A PMTiles series is one archive for each step, so `shardZoom` must be 0. `mode` is `append` or `overwrite`. An `overwrite` clears the old series first and then writes the new one. Until the new steps are published, a reader finds an empty root, then a part of the new series. It is not a swap. Overwrite when no one is reading, or write to a new root and move the readers to it. The clear deletes the steps the series named when the overwrite began. It deletes a step file that no version names only when two things hold. The file is over a day old, and it is named as the writer names a step. A step another write publishes meanwhile stays, and a file that is not a step is never touched. An overwrite starts a new window: it does not keep the `retain` of the series it replaces. A killed or cancelled overwrite leaves an empty or partly written series, and running the overwrite again, or an append, works. An overwrite assumes no one is writing to the old series while it runs. A step published meanwhile stays. The next publish drops the entries of the old steps that a concurrent write carried. A repeated `(time, z, x, y)` of a raster tile is refused with a `Fix:`. Make one mosaic for each step, for example with `mint_vrt`.
 
 ### One pyramid for each step in SQL
 
@@ -148,7 +160,7 @@ A scheduled job adds the newest step and leaves the others as they are. Write th
   source="docs/tests/python/formats/tile_series_examples.py"
   testFile="docs/tests/python/formats/test_tile_series_examples.py" />
 
-An append writes only the new step, then rebuilds the root from the complete steps on disk. A scheduled one-step append took about 12 s in our tests, so an hourly feed fits.
+An append writes only the new step, then rebuilds the root. The rebuild checks the step it wrote and trusts the recorded root for the others. It makes the same number of file system calls however many steps the series holds, so an hourly feed fits. A write that replaces a step the root already names leaves a small guard file until the root is written. If a kill leaves it, the next write checks that step again. A folder write that adds tiles to a step another write finished, and then fails, leaves those tiles in the step. The root may not cover them. A rerun of the same input finds the tiles, puts them in the root and leaves the bytes as they are. An overwrite removes them.
 
 `retain` is a duration or a count. A duration keeps the steps strictly after `latest - duration`. A count keeps the last N steps. The window is measured from the latest step, never from the clock, so a rerun drops the same steps. The call rewrites the root first, so clients stop seeing expired steps, then it deletes their files. The value `"all"` clears a window that an earlier call recorded.
 
@@ -240,7 +252,7 @@ A GeoJSON tree is a static `{z}/{x}/{y}.geojson` folder, or `{time}/{z}/{x}/{y}.
   source="docs/tests/python/formats/tile_series_examples.py"
   testFile="docs/tests/python/formats/test_tile_series_examples.py" />
 
-GeoJSON tiles are several times larger than MVT tiles. They have no quantization and no delta encoding. For dense data, write fewer zoom levels or use MVT.
+GeoJSON tiles are several times larger than MVT tiles before gzip. They have no quantization and no delta encoding. GeoJSON tiles were 5.0 times larger than MVT for 100,000 pickups, a 23% sample of one day of New York taxi pickups. The whole day of 442,319 pickups gave 5.6 times. With gzip the GeoJSON tiles were smaller on this data: 0.8 times the MVT size for the sample and 0.84 times for the day. A control on the same points shows two causes. The time and fare properties compress better as text than as MVT values. At low zoom, GeoJSON also rounds coordinates to a decimal grid that merges points. The largest z10 tile held 94,288 points on 4,091 distinct coordinates, against 67,467 in MVT. With the properties dropped, gzipped GeoJSON was 0.90 times the MVT size at z10 and 1.3 times at z14. Lines and polygons may differ. Serve GeoJSON tiles gzipped. At z10 the largest tile held 94,288 points and weighed 11.8 MB, or 582 KB gzipped. For dense data, start the tree at a higher zoom. MVT tiles are about 5 times smaller before gzip, which is the size a client parses.
 
 OpenLayers loads these tiles as they are:
 
@@ -304,6 +316,17 @@ A `FILE MANAGED` column is the Databricks option that keeps files in sync with t
 - A static host needs the paths `{token}/{z}/{x}/{y}.png`. A managed file has a name that the platform chooses, so it cannot give those paths.
 
 Use a `FILE MANAGED` column for a table of whole files that you want governed with the table, such as source rasters. See the [File writer](./file).
+
+## From one archive per year to a series {#from-per-year}
+
+Many maps keep one archive for each year, such as `imagery_2022.pmtiles`, and a list of those names in the app. A series replaces the list with one root. To move over:
+
+1. Write every year into one tile table. Make the time column a DATE with `make_date(year, 1, 1)`, and keep the tileset column.
+2. Export once with `time="all"` instead of one call for each year. The period is inferred, so two-year steps give `P2Y`. The tokens stay the years.
+3. Read `series.json` in the app and list `time.tokens`. Build each URL from the root's `pmtiles` template.
+4. Leave the old archives in place until every client reads the root. Then remove them.
+
+The step archives sit in a folder named for the series, so they do not clash with the old files. A missing year keeps the period when the other gaps are multiples of it. Gaps that share no common step give a `null` period.
 
 ## Limits and refusals {#limits}
 

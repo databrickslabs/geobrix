@@ -194,10 +194,10 @@ series:
     run:
       - Import the notebooks into a Databricks workspace.
       - Set `catalog_name` and `schema_name` in `config_nb`, and check that the Volume `data` exists.
-      - Run notebooks 01 to 04 in numeric order.
+      - Run notebooks 01 to 05 in numeric order.
     compute: Serverless environment 6, with no JAR.
     tier: bronze
-    tested_with: "0.6.0"
+    tested_with: "0.6.1"
     screenshot: resources/images/screenshots/helios_solar_score.png
     links: [installation, api/stac]
 
@@ -257,6 +257,24 @@ series:
     tested_with: "0.6.0"
     screenshot: resources/images/diagrams/zarr-weather-features/zarr-weather-features.png
     links: [api/zarr-stores, installation]
+
+  - id: tile-series
+    title: "Tile series: weather frames, taxi counts and taxi points with time"
+    path: examples/notebooks/tile-series
+    docs_page: notebooks/tile-series
+    type: notebook-series
+    industry: horizontals
+    other_industries: []
+    products: [Unity Catalog]
+    run:
+      - Import the notebooks into a Databricks workspace.
+      - Set `catalog_name` and `schema_name` in `config_nb`. The Volume `data` must exist in that schema.
+      - Run all cells of a notebook from top to bottom.
+    compute: Serverless environment 6, with no JAR.
+    tier: bronze
+    tested_with: "0.6.1"
+    screenshot: resources/images/tile-series/era5-ida-landfall.png
+    links: [writers/tile-series, api/tiles-functions, api/vectorx-functions, api/vizx-pmtiles, installation]
 
   - id: uc-functions
     title: "GeoBrix Unity Catalog SQL examples"

@@ -1100,3 +1100,20 @@ def test_runs_with_no_part_prune_the_files_of_earlier_runs(tmp_path):
     )
     H.fetch_rows(assets, out, ok, ("h",), fetch=Fetch(src), sleep=NO_SLEEP)
     assert "part-0-of-1.json" in os.listdir(os.path.join(out, V.MANIFEST_DIR))
+
+
+def test_the_margin_a_download_keeps_free_scales_with_a_small_disk(
+    tmp_path, monkeypatch
+):
+    """A 1 GiB /tmp (a Serverless worker) cannot keep 512 MiB free beside a 512 MB quad: the margin is an eighth of
+    the disk there, and the full 512 MiB on a disk that is big enough."""
+    import collections
+
+    Usage = collections.namedtuple("Usage", "total used free")
+    gib = 1024**3
+    monkeypatch.setattr("shutil.disk_usage", lambda p: Usage(gib, 0, gib))
+    quad = 512 * 1000**2
+    assert V.space_needed(quad) == int(quad * 1.1) + gib // 8
+    assert V.space_needed(quad) < gib  # a 512 MB quad can be fetched there
+    monkeypatch.setattr("shutil.disk_usage", lambda p: Usage(100 * gib, 0, 90 * gib))
+    assert V.space_needed(quad) == int(quad * 1.1) + V.LOCAL_MARGIN_BYTES

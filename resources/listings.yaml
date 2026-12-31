@@ -154,19 +154,20 @@ examples:
     tagline: "Turn rooftop, imagery and terrain data into PMTiles maps for solar site selection"
     what:
       - >-
-        A four-notebook series that takes one San Francisco bounding box and turns it into self-contained PMTiles archives,
+        A five-notebook series that takes one San Francisco bounding box and turns it into self-contained PMTiles archives,
         one per data modality: building footprints, aerial imagery and terrain.
       - >-
         It scores candidate rooftops by sun exposure from slope, aspect and hillshade, then shards a layer into a
-        multi-archive mosaic for web-scale delivery.
+        multi-archive mosaic for web-scale delivery. A last notebook keeps aerial imagery in a tile table, from a park to a whole county.
     reuse: needs adaptation
     reuse_note: Change the bounding box to build the same maps elsewhere.
     business_user: No. A data engineer runs the notebooks.
     prerequisites:
       - Serverless (set Environment to version 6), or Databricks Runtime 17.3 LTS or 18 LTS. The default runs at the Python level.
-      - GeoBrix 0.6.0. `config_nb` installs the `geobrix[stac,vizx]` environment 6 wheel and, in a separate step, the Overture CLI.
+      - GeoBrix 0.6.2. `config_nb` installs the `geobrix[stac,vizx]` environment 6 wheel and, in a separate step, the Overture CLI.
       - A Unity Catalog catalog and schema set in `config_nb`, and a Volume named `data` that already exists under the schema.
       - Network access over HTTPS to Overture Maps and to Planetary Computer for NAIP and 3DEP. There is no offline fallback.
+      - For notebook 05, a SQL warehouse and the right to create functions in one schema.
     tags: [pmtiles, solar, terrain, hillshade, overture, naip, tiling, web-maps]
   orthomosaic:
     tagline: "Turn drone photos into a georeferenced orthomosaic and segmented objects"
@@ -222,6 +223,34 @@ examples:
       - A schema and a Volume you can write to. The notebook creates two Unity Catalog tables and writes files under `WORK_DIR`.
       - The sample cube, generated with `write_era5_cube` into a Volume of yours (about 3.6 MB).
     tags: [zarr, weather, era5, data-cube, time-series, features, versioning, unity-catalog]
+  tile-series:
+    tagline: "Turn real weather frames and taxi trips into tile series, and time-aware vector tiles"
+    what:
+      - >-
+        A self-contained notebook that copies six days of real ERA5 mean sea level pressure around Hurricane Ida from
+        the public ARCO-ERA5 store, colours each hour and cuts a zoom pyramid for each. It writes the 144 hourly
+        steps to one Unity Catalog tile table.
+      - >-
+        It exports the table as a PMTiles series in one call, draws it as a map with a time slider and a legend, and
+        appends one more hour with a rolling three-day window.
+      - >-
+        A second notebook counts the New York taxi pickups of 2015 in each H3 cell for each hour and cuts a vector tile
+        pyramid for every hour. It writes the January hours, 744 steps, or the whole year, 8,760 steps, to one tile
+        table and exports a PMTiles series in one call. A map shows one day with a time slider.
+      - >-
+        A third notebook keeps the time inside each feature. It cuts the pickups of one day into vector tiles with the
+        pickup time and fare as numbers, and exports one PMTiles archive. It cuts the same points as a static GeoJSON
+        tile tree and measures its size against the archive.
+    reuse: needs adaptation
+    reuse_note: Change the variable, the dates and the box in the settings cell. Or point the first steps at your own Zarr cube, point counts or points.
+    business_user: No. A data engineer or analyst runs the notebook.
+    prerequisites:
+      - Serverless environment 6 on Python 3.12, with no JAR. The install cell adds the `zarr` and `vizx` extras of the environment 6 wheel.
+      - GeoBrix 0.6.2. The install cell takes the wheel from the GitHub release.
+      - A schema and a Volume named `data` that you can write to. The notebook writes one Unity Catalog table and the series files.
+      - Network access to the public ARCO-ERA5 store on Google Cloud Storage. The copy is about 3 MB at the default size.
+      - A SQL warehouse that you can use, for the last step of notebook 02. The taxi notebooks read the public trip files in `/databricks-datasets`.
+    tags: [era5, weather, time-series, pmtiles, tile-tables, raster-tiles, vector-tiles, mvt, geojson, h3, taxi, map-slider, unity-catalog]
   bigdata-formats:
     tagline: "Take open GeoParquet to governed tables, fast spatial queries and map tiles"
     what:
@@ -395,10 +424,11 @@ assets:
     asset_type: demo
     resource_url: https://databrickslabs.github.io/geobrix/docs/notebooks/helios
     description: >-
-      Turn rooftop, imagery and terrain data into PMTiles maps for solar site selection. A four-notebook series that
+      Turn rooftop, imagery and terrain data into PMTiles maps for solar site selection. A five-notebook series that
       takes one San Francisco bounding box and turns it into self-contained PMTiles archives, one per data modality:
       building footprints, aerial imagery and terrain. It scores candidate rooftops by sun exposure from slope, aspect
-      and hillshade, then shards a layer into a multi-archive mosaic for web-scale delivery.
+      and hillshade, then shards a layer into a multi-archive mosaic for web-scale delivery. A last notebook keeps
+      aerial imagery in a tile table, from a park to a whole county.
     is_customer_facing: true
     tags: [pmtiles, solar, terrain, hillshade, overture, naip, geobrix]
   - external_ref: geobrix-example-orthomosaic

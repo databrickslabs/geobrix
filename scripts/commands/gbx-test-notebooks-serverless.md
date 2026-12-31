@@ -115,14 +115,14 @@ The executed export (`databricks jobs export-run --views-to-export CODE`) is the
 
 ## Default behavior
 
-Without `--notebook` or `--dir`, runs all four Helios example notebooks
-(`examples/notebooks/helios/0*.ipynb`) on the env6 wheel with `extras=stac,vizx`
-and `--extra-deps rich,overturemaps>=2,<3` (the Overture CLI fast path the notebooks use).
+Without `--notebook` or `--dir`, the command runs all five Helios example notebooks
+(`examples/notebooks/helios/0*.ipynb`). It uses the env6 wheel with `extras=stac,vizx`.
+It adds `--extra-deps rich,overturemaps>=2,<3`, the Overture CLI fast path the notebooks use.
 
 ## Examples
 
 ```bash
-# Run all four Helios notebooks on Serverless (default)
+# Run all five Helios notebooks on Serverless (default)
 bash scripts/commands/gbx-test-notebooks-serverless.sh --profile oauth-fe
 
 # Run a single notebook with only the vizx extra

@@ -10,6 +10,8 @@ import seriesEx from '!!raw-loader!../../tests/python/formats/tile_series_exampl
 
 `ArcoEra5Downloader` stages a time and area cut of **ERA5** hourly weather as a Zarr store on a Unity Catalog Volume. The source is the public ARCO-ERA5 copy of ERA5, in the Google Cloud bucket `gcp-public-data-arco-era5`. ERA5 comes from the Copernicus Climate Change Service and is released under CC-BY-4.0.
 
+`ArcoEra5Downloader` is new in GeoBrix 0.6.2.
+
 The source holds the whole globe, 37 pressure levels and surface variables, hourly from 1940. One chunk is one hour of the globe at 0.25°. The helper copies only the hours and the box you ask for, so the cut is small.
 
 :::note Prerequisites

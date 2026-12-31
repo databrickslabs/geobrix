@@ -27,10 +27,46 @@ def test_the_picture_parts_share_the_years_and_cover_each_once():
         S.part_years(years, 5, 4)
 
 
-def test_the_tiles_are_one_table_with_a_year_column_and_hero_does_nothing(capsys):
-    assert (S.TABLE, S.TILESET, S.TIME_COL) == ("scale_tiles_timelapse", "naip_lease_a", "year") and S.ZOOMS == (12, 16)
+def test_the_tiles_are_one_table_keyed_by_a_date_and_hero_does_nothing(capsys):
+    assert (S.TABLE, S.TILESET, S.TIME_COL, S.VINTAGE_COL) == ("scale_tiles_timelapse", "naip_lease_a", "year", "vintage") and S.ZOOMS == (12, 16)
     assert S.main(["--step", "land", "--scale", "hero"]) == 0
     assert "adds nothing" in capsys.readouterr().out
+
+
+def test_the_input_year_becomes_the_first_of_january_of_that_year_in_a_date_column(spark):
+    from pyspark.sql import functions as F
+
+    frame = spark.createDataFrame([(2012,), (2014,), (2024,)], "year int")
+    got = S.with_vintage(frame)
+    assert got.columns == ["vintage"] and dict(got.dtypes) == {"vintage": "date"}
+    assert [str(r["vintage"]) for r in got.orderBy("vintage").collect()] == ["2012-01-01", "2014-01-01", "2024-01-01"]
+    assert S.TIME_COL not in S.with_vintage(frame.withColumn("z", F.lit(1))).columns
+
+
+def test_the_series_root_names_every_step_and_the_period_the_writer_inferred(tmp_path):
+    import json
+
+    for y, n in ((2012, 5), (2014, 7)):
+        (tmp_path / f"{y}.pmtiles").write_bytes(bytes(n))
+    (tmp_path / "series.json").write_text(json.dumps({"time": {"values": ["2012-01-01", "2014-01-01"], "tokens": ["2012", "2014"], "default": "2014", "period": "P2Y", "unit": "year"}}))
+    got = S.series_summary(str(tmp_path))
+    assert got == {"tokens": ["2012", "2014"], "period": "P2Y", "unit": "year", "bytes": {"2012": 5, "2014": 7}}
+    (tmp_path / "2014.pmtiles").unlink()
+    with pytest.raises(RuntimeError, match="Fix"):
+        S.series_summary(str(tmp_path))
+
+
+def test_each_phase_of_the_tiles_step_prints_its_own_time_and_the_total_so_far(capsys):
+    ticks = iter([100.0, 112.4, 580.0, 583.1, 603.4])
+    ph = S.Phases(clock=lambda: next(ticks))
+    for name in ("plan", "render and write", "counts", "export"):
+        ph.lap(name)
+    assert capsys.readouterr().out.splitlines() == [
+        "TIMING plan: 12s (12s since the step began)",
+        "TIMING render and write: 468s (480s since the step began)",
+        "TIMING counts: 3s (483s since the step began)",
+        "TIMING export: 20s (503s since the step began)",
+    ]
 
 
 def test_the_parent_windows_are_read_at_the_finest_zoom_with_a_small_margin(tmp_path):

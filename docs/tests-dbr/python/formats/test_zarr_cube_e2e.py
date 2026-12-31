@@ -1,6 +1,7 @@
 """Zarr data cubes on Databricks: a managed store, its pyramid, an append, the catalog, and the five SQL recipes.
 
-One story, in order: each test starts from what the one before it left in the suite's schema. The pyramid catalog
+One story, in order: each test starts from what the one before it left in the suite's schema.
+Run the whole file. A test run alone fails at once, naming the steps it needs (``need``). The pyramid catalog
 and the recipe tables are what a SQL warehouse reads, so ``GBX_ZARR_E2E_KEEP=<schema>`` keeps the schema for that read
 (``gbx:test:python-dbr --env GBX_ZARR_E2E_KEEP=<schema>``); without it the schema, its tables and its Volume are dropped.
 ``GBX_ZARR_E2E_WHEEL_DIR=<Volume folder of the env 6 wheel>`` also installs ``gbx_tiles_time_token`` as a Unity Catalog
@@ -9,6 +10,7 @@ function in that schema, so a warehouse can run the token recipe.
 The tests print one line, ``ZARR-E2E-COUNTS {...}``, with the row count of the catalog query and of each recipe.
 """
 
+import functools
 import json
 import os
 import sys
@@ -33,7 +35,7 @@ def env(request, gpq):
     from databricks.labs.gbx import register
 
     spark = gpq.spark
-    keep = os.environ.get("GBX_ZARR_E2E_KEEP")
+    keep = cube.keep_schema(os.environ.get("GBX_ZARR_E2E_KEEP"))  # refused before any SQL runs
     schema = keep or "gbx_zarr_e2e_" + uuid.uuid4().hex[:8]
     spark.sql(f"DROP SCHEMA IF EXISTS {gpq.catalog}.{schema} CASCADE")  # a kept schema of an earlier run is replaced
     spark.sql(f"CREATE SCHEMA {gpq.catalog}.{schema}")
@@ -44,7 +46,7 @@ def env(request, gpq):
     where = f"{gpq.catalog}.{schema}"
     state = SimpleNamespace(
         spark=spark, catalog=gpq.catalog, schema=schema, where=where, volume=f"/Volumes/{gpq.catalog}/{schema}/v",
-        store=f"{where}.ida_t2m", pyramids=f"{where}.zarr_pyramids",
+        store=f"{where}.ida_t2m", pyramids=f"{where}.zarr_pyramids", done=set(),
     )  # fmt: skip
     try:
         yield state
@@ -59,6 +61,24 @@ def env(request, gpq):
         emit("ZARR-E2E-COUNTS " + json.dumps(COUNTS, sort_keys=True))  # pytest hides a passing fixture's print
 
 
+def step(n, *needs):
+    """Mark a test as step ``n`` of the story. It fails at once, with a Fix, when a step it builds on has not passed."""
+
+    def wrap(fn):
+        @functools.wraps(fn)
+        def run(env):
+            missing = [m for m in needs if m not in env.done]
+            if missing:
+                pytest.fail(f"step {n} builds on steps {missing}, which have not passed. Fix: run the whole file, in order, not one test.", pytrace=False)  # fmt: skip
+            out = fn(env)
+            env.done.add(n)
+            return out
+
+        return run
+
+    return wrap
+
+
 def pyramid_path(env, name):
     return f"{env.volume}/pyramids/{name}.zarr"
 
@@ -66,6 +86,7 @@ def pyramid_path(env, name):
 # --- (a) to (d): the store, its pyramid, an append, and the catalog -------------------------
 
 
+@step(1)
 def test_1_a_pyramid_of_a_managed_store_is_listed_in_the_catalog(env):
     from databricks.labs.gbx.zarr import gbx_zarr_pyramid
 
@@ -78,6 +99,7 @@ def test_1_a_pyramid_of_a_managed_store_is_listed_in_the_catalog(env):
     assert rows[0]["objects"] > 0 and rows[0]["bytes"] > 0
 
 
+@step(2, 1)
 def test_2_an_append_adds_a_row_and_the_current_build_is_one_row(env):
     from databricks.labs.gbx.zarr import CURRENT_BUILD_PORTABLE_SQL, gbx_zarr_pyramid
 
@@ -104,6 +126,7 @@ def test_2_an_append_adds_a_row_and_the_current_build_is_one_row(env):
 # --- the label row filter: a row the builder cannot see -----------------------------------------
 
 
+@step(3, 2)
 def test_3_a_row_filter_that_hides_a_row_refuses_an_append_without_labels(env):
     from databricks.labs.gbx.zarr import gbx_zarr_pyramid
 
@@ -154,6 +177,7 @@ def cold_runs(rows, hours=6):
     return out
 
 
+@step(4, 2)
 def test_4_wells_below_freezing(env):
     spark = env.spark
     wells = f"{env.where}.wells"
@@ -169,6 +193,7 @@ def test_4_wells_below_freezing(env):
     COUNTS["wells_below_freezing"] = len(got)
 
 
+@step(5, 2)
 def test_5_pipeline_exposure(env):
     spark = env.spark
     lines = f"{env.where}.lines"
@@ -185,22 +210,25 @@ def test_5_pipeline_exposure(env):
     COUNTS["pipeline_exposure"] = len(got)
 
 
+@step(6, 2)
 def test_6_field_heat_stress(env):
     spark = env.spark
     fields = f"{env.where}.fields"
     ex.build_field_table(spark, env.store, fields)
-    assert spark.table(fields).count() == len(ex.FIELDS) * 9
+    assert spark.table(fields).count() == len(ex.FIELDS)  # one row for each field and day, and the 9 hours are one day
     got = spark.sql(ex.FIELD_HEAT_STRESS_SQL.format(table=fields)).collect()
     assert [(r["field_id"], r["season"], r["hot_days"]) for r in got] == [(1, 2021, 0), (2, 2021, 0), (3, 2021, 0)]
     hot = f"{env.where}.fields_hot"
     spark.sql(f"CREATE TABLE {hot} AS SELECT * EXCEPT (tmmx_mean), tmmx_mean + 30.0 AS tmmx_mean FROM {fields}")
     rows = collected(spark, hot)
     want = sorted((f, 2021, sum(1 for r in rows if r["field_id"] == f and r["tmmx_coverage"] > 0.8 and r["tmmx_mean"] > 308.15)) for f in (1, 2, 3))  # fmt: skip
+    assert want == [(1, 2021, 1), (2, 2021, 1), (3, 2021, 1)]  # a day, not nine hours
     got = spark.sql(ex.FIELD_HEAT_STRESS_SQL.format(table=hot)).collect()
     assert [(r["field_id"], r["season"], r["hot_days"]) for r in got] == want and sum(n for *_, n in want) > 0
     COUNTS["field_heat_stress"] = len(got)
 
 
+@step(7, 2)
 def test_7_latest_run_per_valid_hour(env):
     spark = env.spark
     store = ex.write_forecast_store(Path(env.volume) / "forecast.zarr", runs=4, leads=5)
@@ -220,6 +248,7 @@ def test_7_latest_run_per_valid_hour(env):
     COUNTS["latest_run_per_valid_hour"] = len(got)
 
 
+@step(8, 4)
 def test_8_steps_to_tokens(env):
     from databricks.labs.gbx.tiles import _time
 
@@ -237,6 +266,7 @@ def test_8_steps_to_tokens(env):
     COUNTS["steps_to_tokens"] = len(got)
 
 
+@step(9, 2)
 def test_9_the_token_function_is_installed_for_a_warehouse(env):
     """Only for a kept schema: a warehouse calls the Unity Catalog function, not the session one."""
     wheel_dir = os.environ.get("GBX_ZARR_E2E_WHEEL_DIR")
@@ -247,3 +277,14 @@ def test_9_the_token_function_is_installed_for_a_warehouse(env):
     uc.install(env.catalog, env.schema, wheel_dir, spark=env.spark, only=["gbx_tiles_time_token"])
     q = f"SELECT {env.where}.gbx_tiles_time_token(TIMESTAMP_NTZ'2021-08-26 05:30:00', 'PT1H') AS k"
     assert env.spark.sql(q).first()["k"] == "20210826T05Z"
+
+
+# --- the guard on a kept schema runs without Databricks ---------------------------------------
+
+
+def test_a_kept_schema_that_is_not_the_suites_own_is_refused_before_any_sql():
+    assert cube.keep_schema(None) is None
+    assert cube.keep_schema("gbx_zarr_e2e_keep20") == "gbx_zarr_e2e_keep20"
+    for bad in ("main", "gbx_zarr_e2e", "gbx_zarr_e2e_", "Gbx_zarr_e2e_x", "gbx_zarr_e2e_a.b", "gbx_zarr_e2e_x; DROP", "geospatial_docs.gbx_zarr_e2e_x", ""):
+        with pytest.raises(ValueError, match=r"(?s)not a schema this suite may drop.*Fix:"):
+            cube.keep_schema(bad)

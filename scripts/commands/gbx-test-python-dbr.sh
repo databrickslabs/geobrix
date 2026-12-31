@@ -75,7 +75,8 @@ ${BOLD}OPTIONS:${NC}
     --extra-deps CSV     More pip requirements. Serverless: added after pytest (which is always installed). A classic
                          cluster (--new-cluster, --cluster-id): a first %pip cell installs them on every node.
     --env K=V            Set an environment variable in the notebook before pytest starts (repeatable), for example
-                         GBX_ZARR_E2E_KEEP=<schema> to keep a suite's tables.
+                         GBX_ZARR_E2E_KEEP=<schema> to keep a suite's tables. The value is written as text into the
+                         notebook that is uploaded to the workspace: never pass a secret this way.
     --ws-dir WSPATH      Workspace folder of the generated notebook (one per run when runs overlap).
     --run-name LABEL     Label added to the job run's name (gbx-nb:gbx_dbr_docs_tests [LABEL]), to tell runs apart.
     --profile NAME       Databricks CLI profile for a Databricks run (required with it; never chosen for you)
@@ -183,6 +184,10 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --env)
+            if [[ "${2:-}" != ?*=* ]]; then
+                echo -e "${RED}❌ --env needs K=V (a name, '=', then the value); got '${2:-}'. Fix: pass --env NAME=value${NC}"
+                exit 1
+            fi
             RUN_ENV+=("$2")
             shift 2
             ;;
@@ -288,8 +293,24 @@ if verbose == "true":
 args.append("--tb=short")
 import os, shlex
 env_pairs = [kv for kv in os.environ.get("GBX_RUN_ENV", "").splitlines() if "=" in kv]
-import re  # a specifier keeps its own commas (a>=1,<2,b is two requirements), as the notebook runner splits them
-classic_deps = [d.strip() for d in re.split(r",(?=\s*(?:[A-Za-z]|--))", os.environ.get("GBX_CLASSIC_DEPS", "")) if d.strip()]
+import re
+
+
+def split_deps(csv):
+    """Split on commas outside brackets: a specifier keeps its commas (a>=1,<2,b is two requirements)
+    and so does an extras list (pkg[a,b] is one)."""
+    out, depth, cur = [], 0, ""
+    for i, ch in enumerate(csv):
+        depth += (ch == "[") - (ch == "]" and depth > 0)
+        if ch == "," and depth == 0 and re.match(r"\s*(?:[A-Za-z]|--)", csv[i + 1 :]):
+            out.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    return [d.strip() for d in out + [cur] if d.strip()]
+
+
+classic_deps = split_deps(os.environ.get("GBX_CLASSIC_DEPS", ""))
 src = [
     f"# What: run the Databricks doc tests ({', '.join(args)}{' -m ' + markers if markers else ''}) on this compute. Run: {run_name or 'unnamed'}.\n",
     "# Expected: pytest exits 0; every test passes or skips with its reason (a missing product function skips only off-cluster).\n",

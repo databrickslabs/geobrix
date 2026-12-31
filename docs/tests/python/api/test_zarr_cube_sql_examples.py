@@ -1,9 +1,11 @@
 """Executes the SQL recipes for Zarr data-cube tables on the sample cube (Docker only).
 
-Each test builds the small table a recipe reads with the real sampling function, runs the recipe's SQL on
-a local Delta session, and checks its shape and one value that numpy computes from the collected rows. The
-sample cube never drops below 263.15 K or passes 308.15 K, so the freezing and heat recipes also run on a
-copy of their table with the temperature moved: the SQL text stays as the page shows it.
+Each test builds the small table a recipe reads with the real sampling function.
+It runs the recipe's SQL on a local Delta session.
+It checks the shape and one value that numpy computes from the collected rows.
+The sample cube never drops below 263.15 K or passes 308.15 K.
+So the freezing and heat recipes also run on a copy of their table with the temperature moved.
+The SQL text stays as the page shows it.
 """
 
 import datetime as dt
@@ -187,21 +189,32 @@ def hot_days(rows, limit=HOT, covered=0.8):
 
 
 def test_field_heat_stress(spark, cube, new_table):
+    from databricks.labs.gbx.zarr import gbx_zarr_zonal_stats
+
     name = new_table("fields")
     fields = ex.build_field_table(spark, cube, name)
-    assert fields.count() == len(ex.FIELDS) * 48
+    assert fields.count() == len(ex.FIELDS) * 2  # one row for each field and day: 2023-01-01 and 2023-01-02
     rows = fields.collect()
+
+    # the daily value is the highest hourly mean, and the daily coverage the lowest, from the hourly zonal stats
+    hourly = gbx_zarr_zonal_stats(spark, spark.createDataFrame(ex.FIELDS, "field_id INT, geom STRING"), cube, variables=["t2m"]).collect()  # fmt: skip
+    for r in rows:
+        mine = [h for h in hourly if h["field_id"] == r["field_id"] and h["time"].date() == r["day"]]
+        assert len(mine) == 24
+        assert r["tmmx_mean"] == pytest.approx(max(h["t2m_mean"] for h in mine), rel=1e-12)
+        assert r["tmmx_coverage"] == pytest.approx(min(h["t2m_coverage"] for h in mine), rel=1e-12)
+
     got = spark.sql(ex.FIELD_HEAT_STRESS_SQL.format(table=name)).collect()
     assert [tuple(r) for r in got] == hot_days(rows)
     assert [(r["field_id"], r["season"]) for r in got] == [(1, 2023), (2, 2023), (3, 2023)]
     assert all(r["hot_days"] == 0 for r in got)  # the cube tops out at 307 K
 
-    # a copy 10 K hotter: the hours above 308.15 K are the ones numpy counts
+    # a copy 10 K hotter: the days above 308.15 K are the ones numpy counts
     hotter = moved(spark, name, new_table("hot"), "tmmx_mean", 10.0)
     want = hot_days(spark.table(hotter).collect())
     got = spark.sql(ex.FIELD_HEAT_STRESS_SQL.format(table=hotter)).collect()
     assert [tuple(r) for r in got] == want
-    assert sum(n for _, _, n in want) > 0
+    assert 0 < sum(n for _, _, n in want) <= len(ex.FIELDS) * 2  # days, never hours
 
     # a field that the cube covers less than 80 % is left out
     spark.sql(f"UPDATE {hotter} SET tmmx_coverage = 0.5 WHERE field_id = 2")

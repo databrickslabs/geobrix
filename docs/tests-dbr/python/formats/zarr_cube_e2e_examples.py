@@ -6,6 +6,7 @@ its tables unchanged. That file is the doc-test twin: the notebook runner packs 
 """
 
 import importlib.util
+import re
 from pathlib import Path
 
 import numpy as np
@@ -62,3 +63,19 @@ def append_hours(spark, table, start, hours):
     from databricks.labs.gbx.zarr import gbx_zarr_write
 
     return gbx_zarr_write(dataset(start, hours), table, mode="append", append_dim="time", spark=spark)
+
+
+KEEP_PREFIX = "gbx_zarr_e2e_"
+
+
+def keep_schema(name):
+    """The schema a kept run uses, checked before any SQL runs: the e2e drops it with CASCADE, so it must be its own."""
+    if name is None:
+        return None
+    if not re.fullmatch(KEEP_PREFIX + r"[a-z0-9_]+", name):
+        raise ValueError(
+            f"GBX_ZARR_E2E_KEEP={name!r} is not a schema this suite may drop: its name must start with {KEEP_PREFIX!r} "
+            f"and hold only lower-case letters, digits and underscores, because a kept run drops it with CASCADE. "
+            f"Fix: pass a name such as {KEEP_PREFIX}keep1."
+        )
+    return name

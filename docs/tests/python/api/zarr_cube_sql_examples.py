@@ -1,14 +1,14 @@
 """SQL recipes for Zarr data-cube tables -- single source of truth.
 
-A SQL warehouse cannot read a Zarr store. It reads tables, and a notebook or a job makes them: the Zarr
-sampling functions return DataFrames, and one line of Spark writes each as a table. This file holds the
-five recipes that read those tables, the pyramid catalog query, and the Python that builds the small
-tables the recipes read from the sample cube (a synthetic weather cube: ``time`` 48 hourly steps x
-``latitude`` 181 x ``longitude`` 360, variable ``t2m``).
+A SQL warehouse cannot read a Zarr store. It reads tables.
+A notebook or a job makes them: the Zarr sampling functions return DataFrames, and one line of Spark saves each.
+This file holds the five recipes that read those tables and the pyramid catalog query.
+It also holds the Python that builds the small tables the recipes read from the sample cube.
+The sample cube is synthetic: ``time`` 48 hourly steps x ``latitude`` 181 x ``longitude`` 360, variable ``t2m``.
 
-Every recipe has a ``{table}`` placeholder for the table it reads. ``test_zarr_cube_sql_examples.py``
-runs each one on Spark and checks one value against numpy; ``tests-dbr/.../test_zarr_cube_e2e.py``
-runs them again on Databricks.
+Every recipe has a ``{table}`` placeholder for the table it reads.
+``test_zarr_cube_sql_examples.py`` runs each one on Spark and checks one value against numpy.
+``tests-dbr/.../test_zarr_cube_e2e.py`` runs them again on Databricks.
 
 Names that stand for what is yours when you run an example:
 
@@ -107,18 +107,21 @@ def build_line_table(spark, cube, table, sel=None):
 
 
 def build_field_table(spark, cube, table, sel=None):
-    """gbx_zarr_zonal_stats: the mean temperature of each field for every hour, named as a daily cube names it."""
+    """gbx_zarr_zonal_stats: one row per field and day, named as a daily cube names its columns.
+
+    The day's value is the highest hourly mean of the field, as ``tmmx`` is a daily maximum.
+    The day's coverage is the lowest hourly coverage.
+    """
     from pyspark.sql import functions as F
 
     from databricks.labs.gbx.zarr import gbx_zarr_zonal_stats
 
     fields = spark.createDataFrame(FIELDS, "field_id INT, geom STRING")
     stats = gbx_zarr_zonal_stats(spark, fields, cube, variables=["t2m"], sel=sel)
-    daily = stats.select(
-        "field_id",
-        F.to_date("time").alias("day"),
-        F.col("t2m_mean").alias("tmmx_mean"),
-        F.col("t2m_coverage").alias("tmmx_coverage"),
+    daily = (
+        stats.groupBy("field_id", F.to_date("time").alias("day"))
+        .agg(F.max("t2m_mean").alias("tmmx_mean"), F.min("t2m_coverage").alias("tmmx_coverage"))
+        .select("field_id", "day", "tmmx_mean", "tmmx_coverage")
     )
     daily.write.clusterBy("field_id", "day").saveAsTable(table)
     return spark.table(table)

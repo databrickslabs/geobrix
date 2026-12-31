@@ -206,3 +206,24 @@ def test_a_classic_run_installs_extra_deps_in_a_first_pip_cell_and_sets_env():
 def test_serverless_gets_no_pip_cell_and_no_env_by_default():
     nb = _notebook("--serverless", "--profile", "oauth-fe", "--extra-deps", "obstore>=0.11", "--dry-run")
     assert len(nb["cells"]) == 1 and "GBX_ZARR_E2E_KEEP" not in "".join(nb["cells"][0]["source"])
+
+
+def test_extra_deps_keep_a_specifiers_commas_and_an_extras_list():
+    nb = _notebook(
+        "--new-cluster", "--profile", "oauth-fe", "--extra-deps", "zarr>=3.4.1,<3.5,pkg[a,b]>=1,<2,other[c],last", "--dry-run"
+    )
+    first = "".join(nb["cells"][0]["source"])
+    assert first == "%pip install -q 'zarr>=3.4.1,<3.5' 'pkg[a,b]>=1,<2' 'other[c]' last\n"
+
+
+def test_a_bare_env_name_is_refused_with_a_fix():
+    for bad in ("GBX_X", "=v", ""):
+        r = _run("--new-cluster", "--profile", "oauth-fe", "--env", bad, "--dry-run")
+        assert r.returncode == 1 and "--env needs K=V" in r.stdout and "Fix:" in r.stdout, (bad, r.stdout)
+    r = _run("--new-cluster", "--profile", "oauth-fe", "--env", "A=b=c", "--dry-run")
+    assert r.returncode == 0, r.stdout
+
+
+def test_the_env_warning_is_in_help_and_the_registration():
+    assert "never pass a secret" in _run("--help").stdout
+    assert "never pass a secret" in (ROOT / "scripts" / "commands" / "gbx-test-python-dbr.md").read_text()

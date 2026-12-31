@@ -25,6 +25,17 @@ NEGATIVE = "non_match"
 SILVER_GATE_M = 1000.0
 
 
+def queue_fingerprint(queue):
+    """A short hash of the audit queue (a frame of `pair_key`, `split`, `stratum`, `shown_round`, `relabel`, `family_group`).
+
+    The rows are sorted by pair key, so the hash is the same for the same pairs in any order. It says whether a run
+    left the queue exactly as the labels were made on it.
+    """
+    cols = ["pair_key", "split", "stratum", "shown_round", "relabel", "family_group"]
+    text = queue[cols].sort_values("pair_key").astype(str).to_csv(index=False)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 def _hash(seed, key):
     """A 60-bit number from the seed and the key: the same for every run, independent of row order."""
     return int(hashlib.sha256(f"{seed}:{key}".encode()).hexdigest()[:15], 16)
@@ -608,3 +619,182 @@ def silver_to_labelled(silver, scores, cal_share=0.7, neg_per_pos=3, seed=SEED):
     pos = s[s["label"] == POSITIVE]
     neg = s[s["label"] == NEGATIVE].sort_values("h").head(neg_per_pos * max(len(pos), 1))
     return pd.concat([pos, neg]).merge(scores, on="pair_key")
+
+
+# ---- the road veto -----------------------------------------------------------------------------------------------
+#
+# A public road between two records rules them out as one place. The test draws the line between the two points (or,
+# where both records have a lot polygon, between the nearest points of the two polygons) and asks which roads cross it.
+# A crossing only rules a match out; no crossing never makes one. `ROAD_MARGIN_M` keeps a road that runs through the
+# point of a record that was placed on its street.
+
+ROAD_CLASSES = ("motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential")  # public roads; no service, driveway, parking aisle, track, path or footway
+ROAD_PAIR_M = 1000.0  # the pairs this close are tested; farther pairs score 0 on distance and are never vetoed
+ROAD_CELL_RES = 10    # the H3 resolution that covers the lines and the roads (cells about 70 m across)
+ROAD_MARGIN_M = 20.0  # a road counts only when it is more than this far from both end points of the line (points)
+LOT_MARGIN_M = 2.0    # the same for the line between two lots: its end points lie on the lot outlines, a few metres from the street
+
+
+def osm_lots_sql(bronze="poi_bronze_osm"):
+    """OpenStreetMap areas (polygons) with their kinds, as `poi_uri`, `kinds`, `lot_wkb`, `area_deg`."""
+    return f"""
+        SELECT concat('poi://osm/', osm_id) AS poi_uri, kinds, geom_wkb AS lot_wkb, st_area(st_geomfromwkb(geom_wkb)) AS area_deg
+        FROM {bronze}
+        WHERE st_geometrytype(st_geomfromwkb(geom_wkb)) IN ('ST_Polygon', 'ST_MultiPolygon') AND st_isvalid(st_geomfromwkb(geom_wkb))"""
+
+
+def overture_lots_sql(bronze="poi_bronze_overture_lots"):
+    """Overture parking areas, as `poi_uri`, `lot_wkb`, `area_deg`."""
+    return f"""
+        SELECT concat('poi://overture_lot/', id) AS poi_uri, geom_wkb AS lot_wkb, st_area(st_geomfromwkb(geom_wkb)) AS area_deg
+        FROM {bronze}"""
+
+
+LOT_FAMILY_KINDS = {"truck_stop": ["fuel_hgv", "hgv_parking", "rest_area"], "truck_parking": ["hgv_parking", "rest_area"],
+                    "rest_area": ["rest_area", "hgv_parking"], "car_parking": ["car_parking"], "fuel": ["fuel_hgv"],
+                    "ev_charging": ["charging"]}
+
+
+def record_lots_sql(std="poi_std", osm_lots="osm_lots", ov_lots="ov_lots", lot_kinds="lot_kinds"):
+    """The lot polygon of each record that has one: `poi_id`, `lot_id`, `lot_wkb`, `lot_source`.
+
+    A record that is an OpenStreetMap area has its own polygon. Any other record has the smallest polygon that contains
+    its point, from the OpenStreetMap areas of a kind that fits its family (`lot_kinds`: `category_family`, `kind`) and
+    from the Overture parking areas (every family but warehouses), the rule that sites use in notebook 03.
+    """
+    return f"""
+        WITH own AS (
+            SELECT s.poi_id, l.poi_uri AS lot_id, l.lot_wkb, 'own' AS lot_source
+            FROM {std} s JOIN {osm_lots} l ON l.poi_uri = s.poi_uri),
+        lk AS (SELECT l.poi_uri, l.lot_wkb, l.area_deg, k.category_family
+               FROM (SELECT *, explode(kinds) AS kind FROM {osm_lots}) l JOIN {lot_kinds} k ON k.kind = l.kind),
+        cells AS (
+            SELECT poi_uri, lot_wkb, area_deg, category_family, 'osm' AS lot_source, explode(h3_try_coverash3(lot_wkb, 9)) AS cell FROM lk
+            UNION ALL
+            SELECT poi_uri, lot_wkb, area_deg, CAST(NULL AS STRING), 'overture', explode(h3_try_coverash3(lot_wkb, 9)) FROM {ov_lots}),
+        near AS (
+            SELECT poi_id, lot_id, lot_wkb, lot_source FROM (
+                SELECT s.poi_id, c.poi_uri AS lot_id, c.lot_wkb, c.lot_source,
+                       row_number() OVER (PARTITION BY s.poi_id ORDER BY c.area_deg, c.lot_source, c.poi_uri) AS rn
+                FROM {std} s JOIN cells c ON c.cell = s.h3_r9
+                     AND (c.category_family = s.category_family OR (c.category_family IS NULL AND s.category_family <> 'warehouse'))
+                WHERE s.poi_id NOT IN (SELECT poi_id FROM own)
+                  AND st_contains(st_geomfromwkb(c.lot_wkb, 4326), st_point(s.lon, s.lat, 4326))) WHERE rn = 1)
+        SELECT * FROM own UNION ALL SELECT * FROM near"""
+
+
+def road_segments_sql(raw="road_raw", classes=ROAD_CLASSES):
+    """The public road segments of the view `raw` (Overture `transportation/segment`): `road_id`, `class`, `geom_wkb`.
+
+    Only roads on the ground count: a segment with a level rule above 0 for its whole length (a bridge) is left out,
+    as in the road network of notebook 08, because a bridge does not stand between what lies under it.
+    """
+    in_list = ", ".join(repr(c) for c in classes)
+    return f"""
+        SELECT id AS road_id, class, geometry AS geom_wkb FROM {raw}
+        WHERE subtype = 'road' AND class IN ({in_list})
+          AND NOT coalesce(exists(level_rules, r -> r.between IS NULL AND r.value > 0), false)"""
+
+
+def _cells_sql(wkb_col, res=ROAD_CELL_RES):
+    """The H3 cells of a line in a WKB column: its cover plus the cells of its two end points.
+
+    `h3_try_coverash3` returns no cell for a short line (under about a cell across) and NULL for a bad one, so the end
+    points always count.
+    """
+    g = f"st_geomfromwkb({wkb_col}, 4326)"
+    end = lambda f: f"h3_longlatash3(st_x({f}({g})), st_y({f}({g})), {res})"  # noqa: E731
+    return f"array_union(coalesce(h3_try_coverash3({wkb_col}, {res}), array()), array({end('st_startpoint')}, {end('st_endpoint')}))"
+
+
+def roads_near_sql(roads="roads_all", lines="pair_lines", res=ROAD_CELL_RES):
+    """The roads of `roads` that share an H3 cell with the line of some pair of `lines`: `road_id`, `class`, `geom_wkb`.
+
+    Only these can cross a line, so only these are kept (a few hundred thousand of the millions of roads of the ring).
+    """
+    return f"""
+        WITH pc AS (SELECT DISTINCT explode({_cells_sql('line_wkb', res)}) AS cell FROM {lines} WHERE line_wkb IS NOT NULL),
+        rc AS (SELECT road_id, explode({_cells_sql('geom_wkb', res)}) AS cell FROM {roads}),
+        hit AS (SELECT DISTINCT rc.road_id FROM rc JOIN pc ON pc.cell = rc.cell)
+        SELECT r.road_id, r.class, r.geom_wkb FROM {roads} r JOIN hit ON hit.road_id = r.road_id"""
+
+
+def pair_lines_sql(pairs="pairs_near", lots="record_lots", std="poi_std"):
+    """The line each pair is tested along: `pair_key`, `a_id`, `b_id`, `family`, `d_m`, `basis`, the two end points and the line.
+
+    `pairs` has `a_id` and `b_id`. `basis` is `points` (the two records' points), `lots` (the nearest points of the two
+    lot polygons, when both records have a lot and the lots are apart) or `same_lot` (both records have the same lot, or
+    two lots that touch: no road stands between them, so there is no line).
+    """
+    return f"""
+        WITH j AS (
+            SELECT concat(p.a_id, '|', p.b_id) AS pair_key, p.a_id, p.b_id, a.category_family AS family,
+                   a.lon AS a_lon, a.lat AS a_lat, b.lon AS b_lon, b.lat AS b_lat,
+                   st_distancesphere(st_point(a.lon, a.lat, 4326), st_point(b.lon, b.lat, 4326)) AS d_m,
+                   la.lot_wkb AS a_lot, la.lot_id AS a_lot_id, lb.lot_wkb AS b_lot, lb.lot_id AS b_lot_id
+            FROM {pairs} p JOIN {std} a ON a.poi_id = p.a_id JOIN {std} b ON b.poi_id = p.b_id
+            LEFT JOIN {lots} la ON la.poi_id = p.a_id LEFT JOIN {lots} lb ON lb.poi_id = p.b_id),
+        k AS (
+            SELECT *, CASE WHEN a_lot IS NULL OR b_lot IS NULL THEN 'points'
+                           WHEN a_lot_id = b_lot_id OR st_intersects(st_geomfromwkb(a_lot, 4326), st_geomfromwkb(b_lot, 4326)) THEN 'same_lot'
+                           ELSE 'lots' END AS basis FROM j),
+        c AS (
+            SELECT *, CASE WHEN basis = 'lots' THEN st_closestpoint(st_geomfromwkb(a_lot, 4326), st_geomfromwkb(b_lot, 4326)) END AS pa_lot FROM k),
+        e AS (
+            SELECT *, CASE WHEN basis = 'points' THEN st_point(a_lon, a_lat, 4326) WHEN basis = 'lots' THEN pa_lot END AS pa,
+                   CASE WHEN basis = 'points' THEN st_point(b_lon, b_lat, 4326)
+                        WHEN basis = 'lots' THEN st_closestpoint(st_geomfromwkb(b_lot, 4326), pa_lot) END AS pb FROM c)
+        SELECT pair_key, a_id, b_id, family, d_m, basis, st_asbinary(pa) AS pa_wkb, st_asbinary(pb) AS pb_wkb,
+               CASE WHEN pa IS NULL THEN CAST(NULL AS BINARY) ELSE st_asbinary(st_makeline(array(pa, pb))) END AS line_wkb
+        FROM e"""
+
+
+def road_cross_sql(lines="pair_lines", roads="roads_public", res=ROAD_CELL_RES):
+    """One row for each pair of `lines`: how far from its end points the farthest road that crosses the line is.
+
+    The line and the road are covered with H3 cells of resolution `res` (the line's cells and their neighbours, so a
+    crossing at a cell edge is not missed), the pairs and roads that share a cell are joined, and `st_intersects` decides. `cross_margin_m` is, for the best crossing road, the smaller of its distances
+    to the two end points of the line (NULL when no road crosses); the intersection point lies on the road, so it is
+    at least that far from both. `n_roads` counts the crossing roads and `cross_class` names the road class of the best.
+    A pair counts as crossed when `cross_margin_m` is more than the margin: `crossed_sql`.
+    """
+    return f"""
+        WITH line_cells AS (SELECT pair_key, explode({_cells_sql('line_wkb', res)}) AS cell FROM {lines} WHERE line_wkb IS NOT NULL),
+        cells AS (SELECT DISTINCT pair_key, explode(h3_kring(cell, 1)) AS cell FROM line_cells),
+        rc AS (SELECT road_id, explode({_cells_sql('geom_wkb', res)}) AS cell FROM {roads}),
+        cand AS (SELECT DISTINCT c.pair_key, r.road_id FROM cells c JOIN rc r ON r.cell = c.cell),
+        hit AS (
+            SELECT l.pair_key, r.class AS road_class,
+                   least(st_distancesphere(st_geomfromwkb(l.pa_wkb, 4326), st_closestpoint(st_geomfromwkb(r.geom_wkb, 4326), st_geomfromwkb(l.pa_wkb, 4326))),
+                         st_distancesphere(st_geomfromwkb(l.pb_wkb, 4326), st_closestpoint(st_geomfromwkb(r.geom_wkb, 4326), st_geomfromwkb(l.pb_wkb, 4326)))) AS margin_m
+            FROM cand JOIN {lines} l ON l.pair_key = cand.pair_key JOIN {roads} r ON r.road_id = cand.road_id
+            WHERE st_intersects(st_geomfromwkb(l.line_wkb, 4326), st_geomfromwkb(r.geom_wkb, 4326))),
+        agg AS (SELECT pair_key, count(*) AS n_roads, max(margin_m) AS cross_margin_m, max_by(road_class, margin_m) AS cross_class FROM hit GROUP BY pair_key)
+        SELECT l.pair_key, l.a_id, l.b_id, l.family, l.d_m, l.basis, coalesce(agg.n_roads, 0) AS n_roads, agg.cross_margin_m, agg.cross_class
+        FROM {lines} l LEFT JOIN agg ON agg.pair_key = l.pair_key"""
+
+
+def crossed_sql(margin_m=ROAD_MARGIN_M, lot_margin_m=LOT_MARGIN_M, alias="x"):
+    """A SQL boolean: the pair of a `road_cross` row is crossed (a road separates it) at these margins."""
+    p = f"{alias}." if alias else ""
+    return (f"coalesce({p}cross_margin_m > CASE WHEN {p}basis = 'lots' THEN {lot_margin_m} ELSE {margin_m} END, false)")
+
+
+def crossed(cross, margin_m=ROAD_MARGIN_M, lot_margin_m=LOT_MARGIN_M):
+    """The same as `crossed_sql` for a frame with `cross_margin_m` and `basis`: a boolean Series."""
+    limit = np.where(cross["basis"].to_numpy() == "lots", lot_margin_m, margin_m)
+    return pd.Series(cross["cross_margin_m"].fillna(-1.0).to_numpy() > limit, index=cross.index)
+
+
+def veto_sweep(labelled_cross, margins, lot_margin_m=LOT_MARGIN_M, label_col="label"):
+    """For each margin, how many labelled matches the veto would rule out (false vetoes) and how many non-matches it catches.
+
+    `labelled_cross` has `label`, `cross_margin_m` and `basis`; an `unsure` label counts for neither. Returns a frame with
+    `margin_m`, `matches`, `false_vetoes`, `non_matches`, `caught`.
+    """
+    m = labelled_cross[labelled_cross[label_col] == POSITIVE]
+    n = labelled_cross[labelled_cross[label_col] == NEGATIVE]
+    rows = []
+    for margin in margins:
+        rows.append((float(margin), len(m), int(crossed(m, margin, lot_margin_m).sum()), len(n), int(crossed(n, margin, lot_margin_m).sum())))
+    return pd.DataFrame(rows, columns=["margin_m", "matches", "false_vetoes", "non_matches", "caught"])

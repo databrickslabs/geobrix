@@ -632,3 +632,81 @@ def test_the_exact_search_of_one_record_breaks_ties_the_way_the_batch_search_doe
     # the batch search orders by score, distance and the other record's id; one at a time must give the same ten
     assert "ORDER BY score DESC, d_m, CASE WHEN a_id = 42 THEN b_id ELSE a_id END LIMIT 10" in sql
     assert "<= 3000" in sql and "FROM poi_serve WHERE poi_id = 42" in sql
+
+
+# ---- the road veto -----------------------------------------------------------------------------------------------
+
+
+def test_road_segments_keep_public_roads_on_the_ground():
+    sql = resolve.road_segments_sql("raw")
+    for c in ("motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential"):
+        assert f"'{c}'" in sql
+    for c in ("service", "driveway", "parking_aisle", "track", "footway", "path", "cycleway"):
+        assert f"'{c}'" not in sql
+    assert "subtype = 'road'" in sql
+    # a segment with no level rules has a NULL array: it is on the ground, so the test must not turn NULL into "left out"
+    assert "NOT coalesce(exists(level_rules" in sql
+
+
+def test_pair_lines_use_the_lot_outlines_only_when_both_records_have_apart_lots():
+    sql = resolve.pair_lines_sql("p", "l", "s")
+    assert "'points'" in sql and "'lots'" in sql and "'same_lot'" in sql
+    assert "st_closestpoint" in sql and "st_makeline" in sql
+    assert "a_lot IS NULL OR b_lot IS NULL" in sql
+
+
+def test_road_cross_covers_lines_and_roads_with_h3_then_intersects():
+    sql = resolve.road_cross_sql("lines", "roads", res=10)
+    assert sql.count("h3_try_coverash3") == 2 and "st_intersects" in sql
+    assert "cross_margin_m" in sql and "n_roads" in sql and "cross_class" in sql
+    # every pair of the lines comes back, crossed or not
+    assert "FROM lines l LEFT JOIN agg" in sql
+
+
+def test_roads_near_keeps_the_roads_that_share_a_cell_with_a_line():
+    sql = resolve.roads_near_sql("roads_all", "pair_lines", res=10)
+    assert "JOIN pc ON pc.cell = rc.cell" in sql and "FROM roads_all r JOIN hit" in sql
+
+
+def _cross(rows):
+    return pd.DataFrame(rows, columns=["label", "cross_margin_m", "basis"])
+
+
+def test_a_road_counts_only_beyond_the_margin_of_both_end_points():
+    x = _cross([("match", None, "points"), ("match", 10.0, "points"), ("match", 25.0, "points"), ("non_match", 150.0, "points")])
+    got = resolve.crossed(x, margin_m=20.0, lot_margin_m=2.0).tolist()
+    assert got == [False, False, True, True]   # no road never crosses; a road at 10 m is the street of a point placed on it
+
+
+def test_lot_pairs_use_their_own_smaller_margin():
+    x = _cross([("match", 5.0, "lots"), ("match", 5.0, "points"), ("match", 1.0, "lots")])
+    assert resolve.crossed(x, margin_m=20.0, lot_margin_m=2.0).tolist() == [True, False, False]
+
+
+def test_the_sql_and_the_frame_agree_on_what_crossed_means():
+    sql = resolve.crossed_sql(15.0, 3.0, alias="x")
+    assert "x.cross_margin_m > CASE WHEN x.basis = 'lots' THEN 3.0 ELSE 15.0 END" in sql and sql.startswith("coalesce(")
+
+
+def test_the_sweep_counts_false_vetoes_and_caught_non_matches_for_each_margin():
+    x = _cross([("match", 12.0, "points"), ("match", 40.0, "points"), ("match", None, "points"), ("non_match", 30.0, "points"),
+                ("non_match", 200.0, "points"), ("non_match", None, "points"), ("unsure", 500.0, "points")])
+    s = resolve.veto_sweep(x, [10, 20, 50]).set_index("margin_m")
+    assert s.loc[10.0, "false_vetoes"] == 2 and s.loc[20.0, "false_vetoes"] == 1 and s.loc[50.0, "false_vetoes"] == 0
+    assert s.loc[10.0, "caught"] == 2 and s.loc[50.0, "caught"] == 1
+    assert (s["matches"] == 3).all() and (s["non_matches"] == 3).all()   # the unsure label is in neither count
+
+
+def test_the_labeller_queue_never_carries_the_road_flag():
+    from chicago import label_queue
+
+    assert "cross" not in label_queue.QUEUE_SQL.lower() and "road" not in label_queue.QUEUE_SQL.lower()
+
+
+def test_the_queue_fingerprint_ignores_row_order_and_sees_any_change():
+    q = pd.DataFrame({"pair_key": ["b|c", "a|b"], "split": ["held_out", "calibration"], "stratum": [1, 2], "shown_round": [1, 1],
+                      "relabel": [False, True], "family_group": ["truck", "ev"]})
+    fp = resolve.queue_fingerprint(q)
+    assert fp == resolve.queue_fingerprint(q.iloc[::-1].reset_index(drop=True))
+    assert fp != resolve.queue_fingerprint(q.assign(split=["calibration", "calibration"]))
+    assert len(fp) == 64

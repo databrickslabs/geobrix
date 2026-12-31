@@ -1,11 +1,11 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import express from "express";
 import { afterEach, describe, expect, test } from "vitest";
 import { registerPmtilesRange } from "../routes/pmtilesRange";
-import { readTileTargets } from "../tiles/catalog";
+import { readTileTargets, tileTargets } from "../tiles/catalog";
 import { PmtilesVolume, stepPath } from "../tiles/pmtilesVolume";
 
 const servers: { close(): void }[] = [];
@@ -36,6 +36,13 @@ describe("a tile series on the Volume", () => {
     expect(stepPath(targets.get("naip_lease_a_2018"), "naip_lease_a_2018")).toBe("naip_lease_a/2018.pmtiles");
     expect(stepPath(targets.get("slope"), "slope")).toBe("slope.pmtiles");
     expect(stepPath(undefined, "not_in_the_catalog")).toBe("not_in_the_catalog.pmtiles");
+  });
+
+  test("the case table the Python rule also reads gives the same archive path", () => {
+    const cases = JSON.parse(readFileSync(path.resolve(__dirname, "../../config/tile_path_cases.json"), "utf8")) as { catalog: Record<string, unknown>; cases: { name: string; rel: string }[] };
+    const targets = tileTargets({ tilesets: cases.catalog });
+    expect(cases.cases.length).toBeGreaterThanOrEqual(6);
+    for (const c of cases.cases) expect(stepPath(targets.get(c.name), c.name), c.name).toBe(c.rel);
   });
 
   test("a step's tileset reads its archive from the series folder", async () => {

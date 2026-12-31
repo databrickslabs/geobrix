@@ -180,6 +180,23 @@ def test_a_step_the_source_root_names_and_the_source_lacks_fails_before_the_targ
     assert not any(k.endswith("series.json") for k in dst.files)  # the root is not there before its steps
 
 
+def test_a_step_that_fails_its_check_stops_the_copy_before_the_root_and_before_the_steps_after_it(tmp_path):
+    files = {f"/Volumes/c/s/v/tiles/naip_lease_a/{n}": b for n, b in (("series.json", ROOT), ("2012.pmtiles", b"a" * 10), ("2014.pmtiles", b"b" * 7))}
+    src, dst = _Vol(files), _Vol()
+    real = dst.w.files.upload
+
+    def corrupt_upload(path, fh, overwrite=False):
+        real(path, fh, overwrite)
+        if path.endswith("2012.pmtiles"):
+            dst.files[path] = dst.files[path][:-1]  # a byte lost on the way
+
+    dst.w.files.upload = corrupt_upload
+    with pytest.raises(SystemExit, match="Fix"):
+        sc.copy_series(src, dst, "c.s.v", "d.t.w", "naip_lease_a", str(tmp_path))
+    assert not any(k.endswith("series.json") for k in dst.files)  # no root over a bad step
+    assert not any(k.endswith("2014.pmtiles") for k in dst.files)  # and no later step is copied
+
+
 def test_a_tile_table_keeps_its_clustering_and_its_tile_properties_and_the_mark_comes_first():
     rows = [
         ["clusteringColumns", '[["tileset"],["tile_id"]]'],

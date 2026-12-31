@@ -393,8 +393,8 @@ def _copy_file(src, dst, from_path, to_path, local):
 
 
 def copy_series(src, dst, from_volume, to_volume, series, tmp):
-    """Copy the tile series folder `tiles/<series>/` from one Volume to another: the steps the source root names, each checked, then the root. Returns the files that
-    differ after the copy. A step the source lacks fails before the target's root changes."""
+    """Copy the tile series folder `tiles/<series>/` from one Volume to another: the steps the source root names, each checked, then the root. A step the source lacks
+    fails before anything is written. The first file that differs after its copy stops the run with a Fix, so the root is never copied over a bad step. Returns `[]`."""
     t0 = time.time()
     root_local = os.path.join(tmp, f"{series}.series.json")
     _sha_of_download(src, tile_file(from_volume, f"{series}/series.json"), root_local)
@@ -407,14 +407,13 @@ def copy_series(src, dst, from_volume, to_volume, series, tmp):
         except Exception as exc:  # noqa: BLE001 - the SDK's NotFound, or a missing file of a fake
             raise SystemExit(f"{series}/{f}: the source root names it and the source Volume lacks it. Fix: run the scale_timelapse_tiles task on the source.") from exc
     dst.w.files.create_directory(tile_file(to_volume, series))
-    bad = []
     for f in files:
         ok, size, size2, a, b = _copy_file(src, dst, tile_file(from_volume, f"{series}/{f}"), tile_file(to_volume, f"{series}/{f}"), os.path.join(tmp, f"{series}.{f}"))
         say(f"ARCHIVE {series}/{f}: {size} bytes sha256 {a} on the source, {size2} / {b} on the target {'ok' if ok else 'DIFFERS'}")
         if not ok:
-            bad.append(f"{series}/{f}")
+            raise SystemExit(f"{series}/{f} differs after the copy; the series root was not copied. Fix: run the archives step again for {series} (--archive-names {series}).")
     say(f"SERIES {series}: {len(files) - 1} steps and the root copied ({time.time() - t0:.0f}s)")
-    return bad
+    return []
 
 
 def archives(src, dst, ns, tmp):

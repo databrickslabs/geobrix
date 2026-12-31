@@ -106,3 +106,12 @@ def test_the_schema_script_drops_the_flat_archives_a_series_replaced_by_the_rule
     stats = [X.row(("raster",), "tiles", f"tiles/{n}", "archive", 1, None, 1, 1, "x", None, 0) for n in names]
     X.decide_counts(stats, {})
     assert {r["object"].removeprefix("tiles/") for r in stats if r["rule"] == "legacy_archive"} == set(names) - set(kept)
+
+
+def test_the_path_cases_the_server_also_reads_give_the_same_archive_path():
+    """`config/tile_path_cases.json` is read by this test and by `pmtiles.series.test.ts` (`stepPath`): one case table pins both rules."""
+    tp = _tile_paths()
+    cases = json.loads((pathlib.Path(__file__).resolve().parents[4] / "apps" / "strata" / "config" / "tile_path_cases.json").read_text())
+    assert len(cases["cases"]) >= 6
+    for c in cases["cases"]:
+        assert tp.archive_rel(cases["catalog"], c["name"]) == c["rel"], c

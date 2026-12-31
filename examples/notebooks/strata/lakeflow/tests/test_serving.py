@@ -1737,6 +1737,16 @@ def test_a_synced_table_with_the_key_the_source_has_is_reused_and_one_whose_key_
     assert not [x for x in w.postgres.log if x.startswith(("delete_synced", "create_synced"))] and w.updates == []
 
 
+def test_a_key_the_api_lists_in_another_order_or_case_is_the_same_key(sdk_models):
+    w = FakeWorkspace(projects=["strata"], synced=["scale_tiles_timelapse_sync"], tables=["scale_tiles_timelapse"])
+    w.postgres.keys = {"scale_tiles_timelapse_sync": ["tile_id", "Vintage", "tileset"]}  # the columns of (tileset, vintage, tile_id), listed differently
+    lb = T.Lakebase(w, "strata", catalog="sch_lb", log=lambda m: None)
+    lb.ensure_project()
+    lb.resolve()
+    lb.ensure_synced(S, C, resync=False, timeout_s=5, sources=S.LAKEBASE_TILE_SOURCES, optional=True)
+    assert not [x for x in w.postgres.log if x.startswith(("delete_synced", "create_synced"))] and w.updates == []
+
+
 def test_tile_tables_that_are_there_are_not_copied_again(sdk_models):
     w = FakeWorkspace(projects=["strata"], synced=["tiles_mvt_sync"], tables=["tiles_mvt"])
     lb = T.Lakebase(w, "strata", catalog="sch_lb", log=lambda m: None)

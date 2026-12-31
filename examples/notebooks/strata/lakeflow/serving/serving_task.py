@@ -569,6 +569,11 @@ class Lakebase:
         cols = getattr(getattr(synced, "spec", None), "primary_key_columns", None)
         return list(cols) if cols else None
 
+    @staticmethod
+    def key_set(columns):
+        """A key as a set of lower-case column names: the order and the case the API lists them in do not make another key."""
+        return {str(c).lower() for c in columns}
+
     def drop_synced(self, name):
         """Delete one synced table (Postgres table, pipeline entry and Unity Catalog table); the pipeline stays while another synced table uses it."""
         op = self.w.postgres.delete_synced_table(f"synced_tables/{self.catalog}.{self.pg_schema}.{name}")
@@ -606,7 +611,7 @@ class Lakebase:
             wanted.append(name)
             have = self.synced_table(name)
             keys = meta["keys"] if "keys" in meta else [meta["key"]]
-            if have is not None and self.key_of(have) not in (None, keys):
+            if have is not None and self.key_of(have) is not None and self.key_set(self.key_of(have)) != self.key_set(keys):
                 # the key of the source changed (the timelapse's `year` became the DATE `vintage`): the table cannot be updated to it, so this one table is replaced
                 self.log(f"LAKEBASE synced table {name}: key {self.key_of(have)} is not the source's {keys}; dropped to be made again (the other synced tables are not touched)")
                 self.drop_synced(name)

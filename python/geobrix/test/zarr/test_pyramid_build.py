@@ -263,15 +263,6 @@ def test_build_refusals(spark_delta, ida, tmp_path, kw, match):
         gbx_zarr_pyramid(spark_delta, str(ida), str(tmp_path / "pyr.zarr"), **kw)
 
 
-def test_append_is_not_there_yet(spark_delta, ida, tmp_path):
-    from databricks.labs.gbx.zarr.errors import ZarrUnsupported
-
-    with pytest.raises(ZarrUnsupported, match="Fix:.*mode='create'"):
-        gbx_zarr_pyramid(
-            spark_delta, str(ida), str(tmp_path / "pyr.zarr"), mode="append"
-        )
-
-
 def test_to_that_is_not_empty_is_refused_and_an_empty_one_is_taken(
     spark_delta, ida, tmp_path
 ):

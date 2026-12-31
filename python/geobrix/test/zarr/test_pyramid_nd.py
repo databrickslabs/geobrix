@@ -959,3 +959,228 @@ def test_wrap_longitude_true_on_a_projected_grid_is_refused(tmp_path):
         _plan(path, grid_crs="EPSG:5070").wrap is True
     )  # the default is not an argument
     assert _plan(path, grid_crs="EPSG:5070", wrap_longitude=False).wrap is False
+
+
+# --- the memory model counts the work dtype -------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "dtype, gaps, work",
+    [
+        ("uint8", True, 4),
+        ("int16", True, 4),
+        ("int32", True, 8),
+        ("uint32", True, 8),
+        ("int32", False, 4),
+        ("float64", False, 8),
+    ],
+)
+def test_the_finest_memory_model_counts_the_work_dtype(tmp_path, dtype, gaps, work):
+    """An integer with no missing marker, from a grid with columns the source lacks, is warped as float32 (itemsize 2
+    or less) or float64: the model holds three such cells for each cell of the block, the window and the atom.
+    """
+    import dataclasses
+
+    from databricks.labs.gbx.zarr import _pyramid as P
+
+    src = H.era5_box_store(tmp_path / "s.zarr", hours=1)
+    plan = _plan(src, tms="native")
+    v = plan.variables[0]
+    xdim = plan.dims[-1]
+    pos = plan.positions[xdim].copy()
+    if gaps:
+        pos[3] = -1
+    plan = dataclasses.replace(
+        plan,
+        dtypes={v: dtype},
+        missing={v: None},
+        positions={**plan.positions, xdim: pos},
+    )
+    cells = 256 * 256
+    want = 3 * max(work, np.dtype(dtype).itemsize) * (cells + cells + 256 * 256)
+    assert P._level_bytes(plan, 0, v, cells) == want
+
+
+# --- a periodic grid is periodic whatever wrap_longitude says -------------------------
+
+
+def test_a_global_source_is_periodic_with_wrap_longitude_false(tmp_path):
+    """-180..180 whole: its edge columns are neighbours, so the plan is periodic however the wrap is asked for."""
+    src = H.global_0_360_store(tmp_path / "g.zarr", deg=1.0, lon0=-179.5)
+    assert _plan(src).periodic and _plan(src, wrap_longitude=True).periodic
+    assert _plan(src, wrap_longitude=False).periodic
+    assert _plan(src, tms="native", wrap_longitude=False).periodic
+    # a regional source is not
+    box = H.era5_box_store(tmp_path / "b.zarr", hours=1)
+    assert not _plan(box, wrap_longitude=False).periodic
+    # and a projected grid never is, whatever its x numbers span
+    proj = H.projected_store(tmp_path / "p.zarr")
+    assert not _plan(proj, grid_crs="EPSG:5070", wrap_longitude=False).periodic
+
+
+@pytest.mark.parametrize("method", ["average", "bilinear", "nearest"])
+def test_wrap_longitude_false_on_a_global_source_has_no_dateline_gap(
+    spark_delta, tmp_path, method
+):
+    src = H.global_0_360_store(
+        tmp_path / "g.zarr", deg=1.0, lon0=-179.5, variables=("t",), noisy=True
+    )
+    kw = {"resampling": method, "tms": "WorldCRS84Quad"}
+    a = str(tmp_path / "a.zarr")
+    gbx_zarr_pyramid(spark_delta, str(src), a, **kw)
+    b = str(tmp_path / "b.zarr")
+    gbx_zarr_pyramid(spark_delta, str(src), b, wrap_longitude=False, **kw)
+    for lv in _cube_levels(a):
+        np.testing.assert_array_equal(
+            zarr.open_array(f"{a}/{lv}/t", mode="r")[:],
+            zarr.open_array(f"{b}/{lv}/t", mode="r")[:],
+            err_msg=f"zoom {lv}",
+        )
+
+
+def _cube_levels(path):
+    root = json.load(open(f"{path}/zarr.json"))["attributes"]
+    return [item["asset"] for item in root["multiscales"]["layout"]]
+
+
+# --- sum: an area-weighted total, and no number where nothing is --------------------
+
+
+def _overlap(lo, hi, edges):
+    """(cells, len(lo)): the fraction of each of the intervals lo..hi that each cell between ``edges`` covers."""
+    got = np.minimum(edges[1:, None], hi[None]) - np.maximum(edges[:-1, None], lo[None])
+    return np.clip(got, 0, None) / (hi - lo)[None]
+
+
+def _sum_reference(vals, lat, lon, level):
+    """The area-weighted sum of ``vals`` (NaN holes dropped) over each cell of a CRS84 ``level``, and the source cells
+    that count under each (a source cell's fraction inside the level cell), in numpy: separable in longitude and
+    latitude. A cell with no valid source under it has coverage 0."""
+    ny, nx = level.shape
+    a, _, c, _, e, f = level.transform
+    xe = c + a * np.arange(nx + 1)
+    ye = (f + e * np.arange(ny + 1))[::-1]
+    sx, sy = abs(lon[1] - lon[0]), abs(lat[1] - lat[0])
+    # a global source is periodic: its cells count again 360 degrees either side
+    wx = sum(
+        _overlap(lon - sx / 2 + s, lon + sx / 2 + s, xe) for s in (-360.0, 0.0, 360.0)
+    )
+    wy = _overlap((lat - sy / 2)[::-1], (lat + sy / 2)[::-1], ye)[::-1][:, ::-1]
+    valid = ~np.isnan(vals)
+    total = wy @ np.where(valid, vals, 0.0).astype("f8") @ wx.T
+    return total, wy @ valid.astype("f8") @ wx.T
+
+
+def _holey(shape, seed):
+    rng = np.random.default_rng(seed)
+    vals = (rng.random(shape) * 10 + 1).astype("f4")
+    holes = rng.random(shape) < 0.15
+    holes[10:30, 20:55] = True
+    vals[holes] = np.nan
+    return vals
+
+
+def _latlon_store(path, vals, lat, lon):
+    g = zarr.open_group(str(path), mode="w", zarr_format=3)
+    for name, v, units in (
+        ("latitude", lat, "degrees_north"),
+        ("longitude", lon, "degrees_east"),
+    ):
+        a = g.create_array(name, shape=v.shape, chunks=v.shape, dtype="f8", dimension_names=(name,), attributes={"units": units})  # fmt: skip
+        a[:] = v
+    a = g.create_array("v", shape=vals.shape, chunks=(61, 90), dtype="f4", fill_value=float("nan"),
+                       dimension_names=("latitude", "longitude"))  # fmt: skip
+    a[:] = vals
+    return path
+
+
+def test_sum_in_crs84_is_the_area_weighted_total_of_the_source(spark_delta, tmp_path):
+    """Every level of a CRS84 pyramid, at ratios of 0.9, 1.8, 3.6 and 7.2 source cells a level cell, equals an
+    independent numpy area-weighted sum of the source (NaN holes dropped) within 2e-3 where there is data, and is NaN
+    where there is none. (A Mercator level is not compared above 79 degrees: GDAL's footprint model of a cell there
+    differs from its true area by up to 3 %.)"""
+    lat = 35.0 - 0.1 * np.arange(100) - 0.05
+    lon = -100.0 + 0.1 * np.arange(100) + 0.05
+    vals = _holey((100, 100), 4)
+    src = _latlon_store(tmp_path / "s.zarr", vals, lat, lon)
+    out = str(tmp_path / "p.zarr")
+    got = gbx_zarr_pyramid(
+        spark_delta,
+        str(src),
+        out,
+        tms="WorldCRS84Quad",
+        variables=["v"],
+        resampling="sum",
+    )
+    plan = _plan(src, tms="WorldCRS84Quad", variables=["v"], resampling="sum")
+    assert len(plan.levels) == 4 and len(got["levels"]) == 4
+    for lv in plan.levels:
+        z = zarr.open_array(f"{out}/{lv.name}/v", mode="r")[:].astype("f8")
+        total, cover = _sum_reference(vals, lat, lon, lv)
+        has = cover > 1e-9
+        assert has.sum() > 100, lv.name
+        np.testing.assert_allclose(
+            z[has], total[has], rtol=2e-3, err_msg=f"zoom {lv.name}"
+        )
+        assert not np.isfinite(z[~has]).any(), f"zoom {lv.name}: a number with no data"
+
+
+def test_sum_leaves_no_number_in_a_cell_with_no_valid_source(spark_delta, tmp_path):
+    """A level cell whose edge is a source cell's edge, to the last bit, may read a sliver of the valid cell on the
+    other side: a sum of about 1e-14 is not a total of anything. 1 degree cells (a level cell of 0.703125 degrees
+    ends exactly on 67.5 N) with holes on the cells beside it."""
+    lat = 90.0 - np.arange(181, dtype="f8")
+    lon = np.arange(360, dtype="f8")
+    rng = np.random.default_rng(8)
+    vals = (rng.random((181, 360)) * 10 + 1).astype("f4")
+    holes = np.zeros(vals.shape, bool)
+    holes[40:70, 100:220] = True
+    holes[110:, 300:] = True
+    holes[:, 175:182] = rng.random((181, 7)) < 0.3
+    vals[holes] = np.nan
+    src = _latlon_store(tmp_path / "e.zarr", vals, lat, lon)
+    out = str(tmp_path / "p.zarr")
+    gbx_zarr_pyramid(
+        spark_delta,
+        str(src),
+        out,
+        tms="WorldCRS84Quad",
+        variables=["v"],
+        resampling="sum",
+    )
+    plan = _plan(src, tms="WorldCRS84Quad", variables=["v"], resampling="sum")
+    lv = plan.levels[0]
+    z = zarr.open_array(f"{out}/{lv.name}/v", mode="r")[:].astype("f8")
+    total, cover = _sum_reference(vals, lat, lon, lv)
+    has = cover > 1e-9
+    assert np.isfinite(z[has]).all()
+    stray = np.isfinite(z) & ~has
+    assert (
+        not stray.any()
+    ), f"{int(stray.sum())} cells hold a number with no valid source, up to {np.abs(z[stray]).max():g}"
+
+
+# --- the two refusals of wrap_longitude=True, through the public function ---------------
+
+
+def test_wrap_longitude_true_refusals_leave_nothing_behind(spark_delta, tmp_path):
+    import os
+
+    from databricks.labs.gbx.zarr.errors import ZarrUnsupported
+
+    g = H.global_0_360_store(tmp_path / "g.zarr", deg=1.0)
+    out = str(tmp_path / "n.zarr")
+    sel = {"longitude": slice(170.0, 200.0)}
+    with pytest.raises(ZarrUnsupported, match="cross 180 without covering.*Fix:"):
+        gbx_zarr_pyramid(
+            spark_delta, str(g), out, sel=sel, tms="native", wrap_longitude=True
+        )
+    # native keeps 0..360, so the partial crossing builds without the wrap
+    gbx_zarr_pyramid(spark_delta, str(g), out, sel=sel, tms="native")
+    proj = str(H.projected_store(tmp_path / "p.zarr"))
+    out2 = str(tmp_path / "p.pyr")
+    with pytest.raises(ValueError, match="wrap_longitude=True.*projected.*Fix:"):
+        gbx_zarr_pyramid(
+            spark_delta, proj, out2, grid_crs="EPSG:5070", wrap_longitude=True
+        )
+    assert not os.path.exists(out2)

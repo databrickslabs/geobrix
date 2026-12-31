@@ -42,7 +42,12 @@ from databricks.labs.gbx.zarr._tms import (
     native_levels,
     tile_levels,
 )
-from databricks.labs.gbx.zarr.errors import ZarrError, ZarrGridMismatch, ZarrUnsupported
+from databricks.labs.gbx.zarr.errors import (
+    ZarrError,
+    ZarrGridMismatch,
+    ZarrStoreDrift,
+    ZarrUnsupported,
+)
 
 _LOG = logging.getLogger(__name__)
 
@@ -540,7 +545,15 @@ def _spatial_range(axis, dim: str, cpath, coords) -> tuple[int, int]:
 
 
 def _source_grid(
-    meta, ydim, xdim, axis_of, by_dim, coords, wrap: bool = False, fill: bool = False
+    meta,
+    ydim,
+    xdim,
+    axis_of,
+    by_dim,
+    coords,
+    wrap: bool = False,
+    fill: bool = False,
+    geographic: bool = False,
 ):
     """``(src_transform, src_shape, ypos, xpos, periodic)`` of the selected cells of a regular grid: the rasterio
     geotransform, the shape, the source index of each row (north to south) and of each column (west to east, -1 for a
@@ -549,7 +562,8 @@ def _source_grid(
     With ``wrap`` the longitudes are put into -180..180 (``_tms.wrap_longitudes``): the transform and shape are those
     of the wrapped grid and ``xpos`` lists the stored column of each wrapped column, so a 0..360 axis rolls and a
     selection across its stored seam is one run. With ``fill`` a source that crosses 180 without covering the circle
-    becomes the whole circle, its missing columns -1.
+    becomes the whole circle, its missing columns -1. A ``geographic`` grid that goes round the circle is periodic
+    (its ends are neighbours) whether or not ``wrap`` rolls it into -180..180.
     """
     from databricks.labs.gbx.zarr import _tiles, _tms
 
@@ -600,6 +614,7 @@ def _source_grid(
         )
     else:
         left = float(cx[xa:xb].min()) - xstep / 2.0
+        periodic = geographic and _tms.goes_round(cx[xpos], xstep)
     transform = (xstep, 0.0, left, 0.0, -ystep, float(cy[ya:yb].max()) + ystep / 2.0)
     return transform, (yb - ya, len(xpos)), ypos, xpos.astype(np.int64), periodic
 
@@ -772,7 +787,15 @@ def plan_pyramid(
     if geographic and tms != "native" and not wrap:
         _refuse_unwrapped(axis_of[xdim], by_dim[xdim], coords)
     src_transform, src_shape, ypos, xpos, periodic = _source_grid(
-        meta, ydim, xdim, axis_of, by_dim, coords, wrap and geographic, tms != "native"
+        meta,
+        ydim,
+        xdim,
+        axis_of,
+        by_dim,
+        coords,
+        wrap and geographic,
+        tms != "native",
+        geographic,
     )
     positions[ydim], positions[xdim] = ypos, xpos
 
@@ -906,6 +929,10 @@ class _Build:
     reader: Any  # the source's _read._TaskConfig
     budget: int
     atom_bytes: int
+    # an append: the tasks write into shards older steps began (the sink merges), and only the steps of the time-role
+    # axis from ``first = (axis, index)`` on
+    merge: bool = False
+    first: tuple[int, int] | None = None
 
 
 # --- the layout ----------------------------------------------------------------------
@@ -983,7 +1010,15 @@ def _level_bytes(plan: PyramidPlan, i: int, v: str, cells: int) -> int:
                 math.prod(plan.src_shape),
                 math.ceil(cells * _source_ratio(plan, plan.levels[0])),
             )
-        return 3 * max(dtype.itemsize, 4) * (cells + window + min(cells, TILE * TILE))
+        # the cells are held as the warp holds them: an integer with no missing marker, from a grid with columns the
+        # source lacks, is floating point (float64 above two bytes)
+        gaps = bool((plan.positions[plan.dims[-1]] < 0).any())
+        work = _work_dtype(dtype, plan.missing[v], gaps)
+        return (
+            3
+            * max(dtype.itemsize, work.itemsize, 4)
+            * (cells + window + min(cells, TILE * TILE))
+        )
     m = coarse_method(plan.resampling[v])
     work = _work_dtype(dtype, plan.missing[v], True)
     return cells * (4 * (work.itemsize + reduce_cost(m, work)) + dtype.itemsize)
@@ -1122,12 +1157,13 @@ def _coordinate_attrs(src, cpath: str) -> dict:
     return dict(json.loads(raw)) if raw else {}
 
 
-def _coordinate_arrays(plan) -> dict[str, tuple[dict, np.ndarray]]:
+def _coordinate_arrays(plan, prior=None) -> dict[str, tuple[dict, np.ndarray]]:
     """``{path: (document, values)}`` of every coordinate array of the pyramid: ``y`` and ``x`` of each level, the
     grid mapping of a level that has one, and the non-spatial coordinates the source has, in every level group. A
     time, duration or number coordinate is its stored values at the kept positions with its CF attributes (a duration
     keeps its unit and ``standard_name: forecast_period``); a text-labelled one is an ``int32`` index with the kept
-    names in ``gbx:labels``."""
+    names in ``gbx:labels``. An append passes ``prior``: dimension to the values the pyramid already holds, which
+    lead the first ``len(prior[d])`` cells of ``plan.positions[d]``."""
     from databricks.labs.gbx.core.crs import crs_to_wkt2, resolve_crs
     from databricks.labs.gbx.zarr._write import _v3_doc
 
@@ -1154,7 +1190,19 @@ def _coordinate_arrays(plan) -> dict[str, tuple[dict, np.ndarray]]:
             continue
         if cpath is None or cpath not in stored:
             continue
-        values = np.asarray(stored[cpath])[plan.positions[d]]
+        if prior is not None and d in prior:
+            old = np.asarray(prior[d])
+            new = np.asarray(stored[cpath])[plan.positions[d][len(old) :]]
+            if new.dtype != old.dtype and not np.can_cast(
+                new.dtype, old.dtype, "same_kind"
+            ):
+                raise ZarrStoreDrift(
+                    f"the coordinate {d!r} is {new.dtype} in the source and {old.dtype} in the pyramid",
+                    fix=_REBUILD,
+                )
+            values = np.concatenate([old, new.astype(old.dtype, copy=False)])
+        else:
+            values = np.asarray(stored[cpath])[plan.positions[d]]
         if values.dtype.kind not in "biuf":
             _LOG.info(
                 "coordinate %s of %s is not written: %s values", d, cpath, values.dtype
@@ -1252,7 +1300,9 @@ def _group(attrs: dict) -> bytes:
     ).encode()
 
 
-def _documents_of(plan, arrays, coordinates, source_info, mode) -> dict[str, bytes]:
+def _documents_of(
+    plan, arrays, coordinates, source_info, mode, build=None
+) -> dict[str, bytes]:
     """Every document of the store: the arrays', each level's group (its ``proj:`` and ``spatial:`` attributes), and
     the root's, whose attributes carry the layout, the tile offsets and the descriptor.
     """
@@ -1263,9 +1313,10 @@ def _documents_of(plan, arrays, coordinates, source_info, mode) -> dict[str, byt
         docs[f"{path}/zarr.json"] = json.dumps(doc).encode()
     for lv in plan.levels:
         docs[f"{lv.name}/zarr.json"] = _group(_level_geo(lv))
-    docs["zarr.json"] = _group(
-        root_attributes(plan, mode=mode, source_info=source_info)
-    )
+    attrs = root_attributes(plan, mode=mode, source_info=source_info)
+    if build is not None:
+        attrs["gbx:build"] = build
+    docs["zarr.json"] = _group(attrs)
     return docs
 
 
@@ -1518,6 +1569,9 @@ def _units(plan, b: _Build, i: int) -> list[_PUnit]:
         arr = b.arrays[(name, v)]
         shape = arr.meta.shape
         cuts = _blocks(shape, arr.block)
+        if b.first is not None:
+            axis, start = b.first
+            cuts[axis] = [(max(lo, start), hi) for lo, hi in cuts[axis] if hi > start]
         for combo in itertools.product(*cuts):
             lead_ranges, (y0, y1), (x0, x1) = combo[:-2], combo[-2], combo[-1]
             body = {
@@ -1587,7 +1641,10 @@ def _emit(sink, arr: _Array, lead_index, block, y0: int, x0: int):
                 tile = tile.reshape(*ones, *tile.shape)
                 idx = (*lead_index(j), (y0 + r) // cy, (x0 + c) // cx)
                 empty = is_fill(tile, arr.fill)
-                data = b"" if empty else encode_inner_chunk(meta, tile)
+                # a merge may replace a chunk an older write began: fill goes in as the chunk it is
+                data = (
+                    b"" if empty and not sink.merge else encode_inner_chunk(meta, tile)
+                )
                 sink.add(meta, idx, meta.key_encoding.chunk_key(idx), data, empty)
                 if not empty:
                     written += 1
@@ -1719,7 +1776,7 @@ def _finest_unit(b: _Build, u: dict) -> tuple[int, int]:
         for members, box in groups
     )
     batch = max(1, b.budget // (width * held))
-    sink = PlainSink(b.root, stream=True)
+    sink = PlainSink(b.root, merge=b.merge, stream=True)
     reader = _UnitReader(
         b.reader, Unit.from_json(u["read"]) if "read" in u else Unit(arr.path, (), ())
     )
@@ -1783,6 +1840,8 @@ def _finest_unit(b: _Build, u: dict) -> tuple[int, int]:
                     # (a cloud mask that differs by step), so the answer would follow the number of steps held
                     for j in range(values.shape[0]):
                         reproject(piece[j], part[j], **how)
+                        if arr.method == "sum":
+                            _sum_empty_cells(piece[j], part[j], how, arr.fill)
                     dst[:, a.ya - y0 : a.yb - y0, a.xa - x0 : a.xb - x0] = part
             if floaty:
                 dst = np.where(np.isnan(dst), arr.fill, dst).astype(dtype)
@@ -1802,6 +1861,25 @@ def _affine(t):
     import rasterio
 
     return rasterio.Affine(*t)
+
+
+# Source cells (as a fraction of one) that a level cell must cover with valid data for its ``sum`` to be a total. A
+# level cell edge that is a source cell edge to the last bit can still take a sliver of the valid cell on the other side
+# (about 1e-14), which GDAL adds as a number of that size; no real overlap is anywhere near this small.
+_SUM_EMPTY = 1e-9
+
+
+def _sum_empty_cells(piece, part, how: dict, fill) -> None:
+    """Set to ``fill`` the cells of ``part`` (the ``sum`` warp of ``piece``) that no valid source cell covers: the cover
+    is the warp of 1 for each valid cell with the same kernel, scale and window, so it is as independent of the cut as
+    the sum is. Without it a cell beside a hole holds the residue of an edge, not NaN.
+    """
+    valid = (~np.isnan(piece)).astype(part.dtype)
+    cover = np.zeros(part.shape, part.dtype)
+    from rasterio.warp import reproject
+
+    reproject(valid, cover, **{**how, "src_nodata": None, "dst_nodata": None})
+    part[cover <= _SUM_EMPTY] = fill
 
 
 def _work_dtype(dtype, missing, padded: bool) -> np.dtype:
@@ -1866,7 +1944,7 @@ def _coarser_unit(b: _Build, u: dict) -> tuple[int, int]:
     work = _work_dtype(dtype, arr.missing, any(pad))
     batch = max(1, window_cells(arr.method, work, b.budget) // max(1, cells))
     lead_ranges = [tuple(r) for r in u["lead"]]
-    sink = PlainSink(b.root, stream=True)
+    sink = PlainSink(b.root, merge=b.merge, stream=True)
     written, shards = 0, set()
     try:
         for lead_index, pos, rest in _leads(b, v, lead_ranges, batch):
@@ -1918,19 +1996,152 @@ def _coarser_task(b: _Build):
 # --- the public function --------------------------------------------------------------
 
 
-def _source_info(plan, version_as_of) -> dict:
-    src = plan.src
-    tag = (
-        version_as_of[4:]
-        if isinstance(version_as_of, str) and version_as_of.startswith("tag:")
-        else None
-    )
+_REBUILD = "rebuild the pyramid at a new path with mode='create'; the source changed steps the pyramid already holds"
+# the commits that can change a step the source already had (an append is the new steps; optimize, tag and untag move
+# no cell, and create and register make the store)
+_DRIFT_MODES = ("update", "overwrite", "restore", "sync", "publish")
+
+
+def _tag_version(spark, table: str, tag: str, default: int) -> int:
+    """The version the tag ``tag`` of ``table`` names: the one it copied, recorded in its tag commit (``from``; a tag of
+    a tag follows the chain). ``default`` when the commit is gone."""
+    from databricks.labs.gbx.zarr import _manifest as M
+
+    for _ in range(16):
+        rows = spark.sql(
+            f"SELECT get_json_object(meta, '$.from') AS src FROM {M._q(table)} "
+            f"WHERE kind = 'commit' AND tag IS NULL "
+            f"AND get_json_object(meta, '$.mode') = 'tag' "
+            f"AND get_json_object(meta, '$.tag') = {M._lit(tag)} "
+            "ORDER BY _metadata.row_commit_version DESC LIMIT 1"
+        ).collect()
+        if not rows or rows[0]["src"] is None:
+            return default
+        text = str(rows[0]["src"])
+        if not text.startswith("tag:"):
+            return int(text)
+        tag = text[len("tag:") :]
+    return default
+
+
+def _source_info(spark, source, src, version_as_of=None) -> dict:
+    """``{kind, table, version, tag, path}`` of what a build read, for the descriptor: a table source records the table,
+    the version it read (a tag records the version the tag names, as that is the data it holds) and the tag; a plain
+    path has no version."""
+    if src.kind != "table" or src.snap is None:
+        return {
+            "kind": src.kind,
+            "table": None,
+            "version": None,
+            "tag": None,
+            "path": src.root,
+        }
+    snap = src.snap
+    version = snap.version
+    if snap.tag is not None:
+        version = _tag_version(spark, src.table or source, snap.tag, snap.version)
     return {
         "kind": src.kind,
-        "table": src.table,
-        "version": None if src.snap is None else src.snap.version,
-        "tag": tag,
+        "table": src.table or source,
+        "version": int(version),
+        "tag": snap.tag,
         "path": src.root,
+    }
+
+
+def _check_drift(
+    spark,
+    table: str,
+    pinned: int,
+    upto: int | None,
+    variables,
+    time_dim: str,
+    last_position: int,
+) -> None:
+    """Raise ``ZarrStoreDrift`` when a commit of ``table`` after version ``pinned`` (and up to ``upto``, the version being
+    read; ``None`` for no limit) changed a step the pyramid holds: its mode is one that can rewrite cells (``update``,
+    ``overwrite``, ``restore``, ``sync``, ``publish``), its ``variables`` meet the pyramid's ``variables`` (a commit that
+    names none meets every one), and its ``region`` on ``time_dim`` starts at or before ``last_position``, the source
+    index of the pyramid's last step. A commit with no region on ``time_dim`` may have touched any step, so it counts. An
+    append is the new steps; optimize, tag and untag move no cell."""
+    from pyspark.sql import functions as F
+
+    from databricks.labs.gbx.zarr import _maint
+
+    hist = _maint.gbx_zarr_history(spark, table).where(F.col("version") > int(pinned))
+    if upto is not None:
+        hist = hist.where(F.col("version") <= int(upto))
+    mine = set(variables)
+    for r in hist.orderBy("version").collect():
+        if r["mode"] not in _DRIFT_MODES:
+            continue
+        touched = r["variables"]
+        if touched and not mine.intersection(touched):
+            continue
+        span = (r["region"] or {}).get(time_dim)
+        if span and int(span[0]) > int(last_position):
+            continue  # past the pyramid's last step: the new data, not a changed past
+        raise ZarrStoreDrift(
+            f"{table} changed steps the pyramid already holds (version {r['version']}, {r['mode']}).",
+            fix=_REBUILD,
+        )
+
+
+# --- the settings of a build, kept for an append ------------------------------------------
+
+
+def _encode(v):
+    """``v`` (a ``sel`` value) as JSON that ``_decode`` turns back: a slice, a list, a time and the plain scalars; any
+    other value is kept as its ``repr``, which ``_decode`` cannot turn back."""
+    if v is None or isinstance(v, (bool, str, int, float)):
+        return v
+    if isinstance(v, slice):
+        return {"slice": [_encode(v.start), _encode(v.stop)]}
+    if isinstance(v, (list, tuple, np.ndarray)):
+        return [_encode(x) for x in np.asarray(v, dtype=object).tolist()]
+    if isinstance(v, np.datetime64):
+        return {"datetime64": str(v)}
+    if isinstance(v, np.generic):
+        return _encode(v.item())
+    if isinstance(v, (dt.datetime, dt.date)):
+        return {"datetime": v.isoformat()}
+    return {"repr": repr(v)}
+
+
+def _decode(v):
+    if isinstance(v, list):
+        return [_decode(x) for x in v]
+    if isinstance(v, dict):
+        if "slice" in v:
+            return slice(*[_decode(x) for x in v["slice"]])
+        if "datetime64" in v:
+            return np.datetime64(v["datetime64"])
+        if "datetime" in v:
+            return dt.datetime.fromisoformat(v["datetime"])
+        raise ValueError(f"cannot decode {v!r}")
+    return v
+
+
+def _encode_sel(sel):
+    return None if not sel else {d: _encode(v) for d, v in sel.items()}
+
+
+def _unrecordable(v) -> bool:
+    return (
+        isinstance(v, dict)
+        and ("repr" in v or any(_unrecordable(x) for x in v.values()))
+    ) or (isinstance(v, list) and any(_unrecordable(x) for x in v))
+
+
+def _build_record(sel, grid_crs, wrap_longitude, flag) -> dict:
+    """The root attribute ``gbx:build``: the arguments of the create that the descriptor does not hold and an append
+    must repeat (``sel``, ``grid_crs``, ``wrap_longitude``, ``use_zarr_fill_value_as_mask``), as given.
+    """
+    return {
+        "sel": _encode_sel(sel),
+        "grid_crs": grid_crs,
+        "wrap_longitude": wrap_longitude,
+        "use_zarr_fill_value_as_mask": flag,
     }
 
 
@@ -2043,6 +2254,427 @@ def _check_empty(root: str) -> None:
         )
 
 
+# --- append ---------------------------------------------------------------------------
+
+
+def _read_pyramid(to: str, root: str) -> tuple[dict, dict]:
+    """``(root attributes, gbx:cube)`` of the pyramid at ``root``, or ``ZarrError`` when it holds none."""
+    attrs = {}
+    try:
+        with open(os.path.join(root, "zarr.json")) as f:
+            attrs = json.load(f).get("attributes") or {}
+    except (OSError, ValueError):
+        pass
+    cube = attrs.get("gbx:cube")
+    if not isinstance(cube, dict) or "multiscales" not in attrs:
+        raise ZarrError(
+            f"{to} holds no GeoBrix pyramid (no gbx:cube attribute).",
+            fix="pass the path a gbx_zarr_pyramid create wrote, or use mode='create' at a new path",
+        )
+    return attrs, cube
+
+
+def _changed(what, recorded, given):
+    raise ValueError(
+        f"append keeps the settings of the pyramid's create, and {what} is {recorded!r} there, not {given!r}. "
+        "Fix: build a new pyramid at a new path with these settings."
+    )
+
+
+def _zoom_settings(layout, rec_tms, tms, min_zoom, max_zoom, levels) -> dict:
+    """The zoom or level arguments that give the pyramid's levels again; a different one given is refused."""
+    if tms is not None and tms != rec_tms:
+        _changed("tms", rec_tms, tms)
+    if rec_tms == "native":
+        for what, given in (("min_zoom", min_zoom), ("max_zoom", max_zoom)):
+            if given is not None:
+                _changed(what, None, given)
+        if levels is not None and levels != len(layout):
+            _changed("levels", len(layout), levels)
+        return {"levels": len(layout)}
+    lo, hi = int(layout[-1]["asset"]), int(layout[0]["asset"])
+    if levels is not None:
+        _changed("levels", None, levels)
+    for what, rec, given in (("min_zoom", lo, min_zoom), ("max_zoom", hi, max_zoom)):
+        if given is not None and given != rec:
+            _changed(what, rec, given)
+    return {"min_zoom": lo, "max_zoom": hi}
+
+
+def _check_variables(rec_vars, rec_how, variables, resampling) -> None:
+    if variables is not None:
+        given = [variables] if isinstance(variables, str) else list(variables)
+        if len(given) != len(rec_vars) or any(
+            g not in rec_vars and g.rpartition("/")[2] not in rec_vars for g in given
+        ):
+            _changed("variables", rec_vars, given)
+    if resampling is None:
+        return
+    named = (
+        dict(resampling)
+        if isinstance(resampling, dict)
+        else {v: resampling for v in rec_vars}
+    )
+    for v, m in named.items():
+        if v not in rec_how:
+            _changed("resampling", rec_how, resampling)
+        if m != rec_how[v]:
+            _changed(f"resampling of {v}", rec_how[v], m)
+    if isinstance(resampling, dict):
+        for v in set(rec_how) - set(named):
+            if rec_how[v] != "average":  # a name the dict leaves out is the default
+                _changed(f"resampling of {v}", rec_how[v], "average")
+
+
+def _same_settings(
+    attrs,
+    cube,
+    *,
+    tms,
+    variables,
+    sel,
+    resampling,
+    roles,
+    min_zoom,
+    max_zoom,
+    levels,
+    grid_crs,
+    wrap_longitude,
+    flag,
+    shards,
+    codecs,
+    retain,
+) -> dict:
+    """The ``plan_pyramid`` arguments that give the pyramid's own plan again, from its ``gbx:cube``, ``gbx:build`` and
+    levels. Any setting the caller gives that differs from the pyramid's is a ``ValueError``: an append keeps them.
+    """
+    if retain is not None:
+        raise ValueError(
+            "retain trims steps, which an append cannot do. Fix: build a new pyramid with mode='create', "
+            "retain=<window> at a new path; PMTiles series (gbx_tiles_to_pmtiles) keep rolling windows in place."
+        )
+    for what, given in (("shards", shards), ("codecs", codecs)):
+        if given is not None:
+            _changed(what, "the layout its arrays were made with", given)
+    built, build = cube.get("built") or {}, attrs.get("gbx:build") or {}
+    rec_tms = built.get("tms")
+    zoom = _zoom_settings(
+        attrs["multiscales"]["layout"], rec_tms, tms, min_zoom, max_zoom, levels
+    )
+    rec_vars = list(cube.get("variables") or {})
+    rec_how = {v: cube["variables"][v]["resampling"] for v in rec_vars}
+    _check_variables(rec_vars, rec_how, variables, resampling)
+    rec_roles = {d["name"]: d["role"] for d in cube.get("dimensions") or []}
+    for d, r in (roles or {}).items():
+        if rec_roles.get(d) != r:
+            _changed(f"the role of {d}", rec_roles.get(d), r)
+    rec_sel = build.get("sel")
+    if sel is not None and _encode_sel(sel) != rec_sel:
+        _changed("sel", rec_sel, _encode_sel(sel))
+    if grid_crs is not None and grid_crs != build.get("grid_crs"):
+        _changed("grid_crs", build.get("grid_crs"), grid_crs)
+
+    def wraps(x):
+        return (rec_tms != "native") if x is None else bool(x)
+
+    if wrap_longitude is not None and wraps(wrap_longitude) != wraps(
+        build.get("wrap_longitude")
+    ):
+        _changed("wrap_longitude", wraps(build.get("wrap_longitude")), wrap_longitude)
+    rec_flag = build.get("use_zarr_fill_value_as_mask")
+    if flag is not None and flag != rec_flag:
+        _changed("use_zarr_fill_value_as_mask", rec_flag, flag)
+    if not _unrecordable(rec_sel):
+        decoded = {d: _decode(v) for d, v in (rec_sel or {}).items()} or None
+    elif sel is not None:
+        decoded = sel
+    else:
+        raise ValueError(
+            "the pyramid's sel holds a value that was not kept as one the append can read again. "
+            "Fix: pass the same sel to the append."
+        )
+    return {
+        **zoom,
+        "tms": rec_tms,
+        "variables": rec_vars,
+        "resampling": rec_how,
+        "roles": rec_roles,
+        "sel": decoded,
+        "grid_crs": build.get("grid_crs"),
+        "wrap_longitude": build.get("wrap_longitude"),
+        "use_zarr_fill_value_as_mask": rec_flag,
+    }
+
+
+def _check_same_grid(plan, attrs, cube, src_info) -> None:
+    """The plan of the source now is the pyramid's: the dimensions, the variables, the levels, and the source."""
+    if [d["name"] for d in cube.get("dimensions") or []] != list(
+        plan.dims[:-2]
+    ) or list(cube.get("variables") or {}) != list(plan.variables):
+        raise ZarrStoreDrift(
+            "the source's dimensions or variables are not the ones the pyramid was built from.",
+            fix=_REBUILD,
+        )
+    layout = attrs["multiscales"]["layout"]
+    now = [(lv.name, list(lv.transform), list(lv.shape)) for lv in plan.levels]
+    then = [
+        (i["asset"], list(i["spatial:transform"]), list(i["spatial:shape"]))
+        for i in layout
+    ]
+    if now != then:
+        raise ZarrStoreDrift(
+            "the source's grid is not the one the pyramid was built on (its levels differ).",
+            fix=_REBUILD,
+        )
+    rec = cube.get("source") or {}
+    mine = (
+        (src_info["kind"], src_info["table"])
+        if src_info["kind"] == "table"
+        else (src_info["kind"], os.path.normpath(src_info["path"]))
+    )
+    was = (
+        (rec.get("kind"), rec.get("table"))
+        if rec.get("kind") == "table"
+        else (rec.get("kind"), os.path.normpath(rec.get("path") or ""))
+    )
+    if mine != was:
+        raise ValueError(
+            f"the pyramid was built from {was[1]!r}, not {mine[1]!r}. "
+            "Fix: pass the source the pyramid was built from, or build a new pyramid at a new path."
+        )
+
+
+def _append_arrays(plan, root: str, total: int, tpos: int, budget: int, slots: int):
+    """``(arrays, old documents)`` of an append: the ``_Array`` of every (level, variable) from the document the pyramid
+    has, its time-role axis resized to ``total``. The chunks and shards are the pyramid's own, so a unit is a shard
+    (or the same cut of chunks) as in the create."""
+    from databricks.labs.gbx.zarr._layout import chunk_layout
+    from databricks.labs.gbx.zarr._meta import parse_v3
+
+    dims = (*plan.dims[:-2], "y", "x")
+    out, old = {}, {}
+    for i, lv in enumerate(plan.levels):
+        for v in plan.variables:
+            name = f"{lv.name}/{v}"
+            try:
+                with open(os.path.join(root, *name.split("/"), "zarr.json"), "rb") as f:
+                    raw = f.read()
+            except OSError:
+                raise ZarrStoreDrift(
+                    f"the pyramid has no array {name}.", fix=_REBUILD
+                ) from None
+            old[f"{name}/zarr.json"] = raw
+            doc = json.loads(raw)
+            want = [
+                total if k == tpos else len(plan.positions[d])
+                for k, d in enumerate(plan.dims[:-2])
+            ] + list(lv.shape)
+            if [s for k, s in enumerate(doc["shape"]) if k != tpos] != [
+                s for k, s in enumerate(want) if k != tpos
+            ] or np.dtype(parse_v3(name, doc).dtype).newbyteorder("=") != np.dtype(
+                plan.dtypes[v]
+            ):
+                raise ZarrStoreDrift(
+                    f"the pyramid's array {name} is not the shape or type the source gives now.",
+                    fix=_REBUILD,
+                )
+            doc["shape"] = want
+            meta = parse_v3(name, doc)
+            if meta.shards is not None:
+                block = tuple(meta.shards)
+            else:
+                _, auto = chunk_layout(
+                    tuple(want), dims, np.dtype(plan.dtypes[v]), "web"
+                )
+                block = _fit_block(
+                    plan, i, v, tuple(want), meta.chunks, auto, budget, slots
+                )
+            out[(lv.name, v)] = _Array(
+                level=lv.name,
+                var=v,
+                meta=meta,
+                block=block,
+                method=(
+                    plan.resampling[v] if i == 0 else coarse_method(plan.resampling[v])
+                ),
+                fill=plan.fills[v],
+                missing=plan.missing[v],
+                stored=plan.stored[v],
+                path=plan.paths[v],
+            )
+    return out, old
+
+
+def _append(
+    spark,
+    source,
+    to,
+    *,
+    source_type,
+    version_as_of,
+    timestamp_as_of,
+    access,
+    time,
+    given,
+):
+    """``gbx_zarr_pyramid(mode="append")``: see there."""
+    import zarr
+
+    from databricks.labs.gbx.zarr._export import _write_documents
+    from databricks.labs.gbx.zarr._register import _local_root
+    from databricks.labs.gbx.zarr._write_plain import write_documents
+
+    root = _local_root(to)
+    attrs, cube = _read_pyramid(to, root)
+    kw = _same_settings(attrs, cube, **given)
+    time_block = cube.get("time")
+    if not time_block or not time_block.get("values"):
+        raise ValueError(
+            f"{to} has no time-role dimension, and an append adds steps along one. "
+            "Fix: build a new pyramid with mode='create' at a new path."
+        )
+    plan = plan_pyramid(
+        spark,
+        source,
+        source_type=source_type,
+        time=time,
+        version_as_of=version_as_of,
+        timestamp_as_of=timestamp_as_of,
+        access=access,
+        **kw,
+    )
+    src_info = _source_info(spark, source, plan.src, version_as_of)
+    _check_same_grid(plan, attrs, cube, src_info)
+    time_dim = plan.time_dim
+    old_steps = [_time.from_iso(v) for v in time_block["values"]]
+    last_us = _time.micros(old_steps[-1])
+    stamps = [_time.micros(x) for x in plan.steps]
+    held = [k for k, us in enumerate(stamps) if us == last_us]
+    if not held:
+        raise ZarrStoreDrift(
+            f"the source has no step {_time.iso(old_steps[-1])}, the last one the pyramid holds.",
+            fix=_REBUILD
+            + (
+                "; or drop time= so the source's steps are all read"
+                if time is not None
+                else ""
+            ),
+        )
+    last_position = int(plan.positions[time_dim][held[0]])
+    pinned = (cube.get("source") or {}).get("version")
+    if plan.src.kind == "table":
+        if pinned is None:
+            raise ZarrStoreDrift(
+                f"the pyramid records no version of {plan.src.table}, so what changed since cannot be told.",
+                fix=_REBUILD,
+            )
+        _check_drift(
+            spark,
+            plan.src.table,
+            int(pinned),
+            src_info["version"],
+            [*plan.variables, *plan.paths.values()],
+            time_dim,
+            last_position,
+        )
+    new = [k for k, us in enumerate(stamps) if us > last_us]
+    levels = {lv.name: list(lv.shape) for lv in plan.levels}
+    if not new:
+        return {
+            "path": root,
+            "mode": "append",
+            "tms": plan.tms,
+            "levels": levels,
+            "steps_written": 0,
+            "objects": 0,
+            "bytes": 0,
+            "source": source,
+            "source_version": pinned,
+            "catalog_row": None,
+        }
+    old_n = len(old_steps)
+    total = old_n + len(new)
+    tpos = plan.dims.index(time_dim)
+    padded = np.concatenate(
+        [np.full(old_n, -1, np.int64), plan.positions[time_dim][new]]
+    )
+    full = dataclasses.replace(
+        plan,
+        positions={**plan.positions, time_dim: padded},
+        steps=[*old_steps, *[plan.steps[k] for k in new]],
+    )
+    budget = _read._budget_bytes()
+    arrays, was = _append_arrays(
+        full, root, total, tpos, budget, _read._task_slots(spark)
+    )
+    first = full.levels[0].name
+    try:
+        held_values = np.asarray(
+            zarr.open_array(os.path.join(root, first, time_dim), mode="r")[:old_n]
+        )
+    except (
+        Exception
+    ):  # noqa: BLE001 - whatever the store says, the pyramid is not what its descriptor says
+        held_values = np.empty(0)
+    if len(held_values) != old_n:
+        raise ZarrStoreDrift(
+            f"the pyramid's {time_dim!r} coordinate does not hold its {old_n} steps.",
+            fix=_REBUILD,
+        )
+    coordinates = _coordinate_arrays(full, prior={time_dim: held_values})
+    with open(os.path.join(root, first, time_dim, "zarr.json")) as f:
+        held_attrs = json.load(f).get("attributes") or {}
+    new_attrs = coordinates[f"{first}/{time_dim}"][0].get("attributes") or {}
+    if any(held_attrs.get(k) != new_attrs.get(k) for k in ("units", "calendar")):
+        raise ZarrStoreDrift(
+            f"the source's {time_dim!r} coordinate has other time units than the pyramid's.",
+            fix=_REBUILD,
+        )
+    write_id = uuid.uuid4().hex
+    try:
+        # the array documents first, with the longer time axis: a task of a coarser level opens the finer level
+        # through its own. A reader of the root's consolidated metadata still sees the old extent.
+        _write_documents(
+            root,
+            {
+                f"{a.name}/zarr.json": json.dumps(a.meta.doc).encode()
+                for a in arrays.values()
+            },
+            write_id,
+        )
+        b = dataclasses.replace(
+            _build_of(full, arrays, root, budget), merge=True, first=(tpos, old_n)
+        )
+        objects, size = _run_levels(spark, full, b)
+        _write_coordinates(root, coordinates)
+        write_documents(
+            root,
+            _documents_of(
+                full, arrays, coordinates, src_info, "append", attrs.get("gbx:build")
+            ),
+            write_id,
+        )
+    except BaseException:
+        # the pyramid is the steps it had: the objects of the new ones lie past its shape, and a retry replaces them
+        try:
+            _write_documents(root, was, write_id)
+        except Exception:  # noqa: BLE001 - the error being raised is the one to read
+            _LOG.warning("could not restore the array documents of %s", root)
+        raise
+    return {
+        "path": root,
+        "mode": "append",
+        "tms": plan.tms,
+        "levels": levels,
+        "steps_written": len(new),
+        "objects": objects,
+        "bytes": size,
+        "source": source,
+        "source_version": src_info["version"],
+        "catalog_row": None,
+    }
+
+
 def gbx_zarr_pyramid(
     spark,
     source: str,
@@ -2054,11 +2686,11 @@ def gbx_zarr_pyramid(
     sel=None,
     time=None,
     retain=None,
-    tms: str = "WebMercatorQuad",
-    min_zoom: int = 0,
+    tms: str | None = None,
+    min_zoom: int | None = None,
     max_zoom: int | None = None,
     levels: int | None = None,
-    resampling="average",
+    resampling=None,
     roles=None,
     grid_crs=None,
     wrap_longitude: bool | None = None,
@@ -2088,11 +2720,26 @@ def gbx_zarr_pyramid(
 
     - ``source``: a Zarr store path, or a GeoBrix store table (``source_type`` as for ``gbx_zarr_read``).
       ``version_as_of`` and ``timestamp_as_of`` pin a table.
-    - ``to``: a path that does not exist or is an empty directory (``mode="create"``).
+    - ``mode``: ``"create"`` (default) builds a new pyramid at ``to``, a path that does not exist or is an empty
+      directory. ``"append"`` (since 0.6.2) adds the steps of the time-role axis that the source has after the
+      pyramid's last one, at every level, to the pyramid at ``to``. Every other setting comes from the pyramid's own
+      ``gbx:cube``, ``gbx:tms`` and ``gbx:build``: ``tms``, ``variables``, ``resampling``, ``roles``, ``sel``,
+      ``min_zoom``, ``max_zoom``, ``levels``, ``grid_crs``, ``wrap_longitude``, ``use_zarr_fill_value_as_mask``,
+      ``shards`` and ``codecs`` may be left out, and are refused if they differ from it (``retain`` always is). The
+      new steps are the bytes a create over all the steps would write, and a shard they share with older steps
+      keeps the older cells. ``time`` narrows the new steps; ``access`` and ``version_as_of`` /
+      ``timestamp_as_of`` say how to read the source. A pyramid built from a table records the table, the version
+      read and the tag (``version_as_of="tag:<name>"``), and an append moves the record to the version it read. Before
+      it writes, an append reads the commits of the table after the recorded version (``gbx_zarr_history``): one that
+      rewrote a step the pyramid holds (``update``, ``overwrite``, ``restore``, ``sync`` or ``publish``) is a
+      ``ZarrStoreDrift``, and nothing is written; ``append``, ``optimize``, ``tag`` and ``untag`` are not. A plain path
+      has no history, so its append trusts the source.
     - ``variables``: the variables to build, all on one grid (default: every gridded variable).
     - ``sel``, ``time``, ``retain``: pick cells of the non-spatial dimensions by label, the time steps through the
-      time rules of the tile series (``time``), and the latest steps to keep (``retain``).
-    - ``tms``: ``"WebMercatorQuad"`` (default), ``"WorldCRS84Quad"`` or ``"native"``. A tile matrix set takes
+      time rules of the tile series (``time``), and the latest steps to keep (``retain``, since 0.6.2: the window
+      is measured from the latest step as in the tile series, and applies to ``mode="create"`` only; a rolling window
+      is a new build at a new path).
+    - ``tms``: ``"WebMercatorQuad"`` (default on create), ``"WorldCRS84Quad"`` or ``"native"``. A tile matrix set takes
       ``min_zoom`` and ``max_zoom`` (default: the smallest zoom no coarser than the source); ``"native"`` takes
       ``levels``.
     - ``resampling``: ``"average"`` (default), ``"nearest"``, ``"mode"``, ``"min"``, ``"max"``, ``"sum"`` or
@@ -2125,7 +2772,9 @@ def gbx_zarr_pyramid(
     ``steps_written``, ``objects``, ``bytes``, ``source``, ``source_version`` (``None`` for a path) and
     ``catalog_row`` (``None``).
 
-    Refuses, each with a ``Fix:``: a ``mode`` that is not ``create`` or ``append``; a ``to`` that is not empty;
+    Refuses, each with a ``Fix:``: a ``mode`` that is not ``create`` or ``append``; a ``to`` that is not empty (a
+    create), or that holds no GeoBrix pyramid (an append); a setting an append changes, or ``retain`` with it; a
+    source that is not the pyramid's, or whose grid is not the one it was built on; ``ZarrStoreDrift`` (above);
     an unknown ``tms``, or ``min_zoom``/``max_zoom``/``levels`` for the other kind; ``max_zoom`` finer than the
     data; variables on different grids or CRS; a grid with no regular cells or no CRS; a ``resampling`` that is
     unknown or that a categorical variable cannot take; ``time`` or ``retain`` with no time dimension;
@@ -2142,10 +2791,34 @@ def gbx_zarr_pyramid(
             f"mode {mode!r} is not a pyramid mode. Fix: pass mode='create' or mode='append'."
         )
     if mode == "append":
-        raise ZarrUnsupported(
-            "mode='append' is not available for pyramids yet",
-            fix="build a new pyramid with mode='create' at a new path",
+        return _append(
+            spark,
+            source,
+            to,
+            source_type=source_type,
+            version_as_of=version_as_of,
+            timestamp_as_of=timestamp_as_of,
+            access=access,
+            time=time,
+            given=dict(
+                tms=tms,
+                variables=variables,
+                sel=sel,
+                resampling=resampling,
+                roles=roles,
+                min_zoom=min_zoom,
+                max_zoom=max_zoom,
+                levels=levels,
+                grid_crs=grid_crs,
+                wrap_longitude=wrap_longitude,
+                flag=use_zarr_fill_value_as_mask,
+                shards=shards,
+                codecs=codecs,
+                retain=retain,
+            ),
         )
+    tms = "WebMercatorQuad" if tms is None else tms
+    min_zoom = 0 if min_zoom is None else min_zoom
     from databricks.labs.gbx.zarr._register import _local_root
     from databricks.labs.gbx.zarr._write_plain import discard, write_documents
 
@@ -2175,7 +2848,8 @@ def gbx_zarr_pyramid(
     budget = _read._budget_bytes()
     arrays = _arrays(plan, shards, codecs, budget, _read._task_slots(spark))
     coordinates = _coordinate_arrays(plan)
-    source_info = _source_info(plan, version_as_of)
+    source_info = _source_info(spark, source, plan.src, version_as_of)
+    build = _build_record(sel, grid_crs, wrap_longitude, use_zarr_fill_value_as_mask)
     existed = os.path.isdir(root)
     written = [a.name for a in arrays.values()] + list(coordinates)
     written += [lv.name for lv in plan.levels]
@@ -2195,7 +2869,9 @@ def gbx_zarr_pyramid(
         objects, size = _run_levels(spark, plan, _build_of(plan, arrays, root, budget))
         _write_coordinates(root, coordinates)
         write_documents(
-            root, _documents_of(plan, arrays, coordinates, source_info, mode), write_id
+            root,
+            _documents_of(plan, arrays, coordinates, source_info, mode, build),
+            write_id,
         )
     except BaseException:
         discard(root, written, remove_root=not existed)

@@ -193,6 +193,21 @@ def _circle(count: int, step: float) -> bool:
     return abs(count * step - 360.0) <= step * _CIRCLE_TOL
 
 
+def goes_round(lon, step: float) -> bool:
+    """Whether the longitude centres ``lon`` (west to east, as stored) go round the whole circle: their cells span 360
+    degrees, a grid stored 0..360 inclusive (its last centre is its first again) counted once. A grid that does has
+    its ends as neighbours, whatever range it is stored in and whether or not it is wrapped into -180..180.
+    """
+    lon = np.asarray(lon, dtype=np.float64)
+    step = abs(float(step))
+    if lon.size < 2 or not np.isfinite(lon).all() or step <= 0:
+        return False
+    count = lon.size
+    if abs(lon[-1] - lon[0] - 360.0) <= step * _CIRCLE_TOL:
+        count -= 1
+    return _circle(count, step)
+
+
 def wrap_longitudes(lon, step: float, *, fill: bool = False) -> Wrapped | None:
     """The longitude centres ``lon`` (in plan order, west to east) put into -180..180, or ``None`` when they need
     nothing (they are already there and do not go round the circle, or lie outside -180..360, which the level math

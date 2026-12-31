@@ -1042,3 +1042,135 @@ def meta_with(attrs=None, dtype="uint8", name="v", shape=(4, 4), dims=("y", "x")
         "attributes": dict(attrs or {}),
     }
     return _meta.parse_v3(name, doc)
+
+
+# --- a managed cube to pyramid, and the writes that change it (the pyramid lifecycle tests) ---
+
+
+def _box_axes(lon0=-100.0, nx=100):
+    ny = ERA5_BOX_SHAPE[0]
+    return 34.875 - 0.25 * np.arange(ny), lon0 + 0.125 + 0.25 * np.arange(nx)
+
+
+def _box_step(k, lat, lon, name="mean_sea_level_pressure", clouds=False):
+    """Step ``k`` of the Ida box as ``era5_box_store`` writes it, for any variable: a ``v_`` variable also gets noise
+    seeded by its name and the step, and ``clouds`` a NaN mask of its own (about 10 % more of the cells every step
+    up to 50 %). A step is the same whenever it is made, so a store built in one go and one built in two are equal.
+    """
+    base = 100000.0 + 50.0 * np.outer(np.sin(np.radians(lat)), np.cos(np.radians(lon)))
+    data = base + 10.0 * k
+    if name.startswith("v_"):
+        seed = [k, *name.encode()]
+        data = data + 5 * np.random.default_rng(seed).random(data.shape)
+    data[:10, :] = np.nan
+    data[:, :10] = np.nan
+    if clouds:
+        rng = np.random.default_rng([7, k])
+        data[rng.random(data.shape) < 0.1 * (k % 5 + 1)] = np.nan
+    return data.astype("f4")
+
+
+def methods_box_store(path, hours, methods, lon0=-100.0, nx=100, clouds=True):
+    """The Ida box over ``hours`` steps with one variable ``v_<method>`` for each of ``methods`` (noisy, and with a
+    NaN mask of its own each step when ``clouds``): built a step at a time, so ``extend_plain_hours`` of it equals
+    this over more hours."""
+    import zarr
+
+    lat, lon = _box_axes(lon0, nx)
+    era5_box_store(path, hours=1, lon0=lon0, nx=nx)
+    g = zarr.open_group(str(path), mode="r+")
+    base = g["mean_sea_level_pressure"]
+    for m in methods:
+        g.create_array(
+            f"v_{m}",
+            shape=base.shape,
+            chunks=base.chunks,
+            dtype="f4",
+            fill_value=float("nan"),
+            dimension_names=("time", "latitude", "longitude"),
+        )[0] = _box_step(0, lat, lon, f"v_{m}", clouds)
+    extend_plain_hours(path, hours - 1, lon0=lon0, nx=nx, clouds=clouds)
+    return path
+
+
+def extend_plain_hours(path, hours, lon0=-100.0, nx=100, clouds=False):
+    """Append ``hours`` hourly steps to the plain store ``path`` by zarr-python (resize, then write): every
+    variable of ``(time, latitude, longitude)`` continues as ``_box_step`` has it, and ``time`` goes on hourly.
+    """
+    import zarr
+
+    g = zarr.open_group(str(path), mode="r+")
+    lat, lon = _box_axes(lon0, nx)
+    n = g["time"].shape[0]
+    g["time"].resize((n + hours,))
+    g["time"][n:] = np.arange(n, n + hours)
+    for name, a in g.arrays():
+        if a.ndim != 3:
+            continue
+        a.resize((n + hours, *a.shape[1:]))
+        for k in range(n, n + hours):
+            a[k] = _box_step(k, lat, lon, name, clouds and name.startswith("v_"))
+    return path
+
+
+def _box_dataset(start, hours, lon0=-100.0, nx=100):
+    """The Ida box as an ``xarray.Dataset`` of ``hours`` steps from step ``start`` (what ``era5_box_store`` holds)."""
+    import xarray as xr
+
+    lat, lon = _box_axes(lon0, nx)
+    data = np.stack(
+        [_box_step(k, lat, lon) for k in range(start, start + hours)]
+    ).astype("f4")
+    time = np.datetime64("2021-08-26T00:00:00", "ns") + np.arange(
+        start, start + hours
+    ).astype("timedelta64[h]")
+    return xr.Dataset(
+        {"mean_sea_level_pressure": (("time", "latitude", "longitude"), data)},
+        coords={"time": time, "latitude": lat, "longitude": lon},
+    )
+
+
+def _box_hours(spark, table) -> int:
+    from databricks.labs.gbx.zarr._read import _open_source
+
+    return _open_source(spark, table, "table", None, None).arrays["time"].shape[0]
+
+
+def managed_cube(spark, drop, tmp_path, hours, label="m"):
+    """``(table, root, version)`` of a managed store of the Ida box over ``hours`` steps, written by
+    ``gbx_zarr_write(mode="create")`` (one chunk a step, shards of four)."""
+    import uuid
+
+    from databricks.labs.gbx.zarr import gbx_zarr_write
+
+    table = f"gbx_zarr_pyr_{label}_{uuid.uuid4().hex[:8]}"
+    root = tmp_path / f"root_{label}"
+    drop(table)
+    version = gbx_zarr_write(
+        _box_dataset(0, hours),
+        table,
+        root=str(root),
+        spark=spark,
+        chunks={"time": 1, "latitude": 40, "longitude": 50},
+        shards={"time": 4, "latitude": 80, "longitude": 100},
+    )
+    return table, root, version
+
+
+def append_hours(spark, table, hours):
+    """``gbx_zarr_write(mode="append")`` of ``hours`` more steps of the Ida box to the managed ``table``."""
+    from databricks.labs.gbx.zarr import gbx_zarr_write
+
+    n = _box_hours(spark, table)
+    return gbx_zarr_write(
+        _box_dataset(n, hours), table, mode="append", append_dim="time", spark=spark
+    )
+
+
+def update_hour(spark, table, hour):
+    """``gbx_zarr_write(mode="update")`` of step ``hour`` (a past one) with other values."""
+    from databricks.labs.gbx.zarr import gbx_zarr_write
+
+    ds = _box_dataset(hour, 1)
+    ds["mean_sea_level_pressure"] = ds["mean_sea_level_pressure"] + 1.0
+    return gbx_zarr_write(ds, table, mode="update", spark=spark)

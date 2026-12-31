@@ -1,6 +1,7 @@
 """Pinning, append along the time-role axis, drift refusals, and retain on create."""
 
 import json
+import shutil
 
 import numpy as np
 import pytest
@@ -679,6 +680,18 @@ def _equals_a_create(spark, src, out, kw, tmp_path):
     _assert_same_objects(want, out)
 
 
+def _claims(spark, root):
+    """The append claims in the lease ledger of ``root``: none when it is free."""
+    import os
+
+    from databricks.labs.gbx.zarr import _append_guard as G
+    from databricks.labs.gbx.zarr import _register as R
+
+    if not os.path.isdir(f"{root}/{G.LEDGER}"):
+        return []
+    return R._held(spark, R._ledger_table(root, G.LEDGER))
+
+
 def _hold_back(monkeypatch):
     """The moves of a driver that is killed: it restores nothing and releases nothing."""
     from databricks.labs.gbx.zarr import _append_guard as G
@@ -712,7 +725,8 @@ def test_an_append_that_fails_inside_write_documents_is_taken_back(
             gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
     _assert_is(out, point)
     assert (
-        sorted(p for p in __import__("os").listdir(out) if p.startswith(".gbx")) == []
+        not __import__("os").path.exists(f"{out}/.gbx-append.journal")
+        and _claims(spark_delta, out) == []
     )
     assert gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")["steps_written"] == 2  # fmt: skip
     _equals_a_create(spark_delta, src, out, kw, tmp_path)
@@ -748,8 +762,8 @@ def test_an_append_that_fails_after_the_coordinates_is_taken_back(
 def test_a_killed_append_is_restored_by_the_next_one_from_its_journal(
     spark_delta, tmp_path, monkeypatch
 ):
-    """The driver dies with the objects and the documents down: the journal and the lease stay. The lease refuses the
-    retry until a person removes it (the Fix says so); the retry then restores from the journal, never saving the
+    """The driver dies with the objects and the documents down: the journal and the claim stay. The claim refuses the
+    retry until a person removes the ledger directory (the Fix says so); the retry then restores from the journal, never saving the
     longer documents as its own restore point, and ends as a create over all the steps.
     """
     import os
@@ -771,17 +785,20 @@ def test_a_killed_append_is_restored_by_the_next_one_from_its_journal(
         m.setattr(P, "_run_levels", dies)
         with pytest.raises(RuntimeError, match="the driver is gone"):
             gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
-    assert os.path.exists(f"{out}/{G.JOURNAL}") and os.path.exists(f"{out}/{G.LEASE}")
+    assert os.path.exists(f"{out}/{G.JOURNAL}") and len(_claims(spark_delta, out)) == 1
     assert (
         zarr.open_array(f"{out}/0/v_average", mode="r").shape[0] == 5
     )  # the documents are the longer ones
     with pytest.raises(
         ZarrError,
-        match=r"lease.*\.gbx-append\.lease.*Fix: .*remove .*\.gbx-append\.lease",
+        match=r"another append holds the lease.*\.gbx-append.*Fix: wait.*delete the directory .*\.gbx-append",
     ):
         gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
-    os.unlink(
-        f"{out}/{G.LEASE}"
+    assert os.path.exists(
+        f"{out}/{G.JOURNAL}"
+    )  # the refusal leaves the journal for the append that may go
+    shutil.rmtree(
+        f"{out}/{G.LEDGER}"
     )  # as the Fix says, a person who knows no append is running
     saved = []
     real_save = G.save
@@ -792,7 +809,7 @@ def test_a_killed_append_is_restored_by_the_next_one_from_its_journal(
     # the restore point it saved is the pyramid as it was: the documents of three steps
     assert len(saved) == 1
     assert zarr.open_array(f"{out}/0/time", mode="r")[:].tolist() == [0, 1, 2, 3, 4]
-    assert not os.path.exists(f"{out}/{G.JOURNAL}") and not os.path.exists(f"{out}/{G.LEASE}")  # fmt: skip
+    assert not os.path.exists(f"{out}/{G.JOURNAL}") and _claims(spark_delta, out) == []
     _equals_a_create(spark_delta, src, out, kw, tmp_path)
 
 
@@ -801,7 +818,6 @@ def test_the_restore_point_is_the_pyramid_before_a_killed_retry_too(
 ):
     """A killed append whose retry is killed as well: the second journal is the pyramid as it was, not the longer
     documents the first one left."""
-    import os
 
     from databricks.labs.gbx.zarr import _append_guard as G
     from databricks.labs.gbx.zarr import _pyramid as P
@@ -821,7 +837,7 @@ def test_the_restore_point_is_the_pyramid_before_a_killed_retry_too(
             m.setattr(P, "_run_levels", dies)
             with pytest.raises(RuntimeError, match="the driver is gone"):
                 gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
-        os.unlink(f"{out}/{G.LEASE}")
+        shutil.rmtree(f"{out}/{G.LEDGER}")
     G.restore(out)
     _assert_is(out, point)
 
@@ -831,7 +847,6 @@ def test_two_appends_at_once_the_second_sees_the_lease(spark_delta, tmp_path):
     and the other may go."""
     import threading
 
-    from databricks.labs.gbx.zarr import _append_guard as G
     from databricks.labs.gbx.zarr import _pyramid as P
     from databricks.labs.gbx.zarr.errors import ZarrError
 
@@ -857,16 +872,15 @@ def test_two_appends_at_once_the_second_sees_the_lease(spark_delta, tmp_path):
         t = threading.Thread(target=first)
         t.start()
         assert started.wait(120)
-        with pytest.raises(ZarrError, match=r"another append holds the lease.*Fix: wait.*remove .*\.gbx-append\.lease"):  # fmt: skip
+        with pytest.raises(ZarrError, match=r"another append holds the lease.*Fix: wait.*delete the directory .*\.gbx-append"):  # fmt: skip
             gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
         go.set()
         t.join()
     finally:
         P._run_levels = real
     assert result["first"]["steps_written"] == 2
-    import os
 
-    assert not os.path.exists(f"{out}/{G.LEASE}")
+    assert _claims(spark_delta, out) == []
     assert gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")["steps_written"] == 0  # fmt: skip
     _equals_a_create(spark_delta, src, out, kw, tmp_path)
 
@@ -882,7 +896,7 @@ def test_a_failed_append_releases_the_lease(spark_delta, tmp_path, monkeypatch):
     monkeypatch.setattr(P, "_run_levels", lambda *a, **k: 1 / 0)
     with pytest.raises(ZeroDivisionError):
         gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
-    assert not os.path.exists(f"{out}/{G.LEASE}") and not os.path.exists(f"{out}/{G.JOURNAL}")  # fmt: skip
+    assert _claims(spark_delta, out) == [] and not os.path.exists(f"{out}/{G.JOURNAL}")
 
 
 def test_a_lease_removed_under_a_running_append_stops_it_without_a_restore(
@@ -901,7 +915,7 @@ def test_a_lease_removed_under_a_running_append_stops_it_without_a_restore(
 
     def removed(*a, **k):
         out_ = real(*a, **k)
-        os.unlink(f"{out}/{G.LEASE}")
+        shutil.rmtree(f"{out}/{G.LEDGER}")
         return out_
 
     monkeypatch.setattr(P, "_run_levels", removed)
@@ -910,9 +924,11 @@ def test_a_lease_removed_under_a_running_append_stops_it_without_a_restore(
     assert os.path.exists(f"{out}/{G.JOURNAL}")  # the next append restores from it
 
 
-def test_an_append_leaves_no_journal_or_lease_and_the_root_is_written_last(
+def test_an_append_leaves_no_journal_or_claim_and_the_root_is_written_last(
     spark_delta, tmp_path, monkeypatch
 ):
+    from databricks.labs.gbx.zarr import _append_guard as G
+
     """The root document, whose consolidated metadata every opener reads, is the last file written: until then it is
     the old one and describes the pyramid as it was, whole."""
     import os
@@ -938,7 +954,12 @@ def test_an_append_leaves_no_journal_or_lease_and_the_root_is_written_last(
         False,
         True,
     ]  # the arrays and the time coordinate, then every document with the root last
-    assert [n for n in os.listdir(out) if n.startswith(".gbx")] == []
+    assert [n for n in os.listdir(out) if n.startswith(".gbx")] == [G.LEDGER]  # the ledger stays, with no claim  # fmt: skip
+    assert _claims(spark_delta, out) == []
+    # the ledger is no member of the pyramid, whichever way the pyramid is opened
+    for consolidated in (True, False):
+        g = zarr.open_group(out, mode="r", use_consolidated=consolidated)
+        assert sorted(k for k, _ in g.groups()) == sorted(_levels(out))
     assert open(f"{out}/zarr.json", "rb").read() != old_root
 
 
@@ -1169,3 +1190,38 @@ def test_a_tag_with_no_record_is_refused_not_read_as_the_latest(
     src = SimpleNamespace(kind="table", snap=snap, table=table, root="/x")
     with pytest.raises(ZarrVersionUnavailable, match="tag 'ghost'.*Fix:"):
         P._source_info(spark_delta, table, src)
+
+
+def test_two_drivers_contending_for_the_lease_exactly_one_wins(spark_delta, tmp_path):
+    """The claim is a Delta compare-and-swap commit, which two drivers on two nodes cannot both win (an exclusive file
+    create on a Volume can be): eight claimers racing for a pyramid that has no ledger yet, so the founding race too,
+    and then for one that has, every round. Exactly one holds it, the others are refused with the Fix, and once it is
+    released the next round has a winner again."""
+    import threading
+
+    from databricks.labs.gbx.zarr import _append_guard as G
+    from databricks.labs.gbx.zarr.errors import ZarrError
+
+    root = tmp_path / "pyr"
+    root.mkdir()
+    for _ in range(3):
+        barrier, outcome = threading.Barrier(8), []
+
+        def claim(i):
+            barrier.wait()
+            try:
+                outcome.append(G.acquire(spark_delta, str(root), source=f"s{i}"))
+            except ZarrError as e:
+                outcome.append(e)
+
+        threads = [threading.Thread(target=claim, args=(i,)) for i in range(8)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        won = [o for o in outcome if isinstance(o, G.Lease)]
+        lost = [o for o in outcome if isinstance(o, ZarrError)]
+        assert len(won) == 1 and len(lost) == 7, outcome
+        assert all("another append holds the lease" in e.message and "Fix: wait" in str(e) for e in lost)  # fmt: skip
+        assert len(_claims(spark_delta, str(root))) == 1
+        won[0].check()
+        won[0].release()
+        assert _claims(spark_delta, str(root)) == []

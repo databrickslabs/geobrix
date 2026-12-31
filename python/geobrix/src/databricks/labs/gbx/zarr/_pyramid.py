@@ -2519,7 +2519,7 @@ def _append(
     _read_pyramid(
         to, root
     )  # refused before the lease is taken at a path that holds no pyramid
-    lease = guard.acquire(root, source=source)
+    lease = guard.acquire(spark, root, source=source)
     try:
         guard.recover(root)
         return _append_held(
@@ -2806,10 +2806,11 @@ def gbx_zarr_pyramid(
       it writes, an append reads the commits of the table after the recorded version (``gbx_zarr_history``): one that
       rewrote a step the pyramid holds (``update``, ``overwrite``, ``restore``, ``sync`` or ``publish``) is a
       ``ZarrStoreDrift``, and nothing is written; ``append``, ``optimize``, ``tag`` and ``untag`` are not. A plain path
-      has no history, so its append trusts the source. One append runs at a time: it holds a lease, the file
-      ``.gbx-append.lease`` at the pyramid, made with an exclusive create, and a second append is refused with the
-      file's name (on a Unity Catalog Volume an exclusive create is atomic on one node only, so the lease keeps
-      apart the appends of one driver, and not of two nodes at the same instant). Before its first write an append
+      has no history, so its append trusts the source. One append runs at a time: it holds a lease, a claim row
+      in the small Delta table ``.gbx-append`` at the pyramid, put there with the compare-and-swap commit the ownership
+      claim of a store root uses, so two drivers on two nodes cannot both hold it. A second append is refused with
+      the directory's name. A killed driver leaves its claim (there is no age or heartbeat rule: a person removes the
+      directory when no append is running, as the refusal says). Before its first write an append
       saves the pyramid's documents and time coordinate in ``.gbx-append.journal``; an append that fails puts them
       back, and one that finds a journal (the driver was killed, and its lease is removed as the refusal says) puts
       them back first. A reader of the root's consolidated metadata sees the pyramid as it was until the last write,

@@ -541,7 +541,9 @@ FROM VALUES ({lock}), ({commit}) AS v(kind, key, write_id, meta)
 """
 
 
-def _found_ledger(spark, root: str, claim_id: str, body: dict, table: str) -> bool:
+def _found_ledger(
+    spark, root: str, claim_id: str, body: dict, table: str, name: str = OWNER_LEDGER
+) -> bool:
     """Create the ledger of ``root``, which has none, with this claim in it: ``True`` when
     this call's statement landed. The claim and its commit row (what ``_manifest.commit``
     writes) are the table's first version, which Delta lets one creator write, so a claim
@@ -552,7 +554,7 @@ def _found_ledger(spark, root: str, claim_id: str, body: dict, table: str) -> bo
     (and may have landed all the same). The caller then claims through the
     ledger with the same ``claim_id``, which finds the winner, or this claim if it landed.
     """
-    if _ledger_state(spark, root) != "absent":
+    if _ledger_state(spark, root, name) != "absent":
         return False
     commit_meta = json.dumps({"mode": "claim", "table": table}, sort_keys=True)
     rows = (
@@ -563,7 +565,7 @@ def _found_ledger(spark, root: str, claim_id: str, body: dict, table: str) -> bo
     try:
         spark.sql(
             _FOUNDING_SQL.format(
-                table=_q(_ledger_table(root)), lock=lock, commit=commit_row
+                table=_q(_ledger_table(root, name)), lock=lock, commit=commit_row
             )
         )
         return True
@@ -578,9 +580,11 @@ def _found_ledger(spark, root: str, claim_id: str, body: dict, table: str) -> bo
         return False
 
 
-def _ledger_table(root: str) -> str:
-    """The Spark name of the ledger of ``root``: the Delta table at ``<root>/_gbx_owner``."""
-    path = os.path.join(root, OWNER_LEDGER)
+def _ledger_table(root: str, name: str = OWNER_LEDGER) -> str:
+    """The Spark name of the ledger ``name`` of ``root``: the Delta table at ``<root>/<name>`` (the ownership ledger,
+    ``_gbx_owner``, unless another is named: the append lease of a pyramid keeps its own).
+    """
+    path = os.path.join(root, name)
     return "delta.`" + path.replace("`", "``") + "`"
 
 
@@ -618,14 +622,14 @@ def _not_a_delta_table(e: BaseException) -> bool:
     return "is not a Delta table" in _error_text(e)
 
 
-def _ledger_state(spark, root: str) -> str:
+def _ledger_state(spark, root: str, name: str = OWNER_LEDGER) -> str:
     """What the ledger directory of ``root`` holds: ``"absent"`` (no directory, or an empty
     one), ``"delta"`` (Delta describes it: a ledger, whatever its log retention has kept) or
     ``"founding"`` (content, and Delta says it is not a Delta table: a founder's CREATE TABLE
     AS SELECT has written its data and not yet committed, or died before it did). A listing
     that fails for a reason other than a missing entry, and any other error from Delta, raise
     ``ZarrError``."""
-    path = os.path.join(root, OWNER_LEDGER)
+    path = os.path.join(root, name)
 
     def has_content() -> bool:
         try:
@@ -649,7 +653,7 @@ def _ledger_state(spark, root: str) -> str:
     if not content:
         return "absent"
     try:
-        spark.sql(f"DESCRIBE DETAIL {_q(_ledger_table(root))}").collect()
+        spark.sql(f"DESCRIBE DETAIL {_q(_ledger_table(root, name))}").collect()
         return "delta"
     except Exception as e:  # noqa: BLE001 - classified below
         if _not_a_delta_table(e):
@@ -672,16 +676,22 @@ class _StuckRoot(ZarrOwnershipError):
 _clock = time.time
 
 
-def _stuck(root: str, attempts: int, since: float = 0.0) -> ZarrOwnershipError:
+def _stuck(
+    root: str,
+    attempts: int,
+    since: float = 0.0,
+    name: str = OWNER_LEDGER,
+    calls: str = "create, register, write or maintenance call",
+) -> ZarrOwnershipError:
     """The error of a root whose ledger directory Delta still does not take for a table after
     the claim's whole jittered budget (``attempts`` looks: about 3 minutes, at most 4.5).
     """
-    ledger = os.path.join(root, OWNER_LEDGER)
+    ledger = os.path.join(root, name)
     err = _StuckRoot(
         f"{ledger} holds files that Delta does not take for a table, after waiting about 3 "
         f"minutes (at most 4.5; {attempts} looks): another call's claim is still creating "
-        "the ownership ledger of the root, or it stopped before it committed.",
-        fix=f"if no create, register, write or maintenance call on {root} is running, it is "
+        "the ledger of the root, or it stopped before it committed.",
+        fix=f"if no {calls} on {root} is running, it is "
         f"safe to delete the directory {ledger}: Delta holds no table there, so it holds no "
         "claim and no store owns the root by it; then try again. Otherwise wait for that "
         "call to end",
@@ -690,7 +700,9 @@ def _stuck(root: str, attempts: int, since: float = 0.0) -> ZarrOwnershipError:
     return err
 
 
-def _clear_dead_founder(spark, root: str, since: float) -> bool:
+def _clear_dead_founder(
+    spark, root: str, since: float, name: str = OWNER_LEDGER
+) -> bool:
     """After a claim waited out its whole budget on a founding directory: whether the root
     is no longer stuck. ``True`` when Delta now takes the directory for a table, or it is
     absent, or every file and folder in it is older than ``since`` (the start of the wait):
@@ -699,9 +711,9 @@ def _clear_dead_founder(spark, root: str, since: float) -> bool:
     removed, logged at WARNING with their ages. ``False`` (nothing is touched) when anything
     in it is newer: a founder may still be writing. A table Delta knows is never touched.
     """
-    if _ledger_state(spark, root) != "founding":
+    if _ledger_state(spark, root, name) != "founding":
         return True
-    path = os.path.join(root, OWNER_LEDGER)
+    path = os.path.join(root, name)
     files, dirs = [], []
     for here, subdirs, names in os.walk(path):
         dirs += [os.path.join(here, d) for d in subdirs]
@@ -744,7 +756,9 @@ def _ledger_exists(spark, ledger: str) -> bool:
         return False
 
 
-def _create_ledger(spark, ledger: str, root: str) -> None:
+def _create_ledger(
+    spark, ledger: str, root: str, name: str = OWNER_LEDGER, calls: str | None = None
+) -> None:
     """Create the ledger table if it is not there. Two claimers can create it at once: the
     one that loses its first commit finds the table made, which is what it wanted.
 
@@ -757,7 +771,7 @@ def _create_ledger(spark, ledger: str, root: str) -> None:
 
     failures, since = 0, None
     for attempt in range(_write._ATTEMPTS):
-        state = _ledger_state(spark, root)
+        state = _ledger_state(spark, root, name)
         if state == "delta":
             return
         if state == "founding":
@@ -770,7 +784,7 @@ def _create_ledger(spark, ledger: str, root: str) -> None:
         except Exception as e:
             if _ledger_exists(spark, ledger):
                 return
-            if _ledger_state(spark, root) == "founding":
+            if _ledger_state(spark, root, name) == "founding":
                 since = _clock() if since is None else since
                 _write._pause(_write._wait(attempt))
                 continue
@@ -782,7 +796,10 @@ def _create_ledger(spark, ledger: str, root: str) -> None:
                     fix="check that the root is on a Volume you can write to, then try again",
                 ) from e
             time.sleep(0.5 * failures)
-    raise _stuck(root, _write._ATTEMPTS, _clock() if since is None else since)
+    extra = {} if calls is None else {"calls": calls}
+    raise _stuck(
+        root, _write._ATTEMPTS, _clock() if since is None else since, name, **extra
+    )
 
 
 def _held(spark, ledger: str) -> list[dict]:
@@ -837,33 +854,69 @@ def _take_back(spark, ledger: str, write_id: str) -> None:
 
 
 def _make_ledger(
-    spark, root: str, ledger: str, claim_id: str, body: dict, table: str
+    spark,
+    root: str,
+    ledger: str,
+    claim_id: str,
+    body: dict,
+    table: str,
+    name: str = OWNER_LEDGER,
+    calls: str | None = None,
 ) -> bool:
     """Have a ledger at ``root``: ``True`` when founding it landed this call's claim. A root
     whose ledger Delta already describes needs neither founding nor creating, so it is asked
     about once."""
-    if _ledger_state(spark, root) == "delta":
+    if _ledger_state(spark, root, name) == "delta":
         return False
-    if _found_ledger(spark, root, claim_id, body, table):
+    extra = (
+        () if name == OWNER_LEDGER else (name,)
+    )  # the ownership ledger's calls are as they were
+    if _found_ledger(spark, root, claim_id, body, table, *extra):
         return True
     try:
-        _create_ledger(spark, ledger, root)
+        _create_ledger(spark, ledger, root, name, calls)
     except _StuckRoot as stuck:
         # a founding that failed after writing its files (this call's own, say) leaves them
         # without a table: once they are all older than the wait, they are cleared and the
         # founding is tried once more (the state is asked again first)
-        if not _clear_dead_founder(spark, root, stuck.since):
+        if not _clear_dead_founder(spark, root, stuck.since, name):
             raise
-        if _found_ledger(spark, root, claim_id, body, table):
+        if _found_ledger(spark, root, claim_id, body, table, *extra):
             return True
-        _create_ledger(spark, ledger, root)
+        _create_ledger(spark, ledger, root, name, calls)
     return False
 
 
 def _claim_ledger(spark, root: str, table: str, kind: str) -> bool:
     """Make ``table`` the owner of ``root`` in its ledger; ``True`` when this call did,
     ``False`` when the ledger already names this table and kind. Raises
-    ``ZarrOwnershipError`` when another table owns it.
+    ``ZarrOwnershipError`` when another table owns it. See ``claim_in_ledger`` for how.
+    """
+    won, _ = claim_in_ledger(
+        spark,
+        root,
+        OWNER_LEDGER,
+        {"table": table, "kind": kind, "format": FORMAT_VERSION},
+        table,
+        lambda owner: _owned_by(owner, root, table, kind),
+    )
+    return won
+
+
+def claim_in_ledger(
+    spark,
+    root: str,
+    name: str,
+    body: dict,
+    table: str,
+    owned,
+    calls: str | None = None,
+) -> tuple[bool, str]:
+    """``(won, claim id)``: put a claim ``body`` in the Delta ledger ``name`` of ``root`` (made if it has none) so
+    that exactly one claimer holds it. ``owned(owner)`` is called with the claim in the ledger when another is ahead
+    of this call's: it returns ``False`` (the claim is this caller's already) or raises. The ledger is the one the
+    ownership claim of a store root uses (``_gbx_owner``), or another named by ``name`` (the append lease of a
+    pyramid). ``calls`` words what may be creating the ledger in the Fix of a founding that is stuck.
 
     A root with no ledger is claimed by founding it (``_found_ledger``). Otherwise one insert
     wins. A claimer that finds the row (before or after trying) is refused. A
@@ -874,11 +927,10 @@ def _claim_ledger(spark, root: str, table: str, kind: str) -> bool:
     """
     from databricks.labs.gbx.zarr import _write
 
-    ledger = _ledger_table(root)
+    ledger = _ledger_table(root, name)
     claim_id = uuid.uuid4().hex
-    body = {"table": table, "kind": kind, "format": FORMAT_VERSION}
-    if _make_ledger(spark, root, ledger, claim_id, body, table):
-        return True
+    if _make_ledger(spark, root, ledger, claim_id, body, table, name, calls):
+        return True, claim_id
     row = {
         "kind": "lock",
         "key": _LEDGER_KEY,
@@ -893,8 +945,8 @@ def _claim_ledger(spark, root: str, table: str, kind: str) -> bool:
             if (
                 held[0]["write_id"] == claim_id
             ):  # the founding statement landed after all
-                return True
-            return _owned_by(held[0], root, table, kind)
+                return True, claim_id
+            return owned(held[0]), claim_id
         try:
             _manifest.commit(
                 spark,
@@ -937,11 +989,11 @@ def _claim_ledger(spark, root: str, table: str, kind: str) -> bool:
             )
         first = landed[0]
         if first["write_id"] == claim_id:
-            return True
+            return True, claim_id
         _unlock(spark, ledger, claim_id)
-        return _owned_by(first, root, table, kind)
+        return owned(first), claim_id
     raise ZarrOwnershipError(
-        f"GeoBrix could not claim {root} for {table!r}: the ownership ledger kept "
+        f"GeoBrix could not claim {root} for {table!r}: the ledger {name} kept "
         f"changing under {_write._ATTEMPTS} attempts.",
         fix="claim the root from one writer at a time, then try again",
     )

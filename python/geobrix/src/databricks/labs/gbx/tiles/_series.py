@@ -774,8 +774,9 @@ def _write_stac(
 
 
 def _delete_steps(root: str, s: Settings, tokens: List[str]) -> None:
-    """Delete expired steps. A folder step is renamed to a dot name first (listings skip dot names), so a kill part way
-    through the delete leaves nothing a wider window can bring back; with no rename its marker goes first.
+    """Delete expired steps (a step already gone is no error). A pmtiles step is one ``remove``. A folder step is renamed
+    to a dot name first (listings skip dot names), so a kill part way through the delete leaves nothing a wider window
+    can bring back; with no rename its marker goes first.
     """
     for tok in tokens:
         if not safe_token(tok):
@@ -784,17 +785,22 @@ def _delete_steps(root: str, s: Settings, tokens: List[str]) -> None:
             )
             continue
         p = step_path(root, s, tok)
-        if os.path.islink(p) or os.path.dirname(p) != root.rstrip(os.sep):
+        if os.path.dirname(p) != root.rstrip(os.sep):
             _log.warning(
                 "tile series: did not delete %s: it is not a step directly under the root",
                 p,
             )
             continue
         if s.layout == "pmtiles":
-            if os.path.exists(p):
+            # one call: ``remove`` never follows a link (it removes the link), and a name that is no step was refused above
+            try:
                 os.remove(p)
+            except FileNotFoundError:
+                pass
             continue
-        if not os.path.isdir(p):
+        if os.path.islink(p) or not os.path.isdir(
+            p
+        ):  # a link is no step: its target is not ours to remove
             continue
         dead = os.path.join(root, f".{tok}{_DELETING}")
         try:
@@ -963,6 +969,10 @@ def _record(root: str) -> _Record:
     )  # fmt: skip
 
 
+def _window_text(window: Any) -> str:
+    return "retain=all" if window is None or window == "all" else f"retain={window!r}"
+
+
 def _window_rank(doc: dict) -> Tuple[int, str]:
     """How a version's window ranks: ``(retain_n, retain_by)``. The higher wins, the same on every machine."""
     return int(doc.get("retain_n") or 0), str(doc.get("retain_by") or "")
@@ -1129,6 +1139,7 @@ class _Publish:
         self.by = (
             uuid.uuid4().hex
         )  # ranks this publish's window against one set at the same time
+        self.told = False  # the write was told its window lost (see ``_say_lost``)
         self.rank: Optional[Tuple[int, str]] = (
             None  # this write's window's rank, fixed in its first round
         )
@@ -1277,7 +1288,8 @@ class _Publish:
             self.gone,
         )
         # the window counts the steps whose files show: one kept unseen (see ``_carry``) holds no slot, so a lost file
-        # never makes the window delete a real step. It stays outside the window until ``UNSEEN_KEEP`` ends.
+        # never makes the window delete a real step. An unseen step the window would drop with it counted leaves the
+        # record at once (it has no file to delete); one inside the window stays until ``UNSEEN_KEEP`` ends.
         by_value: Dict[int, str] = {}
         for t in sorted(steps):
             if _UNSEEN not in steps[t]:
@@ -1288,7 +1300,15 @@ class _Publish:
         self.keep = {
             by_value[T.micros(v)]: steps[by_value[T.micros(v)]] for v in keep_v
         }
-        self.keep.update({t: e for t, e in steps.items() if _UNSEEN in e})
+        unseen = {t: e for t, e in steps.items() if _UNSEEN in e}
+        if unseen:
+            every = [T.from_iso(steps[t]["value"]) for t in steps]
+            within = {T.micros(v) for v in T.retain(every, self.window)[0]}
+            for t, e in unseen.items():
+                if T.micros(T.from_iso(e["value"])) in within:
+                    self.keep[t] = e
+                else:
+                    self.gone.add(t)
         self.dropped = sorted(by_value[T.micros(v)] for v in drop_v)
         self.doc = _root_doc(s, self.keep, self.base)
         # the version is the commit: a new name, so it never overwrites another publish's. Then the versions it merged
@@ -1328,8 +1348,25 @@ class _Publish:
         other = (rec.retain_n, rec.retain_by)
         if other > self.rank:
             self.window, (self.window_n, self.window_by) = rec.retain, other
+            self._say_lost(rec.retain)
         else:
             self.window, (self.window_n, self.window_by) = self.asked, self.rank
+
+    def _say_lost(self, applied: Any) -> None:
+        """Tell the user, once, that the window this write named lost to one another write set at the same time."""
+        if (
+            self.told
+            or applied == self.asked
+            or (applied is None and self.asked is None)
+        ):
+            return
+        self.told = True
+        _log.warning(
+            "tile series: the window %s this write named for %s was set at the same time as %s by another write, which "
+            "takes precedence, so %s applies, to both writes. Fix: write again with the window you want once the "
+            "other write is done",
+            _window_text(self.asked), self.root, _window_text(applied), _window_text(applied),
+        )  # fmt: skip
 
     def _settled(self, found: Dict[str, dict]) -> bool:
         """No step showed up since the round's listing (the settle check lists the names only: no stat, no open)."""
@@ -1421,20 +1458,22 @@ def _carry(
     the time it was first missed, for ``UNSEEN_KEEP`` seconds: a file another machine has just written may take that
     long to show. A name the listing showed that opens as no complete step is kept the same way when no guard names it
     (another machine's replace whose content shows late here); with a guard it is a replace that is running or was cut
-    short, and it is not kept. After ``UNSEEN_KEEP``, and at once for a step a version dropped by its window, it leaves
-    the record; a step this publish deleted (``gone``) leaves at once too, whatever window another write set meanwhile.
-    An unseen step holds no slot of the window (see ``_Publish._round``). This write's own steps are never kept unseen: the
+    short, and it is not kept. After ``UNSEEN_KEEP``, and at once for a step a version dropped by its window and whose
+    file is not there, it leaves the record: a file the path shows stays even when a head not yet merged names the step
+    in its ``deleted`` (the step was written again since), and the window of this publish may still drop it. A step this
+    publish deleted (``gone``) leaves at once whatever window another write set meanwhile. An unseen step holds no slot
+    of the window, and one the window would drop leaves at once (see ``_Publish._round``). This write's own steps are never kept unseen: the
     publish looks again until their files show. A rebuild (``wait`` False: no write names its steps) takes the disk as it
     is, so a step whose file was removed leaves at once."""
     now = time.time()
     for tok in sorted((set(rec.steps) | own) - set(steps) - (listed & guarded)):
         entry = cache.get(tok) or rec.steps.get(tok)
-        if entry is None or (tok in rec.deleted | gone and tok not in own):
+        if entry is None or (tok in gone and tok not in own):
             continue
         if tok not in listed and os.path.exists(step_path(root, s, tok)):
             steps[tok] = _seen_entry(entry)
             continue
-        if tok in own or not wait:
+        if tok in own or not wait or tok in rec.deleted:
             continue
         first = entry.get(_UNSEEN)
         if first is None:

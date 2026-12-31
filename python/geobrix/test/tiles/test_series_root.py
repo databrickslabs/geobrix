@@ -762,3 +762,148 @@ def test_an_entry_whose_value_changes_is_checked_again(tmp_path):
     doc["steps"]["20260601T00Z"]["value"] = "2026-06-01T05:00:00Z"
     json.dump(doc, open(os.path.join(log, name), "w"))
     assert "20260601T00Z" not in p._read().steps
+
+
+def test_a_phantom_outside_the_window_leaves_the_record_at_once(tmp_path):
+    """The record names a step 00 whose file is gone, older than the window of three. A step kept unseen holds no slot
+    of the window (a real step is never deleted for it), but one the window would drop is not kept: the record names
+    only the three newest real steps, and no step is lost for it."""
+    s = settings()
+    root = str(tmp_path)
+    publish(tmp_path, s, dict(archive(tmp_path, v, s) for v in H[:5]))
+    os.remove(S.step_path(root, s, S.step_token(H[0], s)))
+    publish(tmp_path, s, {}, retain=3, write_id="a" * 12)
+    kept = [S.step_token(v, s) for v in H[2:5]]
+    assert sorted(S.recorded_steps(root)) == kept
+    assert json.load(open(tmp_path / "series.json"))["time"]["tokens"] == kept
+
+
+def test_a_phantom_inside_the_window_stays_without_taking_a_slot(tmp_path):
+    """The same series, the phantom is the middle step: it is inside the window, so it stays for a while, and the
+    real steps keep their three places."""
+    s = settings()
+    root = str(tmp_path)
+    publish(tmp_path, s, dict(archive(tmp_path, v, s) for v in H[:5]))
+    os.remove(S.step_path(root, s, S.step_token(H[3], s)))
+    publish(tmp_path, s, {}, retain=3, write_id="a" * 12)
+    toks = {v: S.step_token(v, s) for v in H[:5]}
+    assert toks[H[3]] in S.recorded_steps(root)
+    on_disk = sorted(n[:-8] for n in os.listdir(root) if n.endswith(".pmtiles"))
+    assert on_disk == [toks[H[1]], toks[H[2]], toks[H[4]]]
+
+
+def _carry_of(tmp_path, *, deleted=False, gone=False, on_disk=True):
+    """``(token, steps)`` after ``_carry`` met a recorded step the listing did not show."""
+    s = settings()
+    root = str(tmp_path)
+    tok, entry = archive(tmp_path, H[0], s)
+    if not on_disk:
+        os.remove(S.step_path(root, s, tok))
+    rec = S._Record({tok: entry}, [], [], set(), deleted={tok} if deleted else set())
+    steps: dict = {}
+    S._carry(
+        root,
+        s,
+        rec,
+        steps,
+        {tok: entry},
+        set(),
+        set(),
+        frozenset(),
+        True,
+        {tok} if gone else set(),
+    )
+    return tok, steps
+
+
+def test_a_file_on_disk_is_not_dropped_by_another_heads_deleted_list(tmp_path):
+    """A listing that misses a file the disk has, and a head not yet merged that names the step in its ``deleted``
+    (the step was written again since): the file is there, so the record keeps it."""
+    tok, steps = _carry_of(tmp_path, deleted=True)
+    assert tok in steps and "unseen" not in steps[tok]
+
+
+def test_a_deleted_step_with_no_file_is_not_kept(tmp_path):
+    tok, steps = _carry_of(tmp_path, deleted=True, on_disk=False)
+    assert tok not in steps
+
+
+def test_a_step_this_publish_deleted_is_not_carried_back(tmp_path):
+    tok, steps = _carry_of(tmp_path, gone=True)
+    assert tok not in steps
+
+
+def test_a_write_that_loses_its_window_to_another_says_so(tmp_path, caplog):
+    """Two publishes name windows at the same time (neither read the other's version). The one that ranks higher wins
+    on both, and the write that loses is told, in a warning that names both windows and the one that applied.
+    """
+    import logging
+
+    s = settings()
+    root = str(tmp_path)
+    publish(tmp_path, s, dict(archive(tmp_path, v, s) for v in H[:5]))
+    x = S._Publish(root, s, BASE, {}, 2, 8, "aaaaaaaaaaaa")
+    y = S._Publish(root, s, BASE, {}, 3, 8, "bbbbbbbbbbbb")
+    y.by = "z" * 32  # y ranks higher
+    with caplog.at_level(logging.WARNING, logger=S._log.name):
+        for _ in range(3):
+            for p in (x, y):
+                p.rounds()
+    told = [r.getMessage() for r in caplog.records if "window" in r.getMessage()]
+    assert len(told) == 1, told  # once, and only the write that lost
+    assert (
+        "retain=2" in told[0]
+        and "retain=3" in told[0]
+        and "retain=3 applies" in told[0]
+    )
+    assert root in told[0]
+
+
+def test_a_window_that_wins_or_matches_says_nothing(tmp_path, caplog):
+    import logging
+
+    s = settings()
+    root = str(tmp_path)
+    publish(tmp_path, s, dict(archive(tmp_path, v, s) for v in H[:5]))
+    x = S._Publish(root, s, BASE, {}, 3, 8, "aaaaaaaaaaaa")
+    y = S._Publish(
+        root, s, BASE, {}, 3, 8, "bbbbbbbbbbbb"
+    )  # the same window: nothing to tell
+    with caplog.at_level(logging.WARNING, logger=S._log.name):
+        for _ in range(3):
+            for p in (x, y):
+                p.rounds()
+    assert not [r for r in caplog.records if "window" in r.getMessage()]
+
+
+def test_deleting_a_pmtiles_step_is_one_call_per_file(tmp_path, monkeypatch):
+    """A call on a Volume is a round trip: a step goes with one remove (it never follows a link), and one already gone
+    is no error."""
+    s = settings()
+    root = str(tmp_path)
+    toks = [archive(tmp_path, v, s)[0] for v in H[:3]]
+    calls = []
+    real = {n: getattr(S.os.path, n) for n in ("islink", "exists", "isdir")}
+    for n in real:
+        monkeypatch.setattr(
+            S.os.path, n, lambda p, _n=n: calls.append(_n) or real[_n](p)
+        )
+    real_remove = S.os.remove
+    monkeypatch.setattr(
+        S.os, "remove", lambda p: calls.append("remove") or real_remove(p)
+    )
+    S._delete_steps(root, s, toks + ["20260601T09Z"])  # the last is not on disk
+    assert calls == ["remove"] * 4
+    assert not [n for n in os.listdir(root) if n.endswith(".pmtiles")]
+
+
+def test_deleting_a_step_never_follows_a_link_out_of_the_root(tmp_path):
+    s = settings()
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside.pmtiles"
+    outside.write_bytes(b"keep")
+    tok = S.step_token(H[0], s)
+    os.symlink(outside, S.step_path(str(root), s, tok))
+    S._delete_steps(str(root), s, [tok, "../outside"])
+    assert outside.read_bytes() == b"keep"

@@ -471,13 +471,18 @@ def export_started(
     (:class:`TaskProgress`); a status reads only the counts that carry it.
     """
     os.makedirs(root, exist_ok=True)
-    for n in os.listdir(root):
+    names = os.listdir(root)
+    for n in names:
         if n.startswith(TASK_PROGRESS):  # the counts of an export that was killed
             try:
                 os.remove(os.path.join(root, n))
             except OSError:
                 pass
-    held = sorted(n for n in os.listdir(root) if not n.startswith("."))
+        elif n.startswith(
+            WAITING
+        ):  # the mark of a write that was killed while it waited
+            _live_wait(os.path.join(root, n))
+    held = sorted(n for n in names if not n.startswith("."))
     now = time.time()
     doc = {
         "total": int(total),
@@ -537,19 +542,47 @@ def export_waiting(
         json.dump({"for": str(reason)}, fh)
 
 
-def _waiting_for(root: str, write: Optional[str]) -> Optional[str]:
-    """What the publish of ``write`` (any write's, when the export names none) waits for, or None."""
+WAIT_STALE_AFTER = 900.0  # a publish waits ten minutes at most (``_series.CHANGE_WAIT``): a mark older than that, and a margin for clocks, has no write behind it
+WAIT_LIST_EVERY = 15.0  # seconds between the status's listings of the root for the marks of waiting writes
+
+
+def _live_wait(path: str) -> bool:
+    """False, and the file removed, when the mark at ``path`` is older than any publish waits (its write was killed);
+    True when it is a live write's (or its age cannot be read)."""
     try:
-        names = (
-            [f"{WAITING}{write}.json"]
-            if write
-            else [n for n in os.listdir(root) if n.startswith(WAITING)]
-        )
+        if time.time() - os.path.getmtime(path) <= WAIT_STALE_AFTER:
+            return True
+        os.remove(path)
+    except FileNotFoundError:
+        return False
     except OSError:
-        return None
+        return True
+    return False
+
+
+def _waiting_names(root: str) -> list:
+    try:
+        return [n for n in os.listdir(root) if n.startswith(WAITING)]
+    except OSError:
+        return []
+
+
+def _waiting_for(
+    root: str, write: Optional[str], names: Optional[list] = None
+) -> Optional[str]:
+    """What the publish of ``write`` (any write's, when the export names none) waits for, or None. ``names`` are the
+    marks a caller listed earlier (a status lists them now and then, not on every beat); the mark of a write that is
+    gone (see :func:`_live_wait`) is no wait."""
+    if write:
+        names = [f"{WAITING}{write}.json"]
+    elif names is None:
+        names = _waiting_names(root)
     for n in names:
+        path = os.path.join(root, n)
+        if not _live_wait(path):
+            continue
         try:
-            with open(os.path.join(root, n)) as fh:
+            with open(path) as fh:
                 return str(json.load(fh).get("for") or WAIT_PUBLISH)
         except FileNotFoundError:
             continue
@@ -683,6 +716,10 @@ class _StepCount:
         self.waiting: Optional[float] = (
             None  # this clock when a beat first saw the export waiting on another write
         )
+        self.wait_names: Optional[list] = (
+            None  # the waiting marks the root held when last listed (an export naming no write)
+        )
+        self.wait_listed = 0.0  # this clock then
 
     def _new_names(self, rec: dict, pm: bool, clock: float) -> list:
         try:
@@ -795,7 +832,12 @@ class _StepCount:
                 text += f", about {_approx(left)} to the last step, then the root"
         if phase == PHASE_ROOT:
             text += f", {phase}"
-        waits = _waiting_for(self.root, rec.get("write"))
+        write = rec.get("write")
+        if not write and (
+            self.wait_names is None or clock - self.wait_listed >= WAIT_LIST_EVERY
+        ):
+            self.wait_names, self.wait_listed = _waiting_names(self.root), clock
+        waits = _waiting_for(self.root, write, self.wait_names)
         if waits:
             if self.waiting is None:
                 self.waiting = clock

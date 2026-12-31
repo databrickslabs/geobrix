@@ -63,7 +63,7 @@ Two writes can publish to one series at the same time, on one cluster or on two.
 - On a Volume, a file another cluster wrote can show late in a listing. A publish then looks up each recorded step by its path. When that misses too, the record keeps the step for 20 minutes. A step kept that way holds no place in a rolling window, so the window never deletes a real step in its stead.
 - A write returns only when the root and the record both name every step it wrote that its window keeps. Until then it publishes again. After 10 minutes it fails with an error that names the root.
 - A publish on another cluster that cannot see that record yet can still write a root without those steps. The record keeps them, and the next publish puts them back in the root.
-- When two writes set different windows, the window set last wins. When they set them at the same time, one window wins on every machine and both writes apply it. A step that one write's window deletes leaves the root.
+- When two writes set different windows, the window set last wins. When they set them at the same time, one window wins on every machine and both writes apply it. The write whose window loses is told: it logs a warning that names both windows and the one that applies. A step that one write's window deletes leaves the root.
 - When two clusters write the same new step at once, the file that lands last stays. The root describes that file, and a failed write never removes it.
 
 ## Tokens {#tokens}

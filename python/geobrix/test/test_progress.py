@@ -823,3 +823,63 @@ def test_a_stage_marked_while_the_export_waits_is_kept(tmp_path):
     P.export_phase(root, P.PHASE_ROOT)
     P.export_waiting(root, None, "w1")
     assert P.read_export(root)["phases"][-1][0] == P.PHASE_ROOT
+
+
+def _age(path, seconds):
+    import os
+
+    t = time.time() - seconds
+    os.utime(path, (t, t))
+
+
+def test_a_waiting_file_whose_write_is_gone_is_ignored_and_removed(tmp_path):
+    """A write killed while it waited leaves its file. A publish waits ten minutes at most, so a file older than that
+    (and a margin) has no write behind it: the status does not say "waiting" for it, and the file goes.
+    """
+    import os
+
+    root = str(tmp_path)
+    P.export_started(root, 10, "pmtiles", P.PHASE_ROOT)  # an export that names no write
+    open(os.path.join(root, "20260601T00Z.pmtiles"), "wb").write(b"x" * 10)
+    P.export_waiting(root, P.WAIT_PUBLISH, "dead")
+    path = os.path.join(root, f"{P.WAITING}dead.json")
+    status = P.series_status(root, now=lambda: time.time())
+    assert "waiting" in status()
+    _age(path, P.WAIT_STALE_AFTER + 5)
+    assert "waiting" not in P.series_status(root, now=lambda: time.time())()
+    assert not os.path.exists(path)
+
+
+def test_an_export_starting_removes_the_waiting_files_of_dead_writes_only(tmp_path):
+    import os
+
+    root = str(tmp_path)
+    P.export_waiting(root, P.WAIT_PUBLISH, "dead")
+    P.export_waiting(root, P.WAIT_FILES, "live")
+    _age(os.path.join(root, f"{P.WAITING}dead.json"), P.WAIT_STALE_AFTER + 5)
+    P.export_started(root, 10, "pmtiles")
+    left = sorted(n for n in os.listdir(root) if n.startswith(P.WAITING))
+    assert left == [f"{P.WAITING}live.json"]
+
+
+def test_an_export_that_names_no_write_lists_the_root_now_and_then(
+    tmp_path, monkeypatch
+):
+    """Every beat of such an export would list a root of thousands of steps: the names are read again after a while."""
+    import os
+
+    root = str(tmp_path)
+    P.export_started(root, 10, "pmtiles", P.PHASE_ROOT)
+    open(os.path.join(root, "20260601T00Z.pmtiles"), "wb").write(b"x" * 10)
+    clock = [0.0]
+    status = P.series_status(root, now=lambda: clock[0])
+    listed = []
+    real = os.listdir
+    monkeypatch.setattr(P.os, "listdir", lambda p: listed.append(p) or real(p))
+    for _ in range(21):  # a beat every 2 s for 40 s
+        status()
+        clock[0] += 2
+    assert 1 <= len(listed) <= 3, len(listed)
+    P.export_waiting(root, P.WAIT_PUBLISH, "w")
+    clock[0] += P.WAIT_LIST_EVERY
+    assert "waiting" in status()  # a new wait shows within the interval

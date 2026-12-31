@@ -254,17 +254,31 @@ def test_every_level_gives_the_same_tokens_for_each_input_type(
     assert _parity_tokens(spark, how, request) == [c[4] for c in PARITY_CASES]
 
 
-def test_no_body_of_the_uc_function_has_a_lambda():
-    """Spark 4.1 and later refuse a SQL function whose argument holds a lambda, or a call to one inside a lambda
-    (UNSUPPORTED_FEATURE.LAMBDA_FUNCTION_WITH_SQL_UDF). The UC function calls its helpers as functions of their own, so
-    no body or helper of this row may use one; the 4.0 the CI runs does not raise it, so the text is checked here.
+def test_the_uc_function_reads_each_argument_once_and_calls_no_sql_function():
+    """Two warehouse limits shape the body (probed on a SQL warehouse, DBSQL 2026.49):
+
+    - a SQL function that reads one of its parameters more than once fails inside a top-level
+      ``transform(xs, x -> gbx_tiles_time_token(x, 'PT1H'))`` with PHOTON_EXPR_COMPILATION_FAILED, and a helper it calls
+      counts too;
+    - a persisted SQL function whose body calls a SQL function inside a lambda fails at CREATE
+      (MISSING_ATTRIBUTES.RESOLVED_ATTRIBUTE_MISSING_FROM_INPUT), and Spark 4.1 and later refuse such a call
+      (UNSUPPORTED_FEATURE.LAMBDA_FUNCTION_WITH_SQL_UDF).
+
+    So the body reads ``value``, ``period`` and ``zone`` once, into an inner ``transform`` over a one-element array (a
+    LET), and calls no SQL function at all: it has no helpers.
     """
     from databricks.labs.gbx import manifest
     from databricks.labs.gbx.uc import sqlbody
 
     body, helpers = sqlbody.l4_source(manifest.load().functions[NAME])
-    for name, text in [(NAME, body)] + [(h["name"], h["sql"]) for h in helpers]:
-        assert "->" not in text, name
+    assert tuple(helpers) == ()
+    code = re.sub(
+        r"'(?:[^'\\]|\\.)*'", "''", body
+    )  # string literals hold the words of the refusals
+    assert "gbx_" not in code and "{q}" not in code
+    for param in ("value", "period", "zone"):
+        reads = re.findall(rf"(?<![\w.]){param}(?!\w)", code)
+        assert len(reads) == 1, (param, len(reads))
 
 
 def test_the_uc_body_gives_the_oracle_rows(spark, tmp_path):

@@ -117,7 +117,9 @@ def resolve(
     range, or two when it crosses the seam (see ``AxisSel``). ``slice(-10, 10)`` on 0..360 and
     ``slice(350, 10)`` on -180..180 are both the labels around 0. An axis stored with a repeated
     end (0..360 inclusive) never selects that label twice. A regional axis (``x`` 0..299, ``lon``
-    100..250) never wraps, so a reversed slice there is empty. Scalars on a periodic axis
+    100..250) never wraps, so a reversed slice there is empty. A global axis stored east to west wraps too (a slice
+    follows the coordinate order, so it is the west-going arc from ``a`` to ``b``: ``slice(10, -10)`` on 359.5..0.5 is the
+    20 labels around 0, as ``slice(-10, 10)`` is on 0.5..359.5). Scalars on a periodic axis
     are normalised the same way and matched by circular distance. A scalar exactly halfway
     between two labels goes to the lowest index.
 
@@ -384,8 +386,8 @@ class _Axis:
 
         It is ``period`` for an ascending axis. A global axis stored east to west wraps too, by the rule the sampler
         and the pyramid apply (``_tms.goes_round`` on the labels read west to east, the origin the lowest label), so a
-        label looked up here and a point sampled give the same cell. A slice does not use it: only ``period`` (an
-        ascending axis) turns a slice across the seam into two arcs.
+        label looked up here and a point sampled give the same cell. A slice uses it too (``_slice_ranges``): on an axis
+        stored east to west it is the west-going arc from ``a`` to ``b``, the mirror of the ascending axis' east-going one.
         """
         if self.period is not None:
             return self.period
@@ -845,17 +847,29 @@ def _slice_ranges(ax: _Axis, a, b) -> tuple[tuple[int, int], ...]:
         # carry that rounding error across the seam; the dtype cast follows the arithmetic
         lo = None if a is None else _number(ax, a, cast=False)
         hi = None if b is None else _number(ax, b, cast=False)
-    period = ax.period
+    period = (
+        ax.wrap
+    )  # ascending: ``period``; stored east to west: the same rule on the labels read west to east
     if period is not None and lo is not None and hi is not None:
+        # A slice follows the coordinate order. Stored east to west it is the west-going arc from a to b, which is
+        # the east-going arc from b to a on the reversed labels: work there (``pnum`` ascending) and map back.
+        rev = ax.direction < 0
+        pnum = num[::-1] if rev else num
+        plo, phi = (hi, lo) if rev else (lo, hi)
+        pa_, pb_ = (b, a) if rev else (a, b)
         origin, repeats = period
         top = origin + 360.0
         snap = (
             ax.snap
         )  # the bounds were not rounded to the axis dtype, so seams carry that much noise
-        if not origin - snap <= lo <= hi <= top + snap:
-            if lo <= hi and hi - lo >= 360.0 - snap:
+
+        def back(r):
+            return tuple((n - e, n - s) for s, e in r) if rev else r
+
+        if not origin - snap <= plo <= phi <= top + snap:
+            if plo <= phi and phi - plo >= 360.0 - snap:
                 return ((0, n),)
-            for bound, given in ((lo, a), (hi, b)):
+            for bound, given in ((plo, pa_), (phi, pb_)):
                 if not abs(bound) <= _MAX_PERIODIC_REACH:
                     raise ValueError(
                         f"{given!r} is too far from {ax.dim} to place on a 360 degree circle. "
@@ -871,16 +885,18 @@ def _slice_ranges(ax: _Axis, a, b) -> tuple[tuple[int, int], ...]:
                     r -= 360.0
                 return _as_axis_dtype(ax, r)
 
-            a2, b2 = norm(lo), norm(hi)
+            a2, b2 = norm(plo), norm(phi)
             if (
                 a2 <= b2 or a2 - b2 <= snap
             ):  # equal within noise: a zero-width arc, one label
-                return _bounded(num, True, min(a2, b2), max(a2, b2), ax.tol)
-            return _join_arcs(
-                _bounded(num, True, a2, None, ax.tol),
-                _bounded(num, True, None, b2, ax.tol),
-                n,
-                repeats,
+                return back(_bounded(pnum, True, min(a2, b2), max(a2, b2), ax.tol))
+            return back(
+                _join_arcs(
+                    _bounded(pnum, True, a2, None, ax.tol),
+                    _bounded(pnum, True, None, b2, ax.tol),
+                    n,
+                    repeats,
+                )
             )
     if ax.kind not in "Mm":
         lo = None if lo is None else _as_axis_dtype(ax, lo)

@@ -259,7 +259,7 @@ series:
     links: [api/zarr-stores, installation]
 
   - id: tile-series
-    title: "Tile series: weather frames and hourly taxi counts"
+    title: "Tile series: weather frames, taxi counts and taxi points with time"
     path: examples/notebooks/tile-series
     docs_page: notebooks/tile-series
     type: notebook-series

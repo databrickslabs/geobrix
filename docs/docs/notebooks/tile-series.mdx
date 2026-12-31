@@ -6,15 +6,15 @@ sidebar_label: Tile Series
 
 # Tile Series from Real Data: Hurricane Ida and New York Taxis
 
-Two notebooks build a [tile series](../writers/tile-series) from real data. Notebook 01 uses weather rasters. Notebook 02 uses counts on a grid.
+Three notebooks build tiles from real data. Notebook 01 and notebook 02 make a [tile series](../writers/tile-series), the first from weather rasters and the second from counts on a grid. Notebook 03 keeps the time inside each feature.
 
 {/* BEGIN GENERATED what-this-shows: edit the notebooks, then run gbx:sage:gen */}
 ## What this shows
 
 ### Capabilities
 
-- [Vector tiles, PMTiles and tile tables](../api/pmtiles-functions): 2 functions, 2 Python helpers.
-- [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](../api/vizx): 2 Python helpers.
+- [Vector tiles, PMTiles and tile tables](../api/pmtiles-functions): 3 functions, 4 Python helpers.
+- [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](../api/vizx): 3 Python helpers.
 - [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](../api/stac): 1 Python helper.
 - [Raster web tiles and terrain tiles (Terrain-RGB and Terrarium)](../writers/terrain-tiles): 1 function.
 - [Spectral indices and terrain analysis from rasters (NDVI, slope, hillshade, viewshed)](../api/raster-functions): 1 function.
@@ -23,11 +23,11 @@ Two notebooks build a [tile series](../writers/tile-series) from real data. Note
 
 ### Functions called
 
-4 functions, by SQL name. The Python API drops the `gbx_` prefix.
+5 functions, by SQL name. The Python API drops the `gbx_` prefix.
 
-`gbx_rst_color_relief`, `gbx_rst_xyzpyramid`, `gbx_st_asmvt_pyramid`, `gbx_tiles_time_token`
+`gbx_rst_color_relief`, `gbx_rst_xyzpyramid`, `gbx_st_asgeojson_pyramid`, `gbx_st_asmvt_pyramid`, `gbx_tiles_time_token`
 
-Python helpers: `sample.ArcoEra5Downloader`, `tiles.functions.gbx_tiles_to_pmtiles`, `tiles.functions.gbx_tiles_write`, `uc.install`, `vizx.plot_interactive`, `vizx.pmtiles_series_layer`.
+Python helpers: `pmtiles.pmtiles_info`, `sample.ArcoEra5Downloader`, `tiles.functions.gbx_tiles_to_folder`, `tiles.functions.gbx_tiles_to_pmtiles`, `tiles.functions.gbx_tiles_write`, `uc.install`, `vizx.plot_interactive`, `vizx.pmtiles_layer`, `vizx.pmtiles_series_layer`.
 
 ### Formats
 
@@ -107,12 +107,40 @@ The notebook needs no JAR. It targets **Serverless environment 6** with the env6
 
 ---
 
+## Notebook 03: taxi pickups with the time inside each feature
+
+The third notebook puts the time in the features, not in the steps. The data is one day of the same taxi trips, 2015-01-15. Each pickup is a point with its time and fare as numbers. One PMTiles archive holds the whole day, and a web client filters it by time.
+
+It takes 100,000 points through eight steps:
+
+1. **Read** the pickups of the day and make a point with `st_point` and `st_aswkb`.
+2. **Cut** the points into a z10 to z14 pyramid with `gbx_st_asmvt_pyramid`. The `time` property is epoch milliseconds.
+3. **Write** the tiles to a tile table and export one PMTiles archive.
+4. **Map** the archive, and print the MapLibre filter that keeps one hour.
+5. **Cut** the same points with `gbx_st_asgeojson_pyramid` and write a static `{z}/{x}/{y}.geojson` tree.
+6. **Measure** the size of the tree against the archive, and the time of each cut.
+7. **Keep the low zooms usable.** Count the points in the busiest tile of each zoom. Write a tree from the first zoom where it holds at most 50,000.
+8. **Load** the tree in OpenLayers and Leaflet, with the same time filter.
+
+The GeoJSON tiles are 5.0 times larger than the MVT tiles raw, and 0.8 times the size gzipped. The GeoJSON cut takes about half the time of the MVT cut. See [GeoJSON tile trees](../writers/tile-series#geojson).
+
+![The fare of each of 100,000 New York taxi pickups on 2015-01-15](../../../resources/images/tile-series/taxi-points-fare.png)
+
+On Serverless environment 6, the default run takes about 8 minutes, and the whole day about 12. The busiest z10 tile holds 94,288 points and weighs 11.8 MB, or 582 KB gzipped. The MVT archive holds the same points in 2.4 MB for that zoom.
+
+:::tip View on GitHub
+**[examples/notebooks/tile-series](https://github.com/databrickslabs/geobrix/tree/main/examples/notebooks/tile-series)** — download `03_vector_time_geojson.ipynb` and `config_nb.ipynb`, and import both into your Databricks workspace to run.
+:::
+
+---
+
 ## Files
 
 | File | Purpose |
 |---|---|
 | `01_raster_frames_era5.ipynb` | The walk-through: stage, read, colour, write, export, map, append. |
 | `02_taxi_h3_hourly.ipynb` | The walk-through: count, cut, write, export, map, append, name the steps on a warehouse. |
+| `03_vector_time_geojson.ipynb` | The walk-through: read, cut, write, export, map, cut as GeoJSON, measure. |
 | `config_nb.ipynb` | The install, the Unity Catalog location and the function registration. The notebook runs it with `%run`. |
 | `README.md` | Setup instructions, the `SIZE` settings and what the notebook writes. |
 
@@ -120,7 +148,7 @@ The notebook needs no JAR. It targets **Serverless environment 6** with the env6
 
 Notebook 01 uses ERA5 from the Copernicus Climate Change Service, under CC-BY-4.0. The map shows the credit line from the series metadata.
 
-Notebook 02 uses the New York City yellow taxi trip records of the Taxi and Limousine Commission, which every workspace holds under `/databricks-datasets/nyctaxi`. The series metadata carries the credit line.
+Notebooks 02 and 03 use the New York City yellow taxi trip records of the Taxi and Limousine Commission, which every workspace holds under `/databricks-datasets/nyctaxi`. The series metadata and the archive metadata carry the credit line.
 
 ## Sizes
 
@@ -143,3 +171,10 @@ The box is the same for every size.
 |---|---|
 | `default` | 744 hourly steps, 2015-01 |
 | `year` | 8,760 hourly steps, 2015 |
+
+### Notebook 03
+
+| `SIZE` | Pickups |
+|---|---|
+| `default` | 100,000 points of 2015-01-15, chosen by a hash |
+| `day` | every pickup of 2015-01-15, 442,319 points |

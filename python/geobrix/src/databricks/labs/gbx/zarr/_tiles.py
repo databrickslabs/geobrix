@@ -652,8 +652,9 @@ def plan_tiles(
     latitude/longitude grid without one is EPSG:4326). ``coord_attrs`` are the attributes
     of each dimension's coordinate array. ``decode`` and ``flag`` are the CF decoding.
     ``cap_bytes`` is the largest tile a task may hold, decoded, as the driver measured it.
-    ``xyz`` (since 0.6.2) is ``(z, x0, y0)`` of a tile-matrix level: each tile is then one 256 x 256 chunk, and
-    ``tile_xyz`` gives its web tile. ``tile_size`` other than the chunk is refused.
+    ``xyz`` (since 0.6.2) is ``(z, x0, y0)`` of a tile-matrix level: each tile is then one 256 x 256 chunk (or the
+    part of it a selection covers), and ``tile_xyz`` gives its web tile. ``tile_size`` of one chunk is accepted and
+    changes nothing; any other is refused.
 
     Raises ``ZarrUnsupported`` for a grid that is not regular, an array with no clear
     latitude and longitude, or a CRS it cannot determine.
@@ -738,6 +739,9 @@ def plan_tiles(
                 f"array {meta.name!r} is not a north-up {TILE} x {TILE}-chunk tile-matrix level",
                 fix="read it by its path with a store that GeoBrix built, or without z, x and y",
             )
+        # a tile_size of one chunk is no change, and it must not cut the windows by the cut's start: with xyz a window
+        # is always one whole chunk (or the part of it the selection covers), the tile z, x and y name
+        tile_wh = None
     tw, th = tile_wh if tile_wh else (None, None)
     row_pieces = tuple(
         itertools.chain.from_iterable(

@@ -13,16 +13,20 @@ go wrong with that, and this module answers both for ``gbx_zarr_pyramid(mode="ap
   running removes the directory, as the refusal says. The lease is released on success and on failure. It is a
   claim in a table, so it needs a Spark session with Delta (every GeoBrix pyramid build has one) and a pyramid path
   Spark can write as a path-based Delta table. On Databricks that is a Unity Catalog Volume (``/Volumes/...``): a
-  path-based table anywhere else resolves through DBFS, not the pyramid's own storage, so ``acquire`` refuses it
-  there (``_check_claimable``). Off Databricks (a local session, the tests) any local path serves. The claim is taken
+  path-based table at a plain driver path (``/tmp``, ``/local_disk0``) resolves through DBFS, not the pyramid's own
+  storage, so ``acquire`` refuses it there; a mount (``/mnt``, or any mount point) is the path itself and serves
+  (``_check_claimable``). Off Databricks (a local session, the tests) any local path serves. The claim is taken
   out again if the append is interrupted (``KeyboardInterrupt`` included) between the commit and the return of
   ``acquire``, and on release.
 - **An append that stops part way** (an error, or the driver killed) would leave documents and coordinates that
   disagree. Before its first write an append saves a *journal*, ``.gbx-append.journal``: the root, level and array
   documents and the chunks of the coordinates it is about to change, in one file made through a temp name and a
   rename, so it is there whole or not at all. An append that fails restores from it and removes it, and only from its own: a journal another append saved
-  since (it has another write id) is left alone. A journal that cannot be removed after a good append is a warning
-  naming it: the next append restores from it first, back to the state it saved, and then appends again. An append that
+  since (it has another write id) is left alone. Once its root document, the last write, is down, an append marks its journal committed
+  (``.gbx-append.committed``, the journal's write id) before it removes it. The next append that finds a committed
+  journal removes it with a warning naming it and restores nothing (the pyramid is the longer one, and the source may
+  have dropped the steps a restore would have it read again); only an uncommitted journal is restored from. A journal
+  that cannot be removed after a good append is a warning naming it, with what the next append does. An append that
   finds one (the earlier driver was killed, so it could not restore) restores from it first, and only then goes on:
   it never saves the enlarged documents as its own restore point. A journal is read as untrusted input: every path
   in it must be relative, free of ``..`` and empty parts, resolve inside the pyramid, and name a document or
@@ -43,6 +47,7 @@ import json
 import logging
 import os
 import socket
+import stat
 import time
 import uuid
 import warnings
@@ -53,10 +58,12 @@ __all__ = [
     "Lease",
     "LeaseLost",
     "LeaseUnreadable",
+    "COMMITTED",
     "JOURNAL",
     "LEDGER",
     "acquire",
     "clear",
+    "commit",
     "recover",
     "restore",
     "rollback",
@@ -67,6 +74,7 @@ _LOG = logging.getLogger(__name__)
 
 LEDGER = ".gbx-append"
 JOURNAL = ".gbx-append.journal"
+COMMITTED = ".gbx-append.committed"  # holds the write id of the journal whose append finished (``commit``)
 
 
 class LeaseLost(ZarrError):
@@ -89,19 +97,32 @@ def _on_databricks() -> bool:
     return bool(os.environ.get("DATABRICKS_RUNTIME_VERSION", "").strip())
 
 
+def _on_a_mount(norm: str) -> bool:
+    """``norm`` lies under a Unity Catalog Volume, ``/mnt``, or a mount point of the driver's file system: places a
+    path-based Delta table reaches as the path itself (``_register._local_root`` supports "any mounted file
+    system")."""
+    if norm == "/Volumes" or norm.startswith(("/Volumes/", "/mnt/")) or norm == "/mnt":
+        return True
+    parts = norm.split(os.sep)
+    return any(
+        os.path.ismount(os.sep.join(parts[:i]) or os.sep) for i in range(2, len(parts))
+    )
+
+
 def _check_claimable(root: str) -> None:
     """Refuse a pyramid path that would put the claim somewhere other than the pyramid's own storage: on
-    Databricks, a path-based Delta table outside a Unity Catalog Volume resolves through DBFS (since 0.6.2).
+    Databricks a path-based Delta table at a plain driver path (``/tmp``, ``/local_disk0``) resolves through DBFS,
+    not to the file the pyramid lives in. A Volume, ``/mnt`` and a mounted path are the path itself (since 0.6.2).
     """
     if not _on_databricks():
         return
     norm = os.path.normpath(root)
-    if norm == "/Volumes" or norm.startswith("/Volumes/"):
+    if _on_a_mount(norm):
         return
     raise ZarrError(
-        f"the append lease of {root} is a Delta table at that path, and on Databricks a path outside a Unity "
-        "Catalog Volume resolves through DBFS, not the pyramid's own storage, so the claim would not guard it",
-        fix="keep the pyramid on a Volume, /Volumes/<catalog>/<schema>/<volume>/..., to append to it",
+        f"the append lease of {root} is a Delta table at that path, and on Databricks a path that is not on a "
+        "Volume or a mount resolves through DBFS, not the pyramid's own storage, so the claim would not guard it",
+        fix="keep the pyramid on a Volume, /Volumes/<catalog>/<schema>/<volume>/..., or on a mount, to append to it",
     )
 
 
@@ -114,6 +135,16 @@ class Lease:
         self.claim_id = claim_id
         self.path = os.path.join(root, LEDGER)
 
+    def _ledger_missing(self) -> bool:
+        """The ledger directory is not there. Only "no such file" says so: any other error of the stat (a Volume that
+        hiccups) says nothing, and the read is tried again."""
+        try:
+            return not stat.S_ISDIR(os.stat(self.path).st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            return True
+        except OSError:
+            return False
+
     def held(self) -> bool:
         """Whether the claim is the first in the ledger. A read that fails is tried again, ``_READ_ATTEMPTS`` times
         in all, since a storage hiccup is not a lost lease; a ledger that is gone (no directory, or Delta says it is
@@ -125,7 +156,7 @@ class Lease:
             try:
                 first = R._held(self.spark, R._ledger_table(self.root, LEDGER))
             except Exception as e:  # noqa: BLE001
-                if not os.path.isdir(self.path) or R._not_a_delta_table(e):
+                if self._ledger_missing() or R._not_a_delta_table(e):
                     return False
                 if attempt + 1 < _READ_ATTEMPTS:
                     _pause(attempt)
@@ -356,11 +387,14 @@ def restore(root: str) -> bool:
     """Restore the pyramid at ``root`` from its journal and remove the journal; ``False`` when there is none. The
     journal is checked whole before any file is written or removed (``_checked``): a journal that names a path outside
     the pyramid's own layout is refused with a ``ZarrError`` and nothing is touched."""
+    doc = _load(root)
+    return False if doc is None else _apply(root, doc)
+
+
+def _apply(root: str, doc) -> bool:
+    """Restore from the journal ``doc``, loaded once by the caller: what was checked is what is restored."""
     from databricks.labs.gbx.zarr._sync import _atomic_write
 
-    doc = _load(root)
-    if doc is None:
-        return False
     write_id, files, documents, dirs = _checked(root, doc)
     docs = set(documents)
     # documents first, the root's last; then the coordinate chunks, and the ones the append added go
@@ -386,35 +420,74 @@ def rollback(root: str, write_id: str | None = None) -> bool:
     """The restore of an append that failed: ``restore``, and only of the journal this append saved. With
     ``write_id`` (the append's), a journal with another one is left alone and ``False`` is returned: another append
     started since (its ``recover`` restored this journal and it saved its own), and restoring its journal now would
-    undo its work."""
-    if write_id is not None:
-        doc = _load(root)
-        if doc is None or not isinstance(doc, dict) or doc.get("write_id") != write_id:
-            return False
-    return restore(root)
+    undo its work. The journal is loaded once, so the id checked is the journal restored.
+    """
+    doc = _load(root)
+    if doc is None:
+        return False
+    if write_id is not None and (
+        not isinstance(doc, dict) or doc.get("write_id") != write_id
+    ):
+        return False
+    return _apply(root, doc)
+
+
+def commit(root: str, write_id: str) -> None:
+    """Mark the journal ``write_id`` committed: the append has written its root document, the last of its writes, so
+    the pyramid is the longer one and a restore would undo a finished append. Written after the root and before
+    ``clear``; a journal found with this mark is removed, not restored from (``recover``).
+    """
+    from databricks.labs.gbx.zarr._sync import _atomic_write
+
+    _atomic_write(os.path.join(root, COMMITTED), [write_id.encode("ascii")], write_id)
+
+
+def _committed(root: str, doc) -> bool:
+    """The journal ``doc`` is the one the commit mark names."""
+    try:
+        with open(os.path.join(root, COMMITTED), "rb") as f:
+            mark = f.read().decode("ascii", "replace").strip()
+    except OSError:
+        return False
+    return isinstance(doc, dict) and doc.get("write_id") == mark
 
 
 def clear(root: str) -> bool:
-    """Remove the journal (and any temp file of one that was being written when a driver was killed). ``False`` and
-    a ``RuntimeWarning`` naming the journal when it cannot be removed: it then stays, and the next append restores
-    the pyramid from it first (back to the state it saved) and appends again."""
+    """Remove the journal, its commit mark and any temp file of one that was being written when a driver was killed.
+    ``False`` and a ``RuntimeWarning`` naming the journal when it cannot be removed: it stays, with its mark (the mark
+    goes last), and the next append deals with it (``recover``)."""
     left = None
-    for name in os.listdir(root) if os.path.isdir(root) else ():
-        if name == JOURNAL or (
-            name.startswith(f".{JOURNAL}.") and name.endswith(".tmp")
+    marked = os.path.exists(os.path.join(root, COMMITTED))
+    names = os.listdir(root) if os.path.isdir(root) else ()
+    for name in names:
+        if name.startswith((f".{JOURNAL}.", f".{COMMITTED}.")) and name.endswith(
+            ".tmp"
         ):
-            try:
+            with contextlib.suppress(OSError):
                 os.unlink(os.path.join(root, name))
-            except OSError as e:
-                if name == JOURNAL:
-                    left = e
+    if JOURNAL in names:
+        try:
+            os.unlink(os.path.join(root, JOURNAL))
+        except OSError as e:
+            left = e
     if left is None:
+        with contextlib.suppress(OSError):
+            os.unlink(os.path.join(root, COMMITTED))
         return True
     path = os.path.join(root, JOURNAL)
+    if marked:
+        then = (
+            "the append is done and the journal is marked committed, so the next append to this pyramid removes it "
+            "and restores nothing"
+        )
+    else:
+        then = (
+            "the next append to this pyramid restores the pyramid from it first, back to the state it saved before "
+            "the append that wrote it, and then appends again"
+        )
     message = (
-        f"could not remove the append journal {path} ({left}); the next append to this pyramid restores the pyramid "
-        "from it first, back to the state it saved before the append that wrote it, and then appends again. "
-        f"Remove {path} yourself if no append is running, to keep the pyramid as it is"
+        f"could not remove the append journal {path} ({left}); {then}. "
+        f"Remove {path} yourself if no append is running"
     )
     _LOG.warning(message)
     warnings.warn(message, RuntimeWarning, stacklevel=2)
@@ -422,6 +495,24 @@ def clear(root: str) -> bool:
 
 
 def recover(root: str) -> bool:
-    """Restore the pyramid from the journal of an append that stopped without restoring it (``True`` when there was
-    one). Called with the lease held, before anything is read."""
-    return restore(root)
+    """Deal with the journal of an append that stopped, with the lease held and before anything is read. An
+    uncommitted journal (the append stopped before its root document was written) is restored from, and ``True`` is
+    returned. A committed one (the append finished and was killed, or could not remove its journal, after the root
+    and before ``clear``) is removed with a warning naming it and nothing is restored: the pyramid is the longer one
+    and the source may no longer hold those steps. ``False`` for no journal or a committed one.
+    """
+    doc = _load(root)
+    if doc is None:
+        clear(root)  # a commit mark with no journal, or a temp file, is nothing
+        return False
+    if _committed(root, doc):
+        path = os.path.join(root, JOURNAL)
+        message = (
+            f"the append journal {path} belongs to an append that finished (it is marked committed): removed it "
+            "without restoring the pyramid"
+        )
+        _LOG.warning(message)
+        warnings.warn(message, RuntimeWarning, stacklevel=2)
+        clear(root)
+        return False
+    return _apply(root, doc)

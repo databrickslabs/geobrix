@@ -189,6 +189,43 @@ def _choice(value: str, name: str, allowed: Sequence[str]) -> str:
     return text
 
 
+# The function parameters a refusal of ``_read`` or ``_tiles`` may name, in the option spelling of this reader.
+_OPTION_NAMES = (
+    ("bbox=(w, s, e, n)", "bbox=w,s,e,n"),
+    ("bbox_crs", "bboxCrs"),
+    ("grid_crs", "gridCrs"),
+    ("tile_size", "tileSize"),
+    ("band_dim", "bandDim"),
+    ("virtual_tiles", "virtualTiles"),
+    ("valid_time=True", "validTime=true"),
+    ("drop valid_time", "drop validTime"),
+)
+
+
+def _in_options(e: ValueError) -> ValueError:
+    """A ``ValueError`` of the shared planning code, worded for this reader's options (``tileSize``, not ``tile_size``)
+    and prefixed ``zarr_gbx: `` like the reader's own refusals."""
+    text = str(e)
+    for name, option in _OPTION_NAMES:
+        text = text.replace(name, option)
+    return ValueError(text if text.startswith("zarr_gbx: ") else f"zarr_gbx: {text}")
+
+
+def _options_errors(fn):
+    """``fn`` with the ``ValueError`` of the planning code (a bad argument) re-raised in the options' names."""
+
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except ValueError as e:
+            if str(e).startswith("zarr_gbx: ") and "Fix:" in str(e):
+                raise
+            raise _in_options(e) from None
+
+    return run
+
+
 def _bbox(raw: str | None):
     """``bbox`` ``w,s,e,n`` as four floats, checked as ``gbx_zarr_read`` checks it."""
     if raw is None:
@@ -207,7 +244,21 @@ def _bbox(raw: str | None):
     try:
         return _check_bbox(values)
     except ValueError as e:
-        raise ValueError(f"zarr_gbx: {e}") from None
+        raise _in_options(e) from None
+
+
+def _crs_option(text: str, name: str, example: str) -> None:
+    """Refuse a CRS option GeoBrix cannot resolve, as the option is parsed (the CRS library is loaded only when a CRS
+    option is given)."""
+    from databricks.labs.gbx.core.crs import resolve_crs
+
+    try:
+        resolve_crs(text)
+    except Exception as e:  # noqa: BLE001 - any failure to resolve is the same refusal
+        raise _bad(
+            f"{name} {text!r} is not a CRS GeoBrix can read ({str(e).split(' Fix:')[0].rstrip('.')}).",
+            f"write it like {example}, or as WKT",
+        ) from None
 
 
 def _direct_error():
@@ -285,8 +336,18 @@ def parse_options(options: Mapping[str, str]) -> ZarrGbxOptions:
     if level is not None and resolution is not None:
         raise _bad("pass level or resolution, not both.", "drop one of them")
     bbox = _bbox(get("bbox"))
-    bbox_crs = (get("bboxCrs") or "EPSG:4326").strip()
+    bbox_crs = (get("bboxCrs") or "").strip() or None
+    if bbox_crs is not None and bbox is None:
+        raise _bad(
+            "bboxCrs applies with bbox, and no bbox is given.",
+            "add bbox=w,s,e,n, or drop bboxCrs",
+        )
+    if bbox_crs is not None:
+        _crs_option(bbox_crs, "bboxCrs", "bboxCrs=EPSG:3857")
+    bbox_crs = bbox_crs or "EPSG:4326"
     grid_crs = (get("gridCrs") or "").strip() or None
+    if grid_crs is not None:
+        _crs_option(grid_crs, "gridCrs", "gridCrs=EPSG:5070")
     valid_time = _flag(get("validTime", "false"), "validTime")
 
     for dim in dim_index:
@@ -391,6 +452,7 @@ def _cut(
     return sel or None, isel or None
 
 
+@_options_errors
 def _open(opts: ZarrGbxOptions, record=None):
     """``(src, names, sel, isel, level, valid, grid_crs)`` of a read, as ``gbx_zarr_read`` resolves them: the level
     (``level``, ``resolution``, else the finest of a store with GeoZarr multiscales), the variables of that level,
@@ -435,6 +497,7 @@ def _open(opts: ZarrGbxOptions, record=None):
     return src, names, sel or None, isel or None, level, valid, grid_crs
 
 
+@_options_errors
 def _unit_plan(opts: ZarrGbxOptions, *, units: bool, record=None):
     """``(units, config)`` of a blocks or table read, as ``gbx_zarr_read`` plans it.
 
@@ -460,6 +523,7 @@ def _unit_plan(opts: ZarrGbxOptions, *, units: bool, record=None):
     return planned, dataclasses.replace(cfg, access=FUSE)
 
 
+@_options_errors
 def _tile_plans(opts: ZarrGbxOptions, cap: int, record=None):
     """The ``TilePlan`` of each variable, as ``gbx_zarr_read`` plans a tiles read.
 

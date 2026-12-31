@@ -325,9 +325,7 @@ def test_off_databricks_any_local_path_may_hold_the_claim(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize("runtime", ["17.3", "client.4.9"])
-def test_on_databricks_a_path_outside_a_volume_is_refused(
-    tmp_path, monkeypatch, runtime
-):
+def test_on_databricks_a_plain_driver_path_is_refused(monkeypatch, runtime):
     monkeypatch.setenv("DATABRICKS_RUNTIME_VERSION", runtime)
     with pytest.raises(ZarrError, match=r"DBFS.*Fix: .*/Volumes/"):
         G._check_claimable("/tmp/pyr")
@@ -335,7 +333,20 @@ def test_on_databricks_a_path_outside_a_volume_is_refused(
         G.acquire(
             None, "/local_disk0/pyr", source="s"
         )  # refused before any session is used
-    G._check_claimable("/Volumes/main/geo/v/pyr")
+
+
+@pytest.mark.parametrize("path", ["/Volumes/main/geo/v/pyr", "/mnt/geo/pyr", "/mnt"])
+def test_on_databricks_a_volume_or_a_mount_may_hold_the_claim(monkeypatch, path):
+    monkeypatch.setenv("DATABRICKS_RUNTIME_VERSION", "17.3")
+    G._check_claimable(path)
+
+
+def test_on_databricks_any_mount_point_may_hold_the_claim(monkeypatch):
+    monkeypatch.setenv("DATABRICKS_RUNTIME_VERSION", "17.3")
+    monkeypatch.setattr(os.path, "ismount", lambda p: p == "/data/lake")
+    G._check_claimable("/data/lake/geo/pyr")
+    with pytest.raises(ZarrError, match="DBFS"):
+        G._check_claimable("/data/other/pyr")
 
 
 # --- an interrupt between the claim and the lease -------------------------------------
@@ -395,3 +406,119 @@ def test_an_interrupt_while_releasing_still_gives_the_claim_back(
         lease.release()
     monkeypatch.setattr(R, "_unlock", real)
     assert R._held(spark_delta, R._ledger_table(root, G.LEDGER)) == []
+
+
+# --- one load: the id checked is the journal restored ---------------------------------------
+
+
+def test_a_rollback_loads_the_journal_once(tmp_path, monkeypatch):
+    root = _pyramid(tmp_path)
+    mine = uuid.uuid4().hex
+    G.save(root, ["zarr.json", "0/zarr.json", "0/v/zarr.json", "0/time/zarr.json"], ["0/time"], mine)  # fmt: skip
+    _damage(root)
+    real, loads = G._load, []
+
+    def load(r):
+        loads.append(1)
+        doc = real(r)
+        if (
+            len(loads) > 1
+        ):  # a second load meets the journal of an append that took over
+            return {**doc, "write_id": uuid.uuid4().hex}
+        return doc
+
+    monkeypatch.setattr(G, "_load", load)
+    assert G.rollback(root, mine) is True and len(loads) == 1
+    assert open(f"{root}/0/time/zarr.json", "rb").read() == b'{"shape": [3]}'
+
+
+# --- a stat that hiccups is not a missing ledger ---------------------------------------------
+
+
+def test_an_os_error_on_the_ledger_is_retried_not_a_lost_lease(
+    tmp_path, monkeypatch, no_pause
+):
+    import errno
+
+    from databricks.labs.gbx.zarr import _register as R
+
+    lease = _lease(tmp_path)
+    real_stat = os.stat
+
+    def stat(path, *a, **k):
+        if str(path) == lease.path:
+            raise OSError(errno.EIO, "input/output error")
+        return real_stat(path, *a, **k)
+
+    calls = []
+
+    def down(spark, ledger):
+        calls.append(1)
+        raise RuntimeError("503 from the storage layer")
+
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr(R, "_held", down)
+    with pytest.raises(G.LeaseUnreadable):
+        lease.check()
+    assert len(calls) == G._READ_ATTEMPTS
+
+
+# --- the commit mark: a finished append's journal is removed, never restored ---------------------
+
+
+def _finished_append(root):
+    """What a kill between the root rewrite and ``clear`` leaves: the longer documents, a journal and its mark."""
+    write_id = uuid.uuid4().hex
+    G.save(root, ["zarr.json", "0/zarr.json", "0/v/zarr.json", "0/time/zarr.json"], ["0/time"], write_id)  # fmt: skip
+    _damage(root)
+    G.commit(root, write_id)
+    return write_id
+
+
+def test_a_committed_journal_is_removed_and_restores_nothing(tmp_path):
+    root = _pyramid(tmp_path)
+    _finished_append(root)
+    with pytest.warns(RuntimeWarning, match=r"\.gbx-append\.journal.*committed"):
+        assert G.recover(root) is False
+    assert (
+        open(f"{root}/0/time/zarr.json", "rb").read() == b'{"shape": [5]}'
+    )  # the longer pyramid stays
+    assert not os.path.exists(f"{root}/{G.JOURNAL}") and not os.path.exists(
+        f"{root}/{G.COMMITTED}"
+    )
+
+
+def test_an_uncommitted_journal_is_restored(tmp_path):
+    root = _pyramid(tmp_path)
+    before = _tree(tmp_path)
+    _saved(root)
+    _damage(root)
+    assert G.recover(root) is True
+    assert _tree(tmp_path) == before
+
+
+def test_a_mark_that_names_another_journal_does_not_commit_this_one(tmp_path):
+    root = _pyramid(tmp_path)
+    before = _tree(tmp_path)
+    G.commit(root, uuid.uuid4().hex)  # a stale mark of an earlier append
+    _saved(root)
+    _damage(root)
+    assert G.recover(root) is True
+    assert {k: v for k, v in _tree(tmp_path).items() if G.COMMITTED not in k} == before
+
+
+def test_a_mark_with_no_journal_is_cleared(tmp_path):
+    root = _pyramid(tmp_path)
+    G.commit(root, uuid.uuid4().hex)
+    assert G.recover(root) is False
+    assert not os.path.exists(f"{root}/{G.COMMITTED}")
+
+
+def test_a_journal_that_cannot_be_removed_keeps_its_mark(tmp_path, monkeypatch):
+    root = _pyramid(tmp_path)
+    _finished_append(root)
+    _refuse_to_unlink_the_journal(monkeypatch)
+    with pytest.warns(RuntimeWarning, match=r"marked committed.*restores nothing") as w:
+        assert G.clear(root) is False
+    assert os.path.join(root, G.JOURNAL) in str(w[0].message)
+    assert os.path.exists(f"{root}/{G.COMMITTED}")

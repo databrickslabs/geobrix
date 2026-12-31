@@ -786,6 +786,9 @@ def test_a_killed_append_is_restored_by_the_next_one_from_its_journal(
         with pytest.raises(RuntimeError, match="the driver is gone"):
             gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
     assert os.path.exists(f"{out}/{G.JOURNAL}") and len(_claims(spark_delta, out)) == 1
+    assert not os.path.exists(
+        f"{out}/{G.COMMITTED}"
+    )  # killed before the root was written: not committed
     assert (
         zarr.open_array(f"{out}/0/v_average", mode="r").shape[0] == 5
     )  # the documents are the longer ones
@@ -1269,12 +1272,12 @@ def test_a_lost_lease_leaves_the_journal_of_the_append_that_took_over(
     assert os.path.exists(f"{out}/{G.JOURNAL}")
 
 
-def test_a_journal_that_stays_after_a_good_append_warns_and_the_next_append_restores_it(
+def test_a_journal_that_stays_after_a_good_append_warns_and_the_next_append_only_removes_it(
     spark_delta, tmp_path, monkeypatch
 ):
-    """The append is done and the journal cannot be removed: a warning names it. The next append restores from it (the
-    pyramid is back to three steps), then appends again, and ends as a create over all the steps.
-    """
+    """The append is done and the journal cannot be removed: a warning names it, and says the next append removes it.
+    The next append finds it committed, removes it with a warning, restores nothing and appends nothing: the pyramid
+    stays the create over all the steps."""
     import os
 
     from databricks.labs.gbx.zarr import _append_guard as G
@@ -1282,22 +1285,66 @@ def test_a_journal_that_stays_after_a_good_append_warns_and_the_next_append_rest
     src, out, kw = _grow(spark_delta, tmp_path)
     H.extend_plain_hours(src, 2, clouds=True)
     real = os.unlink
-    stuck = [True]
 
     def unlink(path, *a, **k):
-        if stuck[0] and os.path.basename(str(path)) == G.JOURNAL:
+        if os.path.basename(str(path)) == G.JOURNAL:
             raise PermissionError("read-only volume")
         return real(path, *a, **k)
 
     with monkeypatch.context() as m:
         m.setattr(os, "unlink", unlink)
-        with pytest.warns(
-            RuntimeWarning, match=r"\.gbx-append\.journal.*next append.*restores"
-        ):
+        with pytest.warns(RuntimeWarning, match=r"\.gbx-append\.journal.*committed"):
             got = gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
     assert got["steps_written"] == 2 and os.path.exists(f"{out}/{G.JOURNAL}")
-    assert gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")["steps_written"] == 2  # fmt: skip
-    assert not os.path.exists(f"{out}/{G.JOURNAL}")
+    with pytest.warns(
+        RuntimeWarning, match=r"\.gbx-append\.journal.*without restoring"
+    ):
+        again = gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
+    assert again["steps_written"] == 0
+    assert not os.path.exists(f"{out}/{G.JOURNAL}") and not os.path.exists(
+        f"{out}/{G.COMMITTED}"
+    )
+    _equals_a_create(spark_delta, src, out, kw, tmp_path)
+
+
+def test_a_kill_after_the_root_rewrite_loses_and_redoes_no_steps(
+    spark_delta, tmp_path, monkeypatch
+):
+    """The driver dies after the root document is written and before the journal is cleared. The next append, even
+    from a source that no longer holds the old steps (only the latest, the last the pyramid has), keeps the five
+    steps: it does not roll back to three, which that source could not re-append."""
+    import os
+
+    from databricks.labs.gbx.zarr import _append_guard as G
+
+    src, out, kw = _grow(spark_delta, tmp_path)
+    H.extend_plain_hours(src, 2, clouds=True)
+
+    def killed(root):
+        if os.path.exists(
+            f"{root}/{G.COMMITTED}"
+        ):  # the append's own clear, after the root and the mark
+            raise RuntimeError("the driver is gone")
+
+    with monkeypatch.context() as m:
+        _hold_back(m)
+        m.setattr(G, "clear", killed)
+        with pytest.raises(RuntimeError, match="the driver is gone"):
+            gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
+    assert os.path.exists(f"{out}/{G.JOURNAL}") and os.path.exists(
+        f"{out}/{G.COMMITTED}"
+    )
+    assert zarr.open_array(f"{out}/0/time", mode="r")[:].tolist() == [0, 1, 2, 3, 4]
+    shutil.rmtree(
+        f"{out}/{G.LEDGER}"
+    )  # the claim of the dead driver, removed as the Fix says
+    with pytest.warns(RuntimeWarning, match=r"committed"):
+        got = gbx_zarr_pyramid(spark_delta, str(src), out, mode="append", time="latest")
+    assert got["steps_written"] == 0
+    assert zarr.open_array(f"{out}/0/time", mode="r")[:].tolist() == [0, 1, 2, 3, 4]
+    assert not os.path.exists(f"{out}/{G.JOURNAL}") and not os.path.exists(
+        f"{out}/{G.COMMITTED}"
+    )
     _equals_a_create(spark_delta, src, out, kw, tmp_path)
 
 

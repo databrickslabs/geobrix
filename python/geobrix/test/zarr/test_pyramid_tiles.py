@@ -256,3 +256,144 @@ def test_zarr_gbx_valid_time_and_bbox_on_a_forecast_cube(spark_delta, tmp_path):
     )
     assert "valid_time" in ds.columns and ds.columns == fn.columns
     assert ds.count() == fn.count()
+
+
+# --- windows are whole chunks, so z, x, y are the window's own tile ------------------------
+
+
+def _wide_pyramid(spark, tmp_path, tms):
+    out = str(tmp_path / f"{tms}.zarr")
+    store = H.methods_box_store(
+        tmp_path / "w.zarr", 1, ("average",), lon0=-170.0, nx=600
+    )
+    gbx_zarr_pyramid(spark, str(store), out, variables=["v_average"], tms=tms)
+    return out
+
+
+def _mid_chunk_bbox(pyramid, tms):
+    """A box from the middle of the level's first tile to the middle of the tile east of it, at the finest level that
+    has two tiles in a row: it starts mid-chunk and spans two chunks, over latitudes inside the data.
+    """
+    import morecantile
+
+    levels = json.load(open(f"{pyramid}/zarr.json"))["attributes"]["gbx:tms"]["levels"]
+    z, lv = max(
+        ((int(k), v) for k, v in levels.items() if v["x1"] > v["x0"]),
+        key=lambda kv: kv[0],
+    )
+    t = morecantile.tms.get(tms)
+    a = t.bounds(morecantile.Tile(lv["x0"], lv["y0"], z))
+    b = t.bounds(morecantile.Tile(lv["x0"] + 1, lv["y0"], z))
+    return z, ((a.left + a.right) / 2, 18.0, (b.left + b.right) / 2, 30.0)
+
+
+def _assert_windows_inside_their_tiles(rows, tms):
+    import morecantile
+
+    t = morecantile.tms.get(tms)
+    assert rows
+    for r in rows:
+        gt = [float(v) for v in r["gt"].split(",")]
+        w = r["window"]
+        x0, x1 = gt[0] + gt[1] * w["col_off"], gt[0] + gt[1] * (
+            w["col_off"] + w["width"]
+        )
+        y0, y1 = gt[3] + gt[5] * w["row_off"], gt[3] + gt[5] * (
+            w["row_off"] + w["height"]
+        )
+        b = t.xy_bounds(morecantile.Tile(r["x"], r["y"], r["z"]))
+        eps = 1e-6 * abs(gt[1])
+        assert b.left - eps <= min(x0, x1) and max(x0, x1) <= b.right + eps, r
+        assert b.bottom - eps <= min(y0, y1) and max(y0, y1) <= b.top + eps, r
+
+
+def _tile_rows(df):
+    return [
+        {
+            "x": r["x"],
+            "y": r["y"],
+            "z": r["z"],
+            "gt": r["tile"]["metadata"]["zarr_gt"],
+            "window": r["tile"]["window"],
+        }
+        for r in df.select("z", "x", "y", "tile").collect()
+    ]
+
+
+@pytest.mark.parametrize("tms", ["WebMercatorQuad", "WorldCRS84Quad"])
+def test_a_mid_chunk_bbox_gives_each_window_its_own_tile(spark_delta, tmp_path, tms):
+    from databricks.labs import gbx
+
+    gbx.manager.register_sources(spark_delta, only=["zarr"])
+    pyr = _wide_pyramid(spark_delta, tmp_path, tms)
+    z, bbox = _mid_chunk_bbox(pyr, tms)
+    plain = _tile_rows(
+        gbx_zarr_read(spark_delta, pyr, level=z, bbox=bbox, output="tiles")
+    )
+    _assert_windows_inside_their_tiles(plain, tms)
+    assert len({(r["x"], r["y"]) for r in plain}) >= 2
+    # a tile_size equal to the chunk is no change: the windows are still whole chunks, not 256 cells from the cut
+    same = _tile_rows(
+        gbx_zarr_read(
+            spark_delta, pyr, level=z, bbox=bbox, tile_size=(256, 256), output="tiles"
+        )
+    )
+    _assert_windows_inside_their_tiles(same, tms)
+    key = lambda rows: sorted((r["z"], r["x"], r["y"]) for r in rows)  # noqa: E731
+    assert key(same) == key(plain)
+    # and through the data source
+    ds = (
+        spark_delta.read.format("zarr_gbx")
+        .option("level", str(z))
+        .option("output", "tiles")
+        .option("bbox", ",".join(map(repr, bbox)))
+        .option("tileSize", "256,256")
+        .load(pyr)
+    )
+    got = _tile_rows(ds)
+    _assert_windows_inside_their_tiles(got, tms)
+    assert key(got) == key(plain)
+
+
+# --- the options' refusals speak the options' names -----------------------------------------
+
+
+def _opts(**kw):
+    return {"path": "/x/p.zarr", **kw}
+
+
+@pytest.mark.parametrize(
+    "options, match, absent",
+    [
+        ({"bbox": "1,2,3,4", "bboxCrs": "garbage"}, r"bboxCrs.*Fix: ", "bbox_crs"),
+        ({"gridCrs": "garbage"}, r"gridCrs.*Fix: ", "grid_crs"),
+        ({"bbox": "nan,1,2,3"}, r"bbox.*w,s,e,n.*", "(w, s, e, n)"),
+        ({"bboxCrs": "EPSG:3857"}, r"bboxCrs applies with bbox.*Fix: ", "bbox_crs"),
+    ],
+    ids=["bboxCrs", "gridCrs", "bbox-nan", "bboxCrs-without-bbox"],
+)
+def test_option_refusals_are_made_when_the_options_are_parsed(options, match, absent):
+    from databricks.labs.gbx.zarr.datasource import parse_options
+
+    with pytest.raises(ValueError, match=match) as e:
+        parse_options(_opts(**options))
+    assert str(e.value).startswith("zarr_gbx: ") and absent not in str(e.value)
+    assert "Fix:" in str(e.value)
+
+
+def test_a_planning_refusal_names_the_option_not_the_parameter(spark_delta, pyramid):
+    from databricks.labs.gbx import manager
+
+    manager.register_sources(spark_delta, only=["zarr"])
+    with pytest.raises(Exception, match=r"zarr_gbx: .*Fix: drop tileSize") as e:
+        spark_delta.read.format("zarr_gbx").option("level", "3").option(
+            "output", "tiles"
+        ).option("tileSize", "128,128").load(pyramid).count()
+    assert "tile_size" not in str(e.value)
+
+
+def test_bbox_crs_is_still_used_with_a_bbox(spark_delta, pyramid):
+    from databricks.labs.gbx.zarr.datasource import parse_options
+
+    o = parse_options(_opts(bbox="1,2,3,4", bboxCrs="EPSG:3857"))
+    assert o.bbox == (1.0, 2.0, 3.0, 4.0) and o.bbox_crs == "EPSG:3857"

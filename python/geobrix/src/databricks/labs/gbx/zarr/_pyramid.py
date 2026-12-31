@@ -2720,6 +2720,9 @@ def _append_held(
             ),
             write_id,
         )
+        # the root is written, the last of the writes: the append is whole. A journal found with this mark is not
+        # restored from (a kill before clear, or a journal that cannot be removed): the pyramid is the longer one
+        guard.commit(root, write_id)
     except BaseException:
         # the pyramid is the steps it had: the objects of the new ones lie past its shape, and a retry replaces them.
         # A lost lease rolls back too, from this append's own journal only (its write id): a journal another append

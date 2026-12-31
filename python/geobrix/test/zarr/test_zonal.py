@@ -1,0 +1,668 @@
+"""Zonal stats: area-weighted mean against shapely on a projected grid and spherical areas on a geographic one."""
+
+import numpy as np
+import pytest
+
+pytest.importorskip("zarr")
+shapely = pytest.importorskip("shapely")
+
+from test.zarr import _helpers as H  # noqa: E402
+
+from databricks.labs.gbx.zarr import gbx_zarr_zonal_stats  # noqa: E402
+
+
+def _zones(spark, wkts):
+    return spark.createDataFrame(
+        [(i, w) for i, w in enumerate(wkts)], "zone INT, geom STRING"
+    )
+
+
+def test_projected_mean_is_the_area_weighted_mean(spark_delta, tmp_path):
+    src = str(
+        H.projected_store(tmp_path / "p.zarr", mapping="EPSG:5070")
+    )  # 4 x 4 cells of 1 km, t = 0..15
+    poly = "POLYGON ((100500 1997500, 102500 1997500, 102500 1999000, 100500 1999000, 100500 1997500))"
+    got = gbx_zarr_zonal_stats(
+        spark_delta, _zones(spark_delta, [poly]), src, crs="EPSG:5070"
+    ).collect()[0]
+    t = np.arange(16, dtype="f8").reshape(4, 4)
+    zone = shapely.from_wkt(poly)
+    num = den = 0.0
+    for r in range(4):
+        for c in range(4):
+            x0, y1 = 100_000 + 1000 * c, 2_000_000 - 1000 * r
+            a = shapely.box(x0, y1 - 1000, x0 + 1000, y1).intersection(zone).area
+            num, den = num + a * t[r, c], den + a
+    assert got["t_mean"] == pytest.approx(num / den) and got["cells"] == 6
+    assert (
+        got["t_min"] == 4.0
+        and got["t_max"] == 10.0
+        and got["t_coverage"] == pytest.approx(1.0)
+    )
+
+
+def test_geographic_weights_use_spherical_cell_areas(spark_delta, tmp_path):
+    src = str(
+        H.lat_band_store(tmp_path / "g.zarr")
+    )  # 1-degree cells, lat 0..60, v = latitude centre
+    poly = "POLYGON ((0 0, 1 0, 1 60, 0 60, 0 0))"
+    got = gbx_zarr_zonal_stats(spark_delta, _zones(spark_delta, [poly]), src).collect()[
+        0
+    ]
+    lat = np.arange(60) + 0.5
+    area = np.sin(np.radians(lat + 0.5)) - np.sin(np.radians(lat - 0.5))
+    assert got["v_mean"] == pytest.approx(
+        float((area * lat).sum() / area.sum()), rel=1e-6
+    )
+    assert got["v_mean"] < 30.0  # cells shrink toward the pole
+
+
+def test_coverage_with_masked_cells(spark_delta, tmp_path):
+    src = str(
+        H.projected_store(tmp_path / "p.zarr", mapping="EPSG:5070", nan_cols=[0, 1])
+    )
+    poly = "POLYGON ((100000 1996000, 104000 1996000, 104000 2000000, 100000 2000000, 100000 1996000))"
+    got = gbx_zarr_zonal_stats(spark_delta, _zones(spark_delta, [poly]), src, crs="EPSG:5070",
+                               stats=("coverage", "count")).collect()[0]  # fmt: skip
+    assert got["t_coverage"] == pytest.approx(0.5) and got["t_count"] == 8
+
+
+def test_small_zone_inside_one_cell(spark_delta, tmp_path):
+    src = str(H.projected_store(tmp_path / "p.zarr", mapping="EPSG:5070"))
+    poly = "POLYGON ((101100 1998100, 101300 1998100, 101300 1998300, 101100 1998300, 101100 1998100))"
+    got = gbx_zarr_zonal_stats(
+        spark_delta, _zones(spark_delta, [poly]), src, crs="EPSG:5070"
+    ).collect()[0]
+    assert (
+        got["cells"] == 1 and got["t_mean"] == 5.0
+    )  # y 1998100..1998300 lies in row 1 (1998000..1999000), column 1
+
+
+def test_sum_uses_coverage_fractions(spark_delta, tmp_path):
+    src = str(H.projected_store(tmp_path / "p.zarr", mapping="EPSG:5070"))
+    half = "POLYGON ((100000 1999500, 101000 1999500, 101000 2000000, 100000 2000000, 100000 1999500))"
+    got = gbx_zarr_zonal_stats(
+        spark_delta, _zones(spark_delta, [half]), src, crs="EPSG:5070", stats=("sum",)
+    ).collect()[0]
+    assert got["t_sum"] == pytest.approx(0.0 * 0.5)  # cell 0 holds 0
+    half2 = "POLYGON ((101000 1999500, 102000 1999500, 102000 2000000, 101000 2000000, 101000 1999500))"
+    assert gbx_zarr_zonal_stats(
+        spark_delta, _zones(spark_delta, [half2]), src, crs="EPSG:5070", stats=("sum",)
+    ).collect()[0]["t_sum"] == pytest.approx(0.5)
+
+
+def test_through_time_and_epsg5070_zones_on_a_4326_cube(spark_delta, tmp_path):
+    src = str(H.era5_box_store(tmp_path / "s.zarr", hours=3, nan_box=False))
+    from databricks.labs.gbx.core.crs import get_transformer
+
+    tr = get_transformer("EPSG:4326", "EPSG:5070")
+    ring = [
+        tr.transform(x, y)
+        for x, y in [(-91, 30), (-90, 30), (-90, 31), (-91, 31), (-91, 30)]
+    ]
+    poly = "POLYGON ((" + ", ".join(f"{x} {y}" for x, y in ring) + "))"
+    rows = gbx_zarr_zonal_stats(
+        spark_delta, _zones(spark_delta, [poly]), src, crs="EPSG:5070"
+    ).collect()
+    assert len(rows) == 3 and all(
+        r["mean_sea_level_pressure_mean"] is not None for r in rows
+    )
+
+
+def test_a_zone_over_several_chunks_merges(spark_delta, tmp_path, monkeypatch):
+    from databricks.labs.gbx.zarr import _sample
+
+    src = str(
+        H.era5_box_store(
+            tmp_path / "s.zarr", hours=1, nan_box=False, chunks=(1, 20, 20)
+        )
+    )
+    poly = "POLYGON ((-99 16, -76 16, -76 34, -99 34, -99 16))"
+    one = gbx_zarr_zonal_stats(spark_delta, _zones(spark_delta, [poly]), src).collect()[
+        0
+    ]
+    monkeypatch.setattr(
+        _sample, "_POINT_LIMIT", 0
+    )  # force the Spark path and the groupBy merge
+    two = gbx_zarr_zonal_stats(spark_delta, _zones(spark_delta, [poly]), src).collect()[
+        0
+    ]
+    assert one["mean_sea_level_pressure_mean"] == pytest.approx(
+        two["mean_sea_level_pressure_mean"], rel=1e-12
+    )
+
+
+@pytest.mark.parametrize(
+    "wkt, kw, match",
+    [
+        ("LINESTRING (0 0, 1 1)", {}, "POLYGON.*Fix:.*gbx_zarr_sample_lines"),
+        ("POLYGON ((0 0, 1 0, 1 1, 0 0))", {"stats": ("median",)}, "'median'.*Fix:"),
+    ],
+)
+def test_zonal_refusals(spark_delta, tmp_path, wkt, kw, match):
+    src = str(H.era5_box_store(tmp_path / "s.zarr", hours=1))
+    with pytest.raises(ValueError, match=match):
+        gbx_zarr_zonal_stats(spark_delta, _zones(spark_delta, [wkt]), src, **kw)
+
+
+def test_sum_on_flag_values_is_refused(spark_delta, tmp_path):
+    with pytest.raises(Exception, match="flag_values.*Fix:.*count"):
+        gbx_zarr_zonal_stats(spark_delta, _zones(spark_delta, ["POLYGON ((-94 21, -92 21, -92 23, -94 21))"]),
+                             str(H.categorical_store(tmp_path / "c.zarr")), variables=["land_cover"], stats=("sum",))  # fmt: skip
+
+
+# --- the rest of the contract ----------------------------------------------------------------------------------------
+
+
+def _by_zone(rows, *extra):
+    return {(r["zone"], *(r[c] for c in extra)): r for r in rows}
+
+
+def _same(a, b, cols):
+    """Two result rows agree on ``cols`` (None equals None, numbers to 1e-12)."""
+    for c in cols:
+        if a[c] is None or b[c] is None:
+            assert a[c] is None and b[c] is None, c
+        elif isinstance(a[c], (int, float)):
+            assert a[c] == pytest.approx(b[c], rel=1e-12, abs=1e-12), c
+        else:
+            assert a[c] == b[c], c
+
+
+def _grid_of(path):
+    """The ``_Grid`` the sampler plans for the store at ``path``."""
+    from databricks.labs.gbx.zarr import _read, _sample
+
+    src = _read._open_source(None, str(path), "path", None, None)
+    names = _read._choose_variables(None, src, level=None)
+    sel, isel, valid = _read._cube_selection(
+        src, names, None, None, "table", True, None, grid_crs=None, valid_time=False
+    )
+    return _sample._plan_sample(
+        src, names, sel, None, None, None, None, isel=isel, valid=valid
+    ).grid
+
+
+def test_cell_areas_are_spherical_on_a_geographic_grid_and_constant_on_a_projected_one(
+    tmp_path,
+):
+    from databricks.labs.gbx.zarr import _zonal
+
+    geo = _grid_of(H.lat_band_store(tmp_path / "g.zarr"))
+    a = _zonal.cell_areas(geo, np.array([0, 59, 30]))  # latitude 59.5, 0.5, 29.5
+    lat = np.array([59.5, 0.5, 29.5])
+    want = (
+        6371008.8**2
+        * np.radians(1.0)
+        * (np.sin(np.radians(lat + 0.5)) - np.sin(np.radians(lat - 0.5)))
+    )
+    np.testing.assert_allclose(a, want, rtol=1e-9)
+    proj = _grid_of(H.projected_store(tmp_path / "p.zarr", mapping="EPSG:5070"))
+    np.testing.assert_array_equal(_zonal.cell_areas(proj, np.array([0, 3])), [1.0, 1.0])
+
+
+def test_zone_weights_are_the_cells_a_zone_touches(tmp_path):
+    from databricks.labs.gbx.zarr import _zonal
+
+    grid = _grid_of(H.projected_store(tmp_path / "p.zarr", mapping="EPSG:5070"))
+    poly = "POLYGON ((100500 1997500, 102500 1997500, 102500 1999000, 100500 1999000, 100500 1997500))"
+    w, f = _zonal.zone_weights(grid, [poly, "POLYGON EMPTY", None], "EPSG:5070")
+    real = w.uid >= 0
+    assert (
+        set(w.key[real]) == {0} and real.sum() == 6
+    )  # the zone holds six cells; the others hold none
+    assert sorted(w.key[~real]) == [1, 2] and (w.weight[~real] == 0).all()
+    assert f[real].sum() == pytest.approx(
+        3.0
+    )  # .5 1 .5 over the row above, .25 .5 .25 over the one below
+    np.testing.assert_allclose(w.weight[real], f[real])  # a projected cell has area 1
+
+
+def test_a_zone_on_a_0_360_cube_wraps_the_seam(spark_delta, tmp_path):
+    """A zone across longitude 0 on a grid stored 0..360 takes the cells on both sides of the seam."""
+    src = H.global_0_360_store(tmp_path / "g.zarr")
+    poly = shapely.from_wkt(
+        "POLYGON ((-2.5 10.25, 3 10.25, 3 12.75, -2.5 12.75, -2.5 10.25))"
+    )
+    got = gbx_zarr_zonal_stats(
+        spark_delta,
+        _zones(spark_delta, [poly.wkt]),
+        str(src),
+        stats=("mean", "count", "sum"),
+    ).collect()[0]
+    import zarr
+
+    a = zarr.open_array(f"{src}/t", mode="r")[0]
+    lat = 89.5 - np.arange(180.0)
+    num = den = fv = 0.0
+    n = 0
+    for i, la in enumerate(lat):
+        if abs(la - 11.5) > 3:
+            continue
+        for j in range(360):
+            lon = 0.5 + j
+            for shift in (0.0, -360.0):
+                box = shapely.box(
+                    lon - 0.5 + shift, la - 0.5, lon + 0.5 + shift, la + 0.5
+                )
+                f = box.intersection(poly).area
+                if f > 0:
+                    area = np.sin(np.radians(la + 0.5)) - np.sin(np.radians(la - 0.5))
+                    num, den, fv, n = (
+                        num + f * area * a[i, j],
+                        den + f * area,
+                        fv + f * a[i, j],
+                        n + 1,
+                    )
+    assert got["cells"] == n and got["t_count"] == n
+    assert got["t_mean"] == pytest.approx(num / den, rel=1e-5)
+    assert got["t_sum"] == pytest.approx(fv, rel=1e-5)
+
+
+def test_a_zone_outside_the_grid_or_missing_has_nulls_and_no_cells(
+    spark_delta, tmp_path
+):
+    src = str(H.projected_store(tmp_path / "p.zarr", mapping="EPSG:5070"))
+    far = "POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0))"
+    rows = gbx_zarr_zonal_stats(spark_delta, _zones(spark_delta, [far, "POLYGON EMPTY", None]), src, crs="EPSG:5070",
+                                stats=("mean", "count", "coverage")).collect()  # fmt: skip
+    assert len(rows) == 3
+    for r in rows:
+        assert (
+            r["cells"] == 0
+            and r["t_mean"] is None
+            and r["t_coverage"] is None
+            and r["t_count"] == 0
+        )
+
+
+def test_stats_the_zone_has_no_data_for_are_null(spark_delta, tmp_path):
+    src = str(
+        H.projected_store(
+            tmp_path / "p.zarr", mapping="EPSG:5070", nan_cols=[0, 1, 2, 3]
+        )
+    )
+    poly = "POLYGON ((100000 1996000, 104000 1996000, 104000 2000000, 100000 2000000, 100000 1996000))"
+    r = gbx_zarr_zonal_stats(
+        spark_delta, _zones(spark_delta, [poly]), src, crs="EPSG:5070", stats=STATS_ALL
+    ).collect()[0]
+    assert r["cells"] == 16 and r["t_count"] == 0 and r["t_coverage"] == 0.0
+    assert all(r[f"t_{s}"] is None for s in ("mean", "min", "max", "sum"))
+
+
+STATS_ALL = ("mean", "min", "max", "sum", "count", "coverage")
+
+
+def _wide_store(path, n=200, chunk=100):
+    """``v`` (float32, 10 % NaN) over ``n`` x ``n`` cells of 0.1 degree, lat 49.95 down, lon -99.95 up."""
+    import zarr
+
+    g = zarr.open_group(str(path), mode="w", zarr_format=3)
+    lat = 49.95 - 0.1 * np.arange(n)
+    lon = -99.95 + 0.1 * np.arange(n)
+    for name, vals, units in (
+        ("latitude", lat, "degrees_north"),
+        ("longitude", lon, "degrees_east"),
+    ):
+        a = g.create_array(name, shape=(n,), chunks=(n,), dtype="f8", dimension_names=(name,), attributes={"units": units})  # fmt: skip
+        a[:] = vals
+    rng = np.random.default_rng(3)
+    data = rng.random((n, n)).astype("f4") * 100
+    data[rng.random((n, n)) < 0.1] = np.nan
+    v = g.create_array("v", shape=(n, n), chunks=(chunk, chunk), dtype="f4", fill_value=float("nan"),
+                       dimension_names=("latitude", "longitude"))  # fmt: skip
+    v[:] = data
+    return path, lat, lon, data
+
+
+def _reference(lat, lon, data, zone):
+    """Every statistic of ``zone`` over a geographic grid, brute force with shapely and spherical areas."""
+    dl = abs(lat[1] - lat[0])
+    boxes = shapely.box(
+        lon[None, :] - dl / 2,
+        lat[:, None] - dl / 2,
+        lon[None, :] + dl / 2,
+        lat[:, None] + dl / 2,
+    )
+    f = shapely.area(shapely.intersection(boxes, zone)) / dl**2
+    area = (
+        np.sin(np.radians(lat + dl / 2))[:, None]
+        - np.sin(np.radians(lat - dl / 2))[:, None]
+    )
+    w = f * area
+    use = f > 1e-9
+    has = use & ~np.isnan(data)
+    return {
+        "cells": int(use.sum()),
+        "mean": float((w[has] * data[has]).sum() / w[has].sum()),
+        "min": float(data[has].min()),
+        "max": float(data[has].max()),
+        "sum": float((f[has] * data[has]).sum()),
+        "count": int(has.sum()),
+        "coverage": float(w[has].sum() / w[use].sum()),
+    }
+
+
+def test_a_big_zone_with_a_hole_matches_a_brute_force_reference(spark_delta, tmp_path):
+    src, lat, lon, data = _wide_store(tmp_path / "w.zarr")
+    zone = (
+        shapely.Point(-90.03, 40.07)
+        .buffer(9.0, quad_segs=24)
+        .difference(shapely.Point(-92.0, 41.0).buffer(2.0))
+    )
+    got = gbx_zarr_zonal_stats(
+        spark_delta, _zones(spark_delta, [zone.wkt]), str(src), stats=STATS_ALL
+    ).collect()[0]
+    want = _reference(lat, lon, data, zone)
+    assert got["cells"] == want["cells"]
+    for s in STATS_ALL:
+        assert got[f"v_{s}"] == pytest.approx(want[s], rel=1e-5), s
+
+
+def test_the_dense_form_of_a_big_zone_equals_the_row_form(
+    spark_delta, tmp_path, monkeypatch
+):
+    """A 200 x 200 grid with a zone over most of it: the weights travel as one array per chunk piece, or as a row a cell;
+    the results agree and equal the reference."""
+    import pyspark.sql.functions as F
+
+    from databricks.labs.gbx.zarr import _sample, _zonal
+
+    src, lat, lon, data = _wide_store(tmp_path / "w.zarr")
+    zone = (
+        shapely.Point(-90.03, 40.07)
+        .buffer(9.0, quad_segs=24)
+        .difference(shapely.Point(-92.0, 41.0).buffer(2.0))
+    )
+    small = shapely.Polygon(
+        [(-99.5, 49.4), (-99.2, 49.4), (-99.2, 49.1), (-99.5, 49.4)]
+    )  # a few cells
+    zones = _zones(spark_delta, [zone.wkt, small.wkt])
+    monkeypatch.setattr(
+        _sample, "_POINT_LIMIT", 0
+    )  # the Spark route, where weights travel
+    seen = {}
+    inner = _zonal._through_spark
+
+    def tap(df, *a, **k):
+        seen["blocks"] = df.where(F.size(F.col(_zonal._BF)) > 1).count()
+        seen["pieces"] = df.count()
+        return inner(df, *a, **k)
+
+    monkeypatch.setattr(_zonal, "_through_spark", tap)
+    dense = _by_zone(
+        gbx_zarr_zonal_stats(spark_delta, zones, str(src), stats=STATS_ALL).collect()
+    )
+    assert seen["blocks"] > 0, "the big zone did not travel as boxes"
+    assert seen["pieces"] < 20_000  # boxes, not a row per cell
+    with monkeypatch.context() as m:
+        m.setattr(_zonal, "_DENSE", 2.0)  # no piece is ever dense
+        rows = _by_zone(
+            gbx_zarr_zonal_stats(
+                spark_delta, zones, str(src), stats=STATS_ALL
+            ).collect()
+        )
+        assert seen["blocks"] == 0 and seen["pieces"] > 20_000
+    cols = ["cells"] + [f"v_{s}" for s in STATS_ALL]
+    for k in dense:
+        _same(dense[k], rows[k], cols)
+    want = _reference(lat, lon, data, zone)
+    assert dense[(0,)]["cells"] == want["cells"]
+    assert dense[(0,)]["v_mean"] == pytest.approx(want["mean"], rel=1e-5)
+
+
+def test_the_spark_route_equals_the_driver_route(spark_delta, tmp_path, monkeypatch):
+    """Zones in one chunk, across chunks, across the seam, missing, outside, and a repeated row: the same answers."""
+    from databricks.labs.gbx.zarr import _sample
+
+    src = str(H.era5_box_store(tmp_path / "s.zarr", hours=3, chunks=(1, 20, 25)))
+    wkts = [
+        "POLYGON ((-99.1 16.1, -98.4 16.1, -98.4 17.0, -99.1 17.0, -99.1 16.1))",  # inside one chunk
+        "POLYGON ((-95 20, -84 20, -84 30, -95 30, -95 20))",  # across chunks
+        "POLYGON ((-99 33, -92 33, -92 36, -99 36, -99 33))",  # over the NaN corner and the northern edge
+        "POLYGON ((10 10, 11 10, 11 11, 10 11, 10 10))",  # outside
+        "POLYGON ((-95 20, -84 20, -84 30, -95 30, -95 20))",  # the same polygon again, zone 4
+        None,
+    ]
+    zones = _zones(spark_delta, wkts)
+    cols = ["cells"] + [f"mean_sea_level_pressure_{s}" for s in STATS_ALL]
+    driver = _by_zone(
+        gbx_zarr_zonal_stats(spark_delta, zones, src, stats=STATS_ALL).collect(), "time"
+    )
+    assert len(driver) == 6 * 3
+    monkeypatch.setattr(_sample, "_POINT_LIMIT", 0)
+    spark = _by_zone(
+        gbx_zarr_zonal_stats(spark_delta, zones, src, stats=STATS_ALL).collect(), "time"
+    )
+    assert spark.keys() == driver.keys()
+    for k in driver:
+        _same(driver[k], spark[k], cols)
+    monkeypatch.undo()
+    monkeypatch.setattr(
+        _sample, "_DRIVER_BYTES", -1
+    )  # many zones' worth of work: through Spark with the driver's plan
+    mid = _by_zone(
+        gbx_zarr_zonal_stats(spark_delta, zones, src, stats=STATS_ALL).collect(), "time"
+    )
+    for k in driver:
+        _same(driver[k], mid[k], cols)
+
+
+def test_zones_read_at_their_own_time(spark_delta, tmp_path):
+    src = str(H.era5_box_store(tmp_path / "s.zarr", hours=4, nan_box=False))
+    poly = "POLYGON ((-95 20, -90 20, -90 25, -95 25, -95 20))"
+    df = spark_delta.createDataFrame(
+        [(0, poly, "2021-08-26 02:00:00")], "zone INT, geom STRING, t STRING"
+    ).selectExpr("zone", "geom", "CAST(t AS TIMESTAMP) AS obs")
+    got = gbx_zarr_zonal_stats(
+        spark_delta, df, src, at_cols={"time": "obs"}, stats=("mean", "count")
+    ).collect()
+    every = gbx_zarr_zonal_stats(
+        spark_delta, df.drop("obs"), src, stats=("mean", "count")
+    ).collect()
+    assert len(got) == 1 and len(every) == 4
+    two = [r for r in every if r["time"].hour == 2][0]
+    assert got[0]["mean_sea_level_pressure_mean"] == pytest.approx(
+        two["mean_sea_level_pressure_mean"], rel=1e-12
+    )
+    assert got[0]["time"] == two["time"] and got[0]["cells"] == two["cells"]
+
+
+def test_linear_time_blends_the_sums_and_means_only(spark_delta, tmp_path):
+    src = str(H.era5_box_store(tmp_path / "s.zarr", hours=4, nan_box=False))
+    poly = "POLYGON ((-95 20, -90 20, -90 25, -95 25, -95 20))"
+    df = spark_delta.createDataFrame(
+        [(0, poly, "2021-08-26 01:30:00")], "zone INT, geom STRING, t STRING"
+    ).selectExpr("zone", "geom", "CAST(t AS TIMESTAMP) AS obs")
+    got = gbx_zarr_zonal_stats(
+        spark_delta,
+        df,
+        src,
+        at_cols={"time": "obs"},
+        at_method="linear",
+        stats=("mean",),
+    ).collect()[0]
+    hours = {
+        r["time"].hour: r["mean_sea_level_pressure_mean"]
+        for r in gbx_zarr_zonal_stats(
+            spark_delta, df.drop("obs"), src, stats=("mean",)
+        ).collect()
+    }
+    assert got["mean_sea_level_pressure_mean"] == pytest.approx(
+        (hours[1] + hours[2]) / 2, rel=1e-12
+    )
+    with pytest.raises(ValueError, match="linear.*min.*Fix:"):
+        gbx_zarr_zonal_stats(
+            spark_delta,
+            df,
+            src,
+            at_cols={"time": "obs"},
+            at_method="linear",
+            stats=("min",),
+        )
+
+
+def test_version_col_and_the_cells_column_name(spark_delta, tmp_path):
+    src = str(H.projected_store(tmp_path / "p.zarr", mapping="EPSG:5070"))
+    poly = "POLYGON ((100500 1997500, 102500 1997500, 102500 1999000, 100500 1999000, 100500 1997500))"
+    df = gbx_zarr_zonal_stats(
+        spark_delta, _zones(spark_delta, [poly]), src, crs="EPSG:5070", version_col="v"
+    )
+    assert df.columns == [
+        "zone",
+        "geom",
+        "cells",
+        "t_mean",
+        "t_min",
+        "t_max",
+        "t_coverage",
+        "v",
+    ]
+    assert (
+        df.schema["cells"].dataType.simpleString() == "bigint"
+        and df.schema["t_mean"].dataType.simpleString() == "double"
+    )
+    assert df.collect()[0]["v"] is None  # a plain store has no versions
+    cnt = gbx_zarr_zonal_stats(
+        spark_delta, _zones(spark_delta, [poly]), src, crs="EPSG:5070", stats=("count",)
+    )
+    assert cnt.schema["t_count"].dataType.simpleString() == "bigint"
+
+
+def test_a_zone_column_that_clashes_with_an_output_is_refused(spark_delta, tmp_path):
+    src = str(H.projected_store(tmp_path / "p.zarr", mapping="EPSG:5070"))
+    df = spark_delta.createDataFrame(
+        [(1, "POLYGON ((0 0, 1 0, 1 1, 0 0))")], "cells INT, geom STRING"
+    )
+    with pytest.raises(ValueError, match="cells.*Fix:"):
+        gbx_zarr_zonal_stats(spark_delta, df, src)
+
+
+def test_zonal_argument_refusals(spark_delta, tmp_path):
+    src = str(H.projected_store(tmp_path / "p.zarr", mapping="EPSG:5070"))
+    z = _zones(spark_delta, ["POLYGON ((0 0, 1 0, 1 1, 0 0))"])
+    with pytest.raises(ValueError, match="no column 'shape'.*Fix:"):
+        gbx_zarr_zonal_stats(spark_delta, z, src, geom_col="shape")
+    with pytest.raises(ValueError, match="stats.*Fix:"):
+        gbx_zarr_zonal_stats(spark_delta, z, src, stats=())
+    with pytest.raises(ValueError, match="at_method.*at_cols.*Fix:"):
+        gbx_zarr_zonal_stats(spark_delta, z, src, at_method="linear")
+
+
+def test_zones_cut_into_time_slabs_and_two_variables_agree_with_the_driver(
+    spark_delta, tmp_path, monkeypatch
+):
+    """Few spatial chunks and many steps are cut into time slabs, a task each; two variables each get their columns."""
+    from databricks.labs.gbx.pyrx.core import budget
+    from databricks.labs.gbx.zarr import _sample, _zonal
+
+    src = str(
+        H.global_0_360_store(
+            tmp_path / "g.zarr", steps=6, deg=5.0, variables=("t", "u"), noisy=True
+        )
+    )
+    wkts = [
+        "POLYGON ((-12 -20, 18 -20, 18 30, -12 30, -12 -20))",
+        "POLYGON ((100 10, 130 10, 130 40, 100 40, 100 10))",
+    ]
+    zones = _zones(spark_delta, wkts)
+    cols = ["cells"] + [f"{v}_{s}" for v in "tu" for s in STATS_ALL]
+    driver = _by_zone(
+        gbx_zarr_zonal_stats(spark_delta, zones, src, stats=STATS_ALL).collect(), "time"
+    )
+    assert len(driver) == 2 * 6
+    per = 1 * 36 * 72 * 4  # one chunk of one variable, decoded
+    monkeypatch.setattr(budget, "ZARR_READ_UNIT_FLOOR", 1)
+    monkeypatch.setattr(budget, "ZARR_READ_UNIT_TARGET", 2 * per)
+    monkeypatch.setattr(_sample, "_DRIVER_BYTES", -1)
+    monkeypatch.setattr(_sample, "_task_slots", lambda spark: 1)
+    seen = []
+    inner = _zonal._through_spark
+
+    def tap(df, cfg, units, stats):
+        seen.append(cfg.n_slabs)
+        return inner(df, cfg, units, stats)
+
+    monkeypatch.setattr(_zonal, "_through_spark", tap)
+    spark = _by_zone(
+        gbx_zarr_zonal_stats(spark_delta, zones, src, stats=STATS_ALL).collect(), "time"
+    )
+    assert seen and seen[0] > 1
+    assert spark.keys() == driver.keys()
+    for k in driver:
+        _same(driver[k], spark[k], cols)
+
+
+@pytest.mark.parametrize("method", ["nearest", "linear"])
+def test_zones_at_their_own_time_through_spark_equal_the_driver(
+    spark_delta, tmp_path, monkeypatch, method
+):
+    from databricks.labs.gbx.zarr import _sample
+
+    src = str(H.era5_box_store(tmp_path / "s.zarr", hours=4, nan_box=False))
+    big = "POLYGON ((-97 18, -85 18, -85 30, -97 30, -97 18))"
+    small = "POLYGON ((-95 20, -94.5 20, -94.5 20.5, -95 20.5, -95 20))"
+    rows = [
+        (0, big, "2021-08-26 01:30:00"),
+        (1, small, "2021-08-26 02:10:00"),
+        (2, big, "2021-08-26 03:00:00"),
+        (3, small, None),
+    ]
+    df = spark_delta.createDataFrame(
+        rows, "zone INT, geom STRING, t STRING"
+    ).selectExpr("zone", "geom", "CAST(t AS TIMESTAMP) AS obs")
+    stats = ("mean", "sum", "coverage")
+    kw = dict(at_cols={"time": "obs"}, at_method=method, stats=stats)
+    driver = _by_zone(gbx_zarr_zonal_stats(spark_delta, df, src, **kw).collect())
+    monkeypatch.setattr(_sample, "_POINT_LIMIT", 0)
+    spark = _by_zone(gbx_zarr_zonal_stats(spark_delta, df, src, **kw).collect())
+    assert spark.keys() == driver.keys() == {(0,), (1,), (2,), (3,)}
+    for k in driver:
+        _same(
+            driver[k],
+            spark[k],
+            ["cells", "time"] + [f"mean_sea_level_pressure_{s}" for s in stats],
+        )
+    assert (
+        driver[(3,)]["mean_sea_level_pressure_mean"] is None
+        and driver[(3,)]["time"] is None
+    )  # no label, no value
+
+
+def test_groups_cut_a_list_of_sizes_by_a_cap():
+    from databricks.labs.gbx.zarr._zonal import _groups
+
+    assert _groups([3, 3, 3, 10, 1], 7) == [
+        (0, 2),
+        (2, 3),
+        (3, 4),
+        (4, 5),
+    ]  # an item over the cap is a slice alone
+    assert _groups([], 7) == [] and _groups([5], 1) == [(0, 1)]
+
+
+def test_a_small_cell_cap_cuts_the_work_and_changes_nothing(
+    spark_delta, tmp_path, monkeypatch
+):
+    """Zones weighed and pieces expanded a few cells at a time (a tiny cap): the answers are those of the driver."""
+    from databricks.labs.gbx.zarr import _sample, _zonal
+
+    src = str(H.era5_box_store(tmp_path / "s.zarr", hours=2, chunks=(1, 20, 25)))
+    wkts = [
+        "POLYGON ((-95 20, -84 20, -84 30, -95 30, -95 20))",
+        "POLYGON ((-99.1 16.1, -98.4 16.1, -98.4 17.0, -99.1 17.0, -99.1 16.1))",
+        "POLYGON ((-92 22, -90 22, -90 24, -92 24, -92 22))",
+    ]
+    zones = _zones(spark_delta, wkts)
+    cols = ["cells"] + [f"mean_sea_level_pressure_{s}" for s in STATS_ALL]
+    driver = _by_zone(
+        gbx_zarr_zonal_stats(spark_delta, zones, src, stats=STATS_ALL).collect(), "time"
+    )
+    monkeypatch.setattr(_sample, "_POINT_LIMIT", 0)
+    monkeypatch.setattr(_zonal, "_cell_cap", lambda: 40)
+    spark = _by_zone(
+        gbx_zarr_zonal_stats(spark_delta, zones, src, stats=STATS_ALL).collect(), "time"
+    )
+    assert spark.keys() == driver.keys()
+    for k in driver:
+        _same(driver[k], spark[k], cols)

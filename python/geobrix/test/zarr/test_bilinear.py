@@ -703,6 +703,39 @@ def test_sample_weighted_yields_the_fields_asked_for_and_all_by_default(tmp_path
     assert all(tuple(st["mean_sea_level_pressure"]) == W.STATE for _, _, st in full)
 
 
+def test_sample_weighted_folds_a_second_weight_and_can_split_a_key(tmp_path):
+    """``second`` (a weight per row) comes back as ``sum_fv``; ``whole=False`` lets a batch cut inside a key and the
+    pieces still merge to the one-pass state."""
+    src = H.era5_box_store(tmp_path / "s.zarr", hours=2, nan_box=False)
+    s, cfg = _plan(src)
+    a, lat, lon = _field(src)
+    w = cfg.grid.bilinear(_wkt([(-90.13, 29.97), (-80.0, 20.5)]), None)
+    units = _sample._units(s, cfg, np.unique(w.uid[w.uid >= 0]))
+    name = "mean_sea_level_pressure"
+    whole = list(
+        W.sample_weighted(cfg, w, 2, units, "auto", W.MEAN_STATE, second=3.0 * w.weight)
+    )
+    for _, _, st in whole:
+        np.testing.assert_allclose(
+            st[name]["sum_fv"], 3.0 * st[name]["sum_wv"], rtol=1e-12
+        )
+    small = dataclasses_replace(cfg, batch_cells=1)
+    pieces = list(
+        W.sample_weighted(
+            small, w, 2, units, "auto", W.MEAN_STATE, second=3.0 * w.weight, whole=False
+        )
+    )
+    assert len(pieces) > len(whole)  # a batch of one cell cut inside the keys
+    total = {f: np.zeros((2, cfg.n_steps)) for f in ("sum_wv", "sum_w", "sum_fv")}
+    ref = {f: np.zeros((2, cfg.n_steps)) for f in total}
+    for out, acc in ((pieces, total), (whole, ref)):
+        for keys, steps, st in out:
+            for f in acc:
+                acc[f][np.ix_(keys, steps)] += st[name][f]
+    for f in total:
+        np.testing.assert_allclose(total[f], ref[f], rtol=1e-12)
+
+
 def test_the_task_ships_two_state_columns_a_variable(tmp_path):
     src = H.global_0_360_store(tmp_path / "g.zarr", variables=("t", "u"))
     _, cfg = _plan(src)

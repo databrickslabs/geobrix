@@ -666,8 +666,9 @@ def multiscale_store(path, with_multiscales=True, coarse_first=False):
     return path
 
 
-def projected_store(path, mapping=None):
-    """t over (y, x) in metres, EPSG:5070-like numbers, with a grid_mapping only when ``mapping`` is given."""
+def projected_store(path, mapping=None, nan_cols=None):
+    """t over (y, x) in metres, EPSG:5070-like numbers, with a grid_mapping only when ``mapping`` is given.
+    The value of cell (r, c) is ``4 r + c``; the columns in ``nan_cols`` hold NaN."""
     import zarr
 
     g = zarr.open_group(str(path), mode="w", zarr_format=3)
@@ -704,7 +705,28 @@ def projected_store(path, mapping=None):
         dimension_names=("y", "x"),
         attributes=attrs,
     )
-    v[:] = np.arange(16, dtype="f4").reshape(4, 4)
+    data = np.arange(16, dtype="f4").reshape(4, 4)
+    if nan_cols:
+        data[:, list(nan_cols)] = np.nan
+    v[:] = data
+    return path
+
+
+def lat_band_store(path):
+    """``v`` over ``(latitude 59.5 .. 0.5, longitude 0.5)``: one column of 1 degree cells, ``v`` the latitude centre."""
+    import zarr
+
+    g = zarr.open_group(str(path), mode="w", zarr_format=3)
+    lat = 59.5 - np.arange(60.0)
+    for name, vals, units in (
+        ("latitude", lat, "degrees_north"),
+        ("longitude", np.array([0.5]), "degrees_east"),
+    ):
+        a = g.create_array(name, shape=vals.shape, chunks=vals.shape, dtype="f8", dimension_names=(name,), attributes={"units": units})  # fmt: skip
+        a[:] = vals
+    v = g.create_array("v", shape=(60, 1), chunks=(30, 1), dtype="f8", fill_value=float("nan"),
+                       dimension_names=("latitude", "longitude"))  # fmt: skip
+    v[:] = lat[:, None]
     return path
 
 
@@ -747,14 +769,14 @@ ERA5_BOX_TRANSFORM = (0.25, 0.0, -100.0, 0.0, -0.25, 35.0)
 ERA5_BOX_AFFINE = rasterio.Affine(*ERA5_BOX_TRANSFORM)
 
 
-def era5_box_store(path, hours=6, lon0=-100.0, nx=100, nan_box=True):
+def era5_box_store(path, hours=6, lon0=-100.0, nx=100, nan_box=True, chunks=None):
     """A plain v3 store over a 0.25 degree box of the Gulf of Mexico: ``mean_sea_level_pressure`` (float32)
     over ``(time, latitude, longitude)``, ``hours`` hourly steps from 2021-08-26T00 and ``nx`` columns from
     ``lon0``. Latitudes run north to south, centres ``34.875 .. 15.125``; longitude centres are
     ``lon0 + 0.125 + 0.25 * i``. The value is ``100000 + 50 sin(lat) cos(lon) + 10 t`` (degrees), and rows 0-9
     and columns 0-9 are NaN (``nan_box=False`` leaves every cell valid). That corner is 2.5 degrees, far less
     than one web tile at zoom 3 (45 degrees), so it never blanks a whole tile; a test that needs an all-fill
-    tile blanks more columns itself.
+    tile blanks more columns itself. ``chunks`` is the chunk shape of the variable (default ``(1, 40, 50)``).
     """
     import zarr
 
@@ -792,7 +814,7 @@ def era5_box_store(path, hours=6, lon0=-100.0, nx=100, nan_box=True):
     v = g.create_array(
         "mean_sea_level_pressure",
         shape=(hours, ny, nx),
-        chunks=(1, 40, min(nx, 50)),
+        chunks=chunks or (1, 40, min(nx, 50)),
         dtype="f4",
         fill_value=float("nan"),
         dimension_names=("time", "latitude", "longitude"),

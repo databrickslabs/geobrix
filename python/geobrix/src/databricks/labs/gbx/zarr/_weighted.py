@@ -271,6 +271,8 @@ def sample_weighted(
     units: Mapping[int, str],
     engine: str,
     fields: tuple[str, ...] = STATE,
+    second: np.ndarray | None = None,
+    whole: bool = True,
 ) -> Iterator[tuple[np.ndarray, np.ndarray, dict[str, dict[str, np.ndarray]]]]:
     """Read the cells of ``w`` and fold each read batch to partial state.
 
@@ -284,6 +286,12 @@ def sample_weighted(
     ``n_keys`` is the count of keys when they are ``0 .. n_keys - 1`` (checked), or ``None`` for any int64 keys
     (a Spark task sees the keys of its own partition only). ``fields`` is as in ``partials``. A row with no cell (negative ``uid``) reads nothing: its
     state is no data.
+
+    ``second`` (since 0.6.2; one weight per row of ``w``) is folded as well: ``state[variable]["sum_fv"]`` is the
+    ``sum_wv`` of the same values under that weight (a zone's ``sum`` weighs a cell by its covered share alone, while
+    ``mean`` weighs it by area). ``whole=False`` (since 0.6.2) lets a read batch cut inside a key, which keeps a
+    key of very many cells from becoming one huge batch; the pieces of a key merge as those of a key in several chunks
+    do, so a caller that merges (every one but a task that finishes a key alone) can pass it.
     """
     from databricks.labs.gbx.zarr._sample import _sample_points
 
@@ -292,13 +300,20 @@ def sample_weighted(
         raise ValueError(
             f"a key lies outside 0..{n_keys - 1}. Fix: number the keys from 0 and pass n_keys as their count."
         )
+    if second is not None:
+        second = np.asarray(second, dtype=np.float64)
+        if second.shape != key.shape:
+            raise ValueError(
+                f"second has {second.size} weights but w has {key.size} rows. "
+                "Fix: pass one second weight per weighted cell."
+            )
     uid = np.asarray(w.uid, dtype=np.int64)
     skip = len(cfg.dim_columns) + len(
         cfg.at_columns
     )  # the variable columns follow the dimension columns
     at = None if w.at is None else np.asarray(w.at, dtype=np.int64)
     for idx, extra in _sample_points(
-        cfg, units, uid, w.row, w.col, engine, keys=key, at=at
+        cfg, units, uid, w.row, w.col, engine, keys=key if whole else None, at=at
     ):
         first = int(uid[idx[0]])
         here, start = (cfg, 0) if first < 0 else (cfg.slab(first), 0)
@@ -314,13 +329,13 @@ def sample_weighted(
             np.asarray(w.weight)[rows],
             uid[rows],
         )
-        state = {
-            name: partials(
-                _values_of(extra.column(skip + j), rows.size, here.n_steps),
-                part,
-                local_keys.size,
-                fields,
-            )
-            for j, name in enumerate(cfg.variables)
-        }
+        state = {}
+        for j, name in enumerate(cfg.variables):
+            values = _values_of(extra.column(skip + j), rows.size, here.n_steps)
+            state[name] = partials(values, part, local_keys.size, fields)
+            if second is not None:
+                again = Weighted(part.key, part.row, part.col, second[rows], part.uid)
+                state[name]["sum_fv"] = partials(
+                    values, again, local_keys.size, ("sum_wv",)
+                )["sum_wv"]
         yield local_keys, steps, state

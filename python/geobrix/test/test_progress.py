@@ -883,3 +883,30 @@ def test_an_export_that_names_no_write_lists_the_root_now_and_then(
     P.export_waiting(root, P.WAIT_PUBLISH, "w")
     clock[0] += P.WAIT_LIST_EVERY
     assert "waiting" in status()  # a new wait shows within the interval
+
+
+def test_a_note_from_the_publish_shows_in_the_status_and_is_read_once(tmp_path, capsys):
+    """A note (the window a write lost) is a small file of its own under the root. The status line carries it, and the
+    call that wrote the series prints it into the cell once, then removes it."""
+    import os
+
+    root = str(tmp_path)
+    P.export_started(root, 10, "pmtiles", P.PHASE_ROOT, write="w1")
+    _task_count(root, "w1", "a", 10, 10_000)
+    P.export_note(root, "the window retain=2 lost to retain=3", "w1")
+    status = P.series_status(root, now=lambda: time.time())
+    assert status().endswith(". Note: the window retain=2 lost to retain=3")
+    P.say_notes(root)
+    assert "the window retain=2 lost to retain=3" in capsys.readouterr().out
+    assert not [n for n in os.listdir(root) if n.startswith(P.NOTE)]
+    P.say_notes(root)
+    assert capsys.readouterr().out == ""
+
+
+def test_a_note_of_an_earlier_export_is_not_shown_by_the_next(tmp_path):
+    import os
+
+    root = str(tmp_path)
+    P.export_note(root, "old", "w0")
+    P.export_started(root, 10, "pmtiles")
+    assert not [n for n in os.listdir(root) if n.startswith(P.NOTE)]

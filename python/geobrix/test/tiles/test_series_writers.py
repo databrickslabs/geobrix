@@ -2506,3 +2506,58 @@ def test_a_write_waiting_for_its_own_late_file_says_so(tmp_path, monkeypatch):
     monkeypatch.undo()
     assert said == [progress.WAIT_FILES, None]
     assert not [n for n in os.listdir(root) if n.startswith(progress.WAITING)]
+
+
+def test_the_waiting_mark_is_gone_once_the_wait_ends_not_when_the_publish_exits(
+    tmp_path, monkeypatch
+):
+    """The write waited for its own late file, then found it. The catalog and the sweep that follow are no wait: the
+    export's status must not say "waiting" while they run."""
+    from databricks.labs.gbx import progress
+
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0])))])
+    w = _whole(root)
+    msg = w.write(iter(steps([3])))
+    hidden = os.path.join(str(root), "20260601T03Z.pmtiles")
+    real_exists = os.path.exists
+    looks = []
+
+    def late(p):
+        if str(p) == hidden:
+            looks.append(1)
+            return len(looks) > 2 and real_exists(p)
+        return real_exists(p)
+
+    marks = []
+    real_finish = S._Publish.finish
+
+    def finish(self):
+        marks.append([n for n in os.listdir(root) if n.startswith(progress.WAITING)])
+        return real_finish(self)
+
+    _hide_from_listing(monkeypatch, root, ["20260601T03Z.pmtiles"])
+    monkeypatch.setattr(os.path, "exists", late)
+    monkeypatch.setattr(S._Publish, "finish", finish)
+    w.commit([msg])
+    monkeypatch.undo()
+    assert looks and marks == [[]]
+
+
+def test_a_publish_that_keeps_waiting_keeps_its_mark_fresh(tmp_path, monkeypatch):
+    """Each back-off touches the mark, so a live write is never taken for a dead one by its age."""
+    from databricks.labs.gbx import progress
+
+    s = S.Settings(layout="pmtiles", kind="utc", unit="hour")
+    p = S._Publish(str(tmp_path), s, {}, {}, None, 8, "aaaaaaaaaaaa")
+    monkeypatch.setattr(S, "_back_off", lambda k: k + 1)
+    path = os.path.join(str(tmp_path), f"{progress.WAITING}aaaaaaaaaaaa.json")
+    p.wait(S._WAIT_PUBLISH)
+    old = time.time() - progress.WAIT_STALE_AFTER - 60
+    os.utime(path, (old, old))
+    p.wait(S._WAIT_PUBLISH)  # the same wait, one back-off later
+    assert time.time() - os.path.getmtime(path) < 30
+    assert progress._live_wait(path)
+    p.done_waiting()
+    assert not os.path.exists(path)

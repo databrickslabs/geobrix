@@ -907,3 +907,22 @@ def test_deleting_a_step_never_follows_a_link_out_of_the_root(tmp_path):
     os.symlink(outside, S.step_path(str(root), s, tok))
     S._delete_steps(str(root), s, [tok, "../outside"])
     assert outside.read_bytes() == b"keep"
+
+
+def test_the_lost_window_reaches_the_export_status(tmp_path):
+    """The warning is also a note under the root, which the export's status and the writing call read: the writer runs
+    on the cluster, where its log is not the notebook's."""
+    from databricks.labs.gbx import progress
+
+    s = settings()
+    root = str(tmp_path)
+    publish(tmp_path, s, dict(archive(tmp_path, v, s) for v in H[:5]))
+    x = S._Publish(root, s, BASE, {}, 2, 8, "aaaaaaaaaaaa")
+    y = S._Publish(root, s, BASE, {}, 3, 8, "bbbbbbbbbbbb")
+    y.by = "z" * 32
+    for _ in range(3):
+        for p in (x, y):
+            p.rounds()
+    notes = [n for n in os.listdir(root) if n.startswith(progress.NOTE)]
+    assert notes == [f"{progress.NOTE}aaaaaaaaaaaa.json"]
+    assert "retain=3 applies" in json.load(open(tmp_path / notes[0]))["note"]

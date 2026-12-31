@@ -273,6 +273,8 @@ def _series_frame(
 #: An overwrite clears the old series first. A Volume deletes about 27 files a second on one node (8 or 32 threads gave the
 #: same, and a rename costs as much as a delete), so a series of thousands of steps would clear for minutes before its first
 #: archive. From this many old steps the clear is a Spark job: each task removes a share, on its own node.
+#: A pool of 16 removes in each task did not help: 8,761 steps cleared in 2 min 14 s (128 tasks), inside the 85 s to 2.7 min
+#: of one remove at a time. A Volume answers a directory of thousands of entries at its own rate, whatever is in flight.
 _PARALLEL_CLEAR_MIN = 1000
 
 
@@ -326,6 +328,8 @@ def _clear_old_steps(
 
             import pyarrow as pa
 
+            # one remove after another in a task: a pool of 16 in each task gave no gain on a Volume (it answers a
+            # directory of thousands of entries at about the same rate whatever the number of calls in flight)
             for batch in batches:
                 gone = 0
                 for name in batch.column(0).to_pylist():
@@ -337,8 +341,14 @@ def _clear_old_steps(
                         pass
                 yield pa.RecordBatch.from_pydict({"gone": [gone]})
 
+        from databricks.labs.gbx import progress
+
         frame = spark.createDataFrame([(n,) for n in names], "name string")
-        rows = frame.repartition(parts).mapInArrow(remove, "gone long").collect()
+        with progress.step(
+            f"Clearing the {len(names):,} steps of the old series", beat=30
+        ) as st:
+            rows = frame.repartition(parts).mapInArrow(remove, "gone long").collect()
+            st.note(f"{sum(r['gone'] for r in rows):,} removed")
         return sum(r["gone"] for r in rows)
     except Exception:  # noqa: BLE001 - the writer clears the root itself
         return 0
@@ -365,6 +375,12 @@ def _write_series(
     for key, value in opts.items():
         writer = writer.option(key, str(value))
     writer.save(path)
+    from databricks.labs.gbx import progress
+    from databricks.labs.gbx.ds._listing import to_local_path
+
+    progress.say_notes(
+        to_local_path(path).rstrip("/")
+    )  # what the publish left for the user (a window that lost)
     return path
 
 

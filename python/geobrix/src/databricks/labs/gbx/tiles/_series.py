@@ -1227,6 +1227,7 @@ class _Publish:
             unseen = self.own - set(self.steps) - rec.deleted
             if same and not unseen:
                 if self._settled(found):
+                    self.done_waiting()  # the wait is over: what follows is work
                     return
                 self.unsettled += 1
                 if self.unsettled >= self.attempts:
@@ -1361,12 +1362,20 @@ class _Publish:
         ):
             return
         self.told = True
-        _log.warning(
-            "tile series: the window %s this write named for %s was set at the same time as %s by another write, which "
-            "takes precedence, so %s applies, to both writes. Fix: write again with the window you want once the "
-            "other write is done",
-            _window_text(self.asked), self.root, _window_text(applied), _window_text(applied),
-        )  # fmt: skip
+        text = (
+            f"tile series: the window {_window_text(self.asked)} this write named for {self.root} was set at the same "
+            f"time as {_window_text(applied)} by another write, which takes precedence, so {_window_text(applied)} "
+            "applies, to both writes. Fix: write again with the window you want once the other write is done"
+        )
+        _log.warning("%s", text)
+        # the writer runs on the cluster, where this log is not the notebook's: the export's status and the call that
+        # wrote the series read the note from the root (see ``progress.export_note``)
+        try:
+            from databricks.labs.gbx import progress
+
+            progress.export_note(self.root, text, self.write_id)
+        except Exception:  # noqa: BLE001 - a note is a courtesy
+            pass
 
     def _settled(self, found: Dict[str, dict]) -> bool:
         """No step showed up since the round's listing (the settle check lists the names only: no stat, no open)."""
@@ -1410,10 +1419,14 @@ class _Publish:
         if self.waiting != reason:
             self.waiting = reason
             _say_waiting(self.root, reason, self.write_id)
+        else:  # still waiting: the mark's age is the time since this look, so a live write is never taken for a dead one
+            _touch_waiting(self.root, self.write_id)
         self.k = _back_off(self.k)
 
     def done_waiting(self) -> None:
+        """The wait is over: remove the mark, so the status stops saying so."""
         if self.waiting:
+            self.waiting = ""
             _say_waiting(self.root, None, self.write_id)
 
 
@@ -1431,6 +1444,12 @@ def _say_waiting(root: str, reason: Optional[str], write: Optional[str]) -> None
         progress.export_waiting(root, text, write)
     except OSError:  # a status is a courtesy: never stop the write
         pass
+
+
+def _touch_waiting(root: str, write: Optional[str]) -> None:
+    from databricks.labs.gbx import progress
+
+    progress.export_waiting_refresh(root, write)
 
 
 _UNSEEN = "unseen"  # in a record entry: when a publish first kept the step with no file to show for it

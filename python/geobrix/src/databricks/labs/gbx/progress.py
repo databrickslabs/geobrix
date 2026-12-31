@@ -47,6 +47,7 @@ __all__ = [
     "export_started",
     "export_phase",
     "export_finished",
+    "say_notes",
 ]
 
 _clock = time.monotonic  # replaced in tests
@@ -482,6 +483,11 @@ def export_started(
             WAITING
         ):  # the mark of a write that was killed while it waited
             _live_wait(os.path.join(root, n))
+        elif n.startswith(NOTE):  # a note of an earlier export
+            try:
+                os.remove(os.path.join(root, n))
+            except OSError:
+                pass
     held = sorted(n for n in names if not n.startswith("."))
     now = time.time()
     doc = {
@@ -542,6 +548,57 @@ def export_waiting(
         json.dump({"for": str(reason)}, fh)
 
 
+def export_waiting_refresh(root: str, write: Optional[str] = None) -> None:
+    """Touch the mark of the write that goes on waiting, so its age says how long since it last looked, not how long
+    since it first waited: a live write is never taken for a dead one (see :func:`_live_wait`).
+    """
+    try:
+        os.utime(os.path.join(root, f"{WAITING}{write or 'write'}.json"))
+    except OSError:  # a status is a courtesy
+        pass
+
+
+NOTE = ".gbx-export-note."  # ``.gbx-export-note.{write id}.json``: something the user should know about a write
+
+
+def export_note(root: str, text: str, write: Optional[str] = None) -> None:
+    """Leave a note under ``root`` for the user: the export's status line carries it, and the call that wrote the series
+    prints it into the cell (:func:`say_notes`). The writer runs on the cluster, where its log is not the notebook's, so a
+    note is a small file of its own, like the waiting mark."""
+    try:
+        with open(os.path.join(root, f"{NOTE}{write or 'write'}.json"), "w") as fh:
+            json.dump({"note": str(text)}, fh)
+    except OSError:  # a note is a courtesy: never stop the write
+        pass
+
+
+def _read_notes(root: str, names: Optional[list] = None) -> list:
+    notes = []
+    for n in names if names is not None else _waiting_names(root):
+        if not n.startswith(NOTE):
+            continue
+        try:
+            with open(os.path.join(root, n)) as fh:
+                notes.append(str(json.load(fh).get("note") or ""))
+        except (OSError, ValueError):
+            continue
+    return [x for x in notes if x]
+
+
+def say_notes(root: str) -> None:
+    """Print the notes under ``root`` in the cell, once, and remove them. The series writers' callers run this after a
+    write."""
+    names = _waiting_names(root)
+    for text in _read_notes(root, names):
+        _say(f"... {text}")
+    for n in names:
+        if n.startswith(NOTE):
+            try:
+                os.remove(os.path.join(root, n))
+            except OSError:
+                pass
+
+
 WAIT_STALE_AFTER = 900.0  # a publish waits ten minutes at most (``_series.CHANGE_WAIT``): a mark older than that, and a margin for clocks, has no write behind it
 WAIT_LIST_EVERY = 15.0  # seconds between the status's listings of the root for the marks of waiting writes
 
@@ -561,8 +618,9 @@ def _live_wait(path: str) -> bool:
 
 
 def _waiting_names(root: str) -> list:
+    """The marks under ``root``: the waiting files and the notes (one listing for both)."""
     try:
-        return [n for n in os.listdir(root) if n.startswith(WAITING)]
+        return [n for n in os.listdir(root) if n.startswith((WAITING, NOTE))]
     except OSError:
         return []
 
@@ -578,6 +636,8 @@ def _waiting_for(
     elif names is None:
         names = _waiting_names(root)
     for n in names:
+        if not n.startswith(WAITING):
+            continue
         path = os.path.join(root, n)
         if not _live_wait(path):
             continue
@@ -681,7 +741,12 @@ def series_status(root: str, now: Callable[[], float] = time.time) -> Callable[[
 
     def status() -> str:
         rec = read_export(root)
-        return count.text(rec) if rec is not None else ""
+        if rec is None:
+            return ""
+        text = count.text(rec)
+        write = rec.get("write")
+        names = [f"{NOTE}{write}.json"] if write else count.wait_names
+        return text + "".join(f". Note: {x}" for x in _read_notes(root, names or []))
 
     return status
 

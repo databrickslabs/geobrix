@@ -153,6 +153,31 @@ Each notebook says what it needs from the one before. `config_nb` holds the shar
 - **pgRouting in Lakebase.** `pgr_edges` (884,263 edges) syncs to Lakebase in 54 s. A 50 by 50 many-to-many `pgr_dijkstraCost` takes 19 s, against 16 s for the batch routine (scipy Dijkstra). The 2,500 costs agree exactly.
 - **Terms.** Every table of the notebook derives from OpenStreetMap through Overture. So `edges`, `nodes`, `turns`, `tt_cell_site`, `pgr_edges` and its Lakebase copy stay in your schema and project.
 
+### 09a — The simulation inputs and their calibration
+
+- **What it does.** It builds the inputs of the simulation once and fits two numbers to TPIMS. Part 9 reads both. Run it again when Parts 1 to 8 change.
+- **Inputs.** There are 1,883,711 rows of trips a day, 884,263 road edges, the load already at the sites, the weather and the general traffic. Every trip gets a shortest path over the real edges. That is 494,328 paths of 108 million steps, one byte each, built in 64 tasks in 261 s.
+- **Two inventories.** Arms A2 to A4 see 2,175 resolved sites: 503 DC, 1,404 level 2, 175 public parking and 93 truck stops. Arms A0 and A1 see 1,919 records of one source, as that source lists them.
+- **Through trucks.** The FAF5 assignment of 2022 counts combination trucks at the links of the 17 points of entry. Where it counts more than the demand crosses, 7,002 through trips a day are added.
+- **Trips that cannot start.** 108,822 of 1,890,366 trips (5.8%) begin in a cell with no road node within 2 km. They are counted and not simulated.
+- **Calibration.** Four days of arm A3, with no load at the sites, fit the share of its driving limit that a long-haul truck has used at the cordon. The fit is 0.6. At the 31 fitting sites the agents then fill 65% of the stalls from 16:00 to 23:00, where TPIMS saw 61%. The load that the agents do not carry is 54% of the occupancy profile.
+- **A limit.** The evening build-up is not fitted. A day that starts with empty lots cannot show it, and no mean share reproduces it.
+- **Runtime.** The inputs take 6 minutes when they are not on the Volume. The four calibration days run at once and take 21 minutes. A run with the inputs stored took 23 minutes.
+
+### 09 — The simulation
+
+- **What it does.** Trucks and electric cars drive the road network for a day, 770,004 trips, and choose a place to stop. Five arms differ in what the driver sees and how the driver chooses. A0 and A2 go to the nearest site. A1 and A3 choose by detour and wait, and hold a place on the way. A4 is the best assignment of all drivers who need a site at once.
+- **Calibration.** It reads the fit of Part 9a and prints where it came from. `SIM_SIZE = "full"` runs the replicates that give intervals, and fits the calibration again.
+- **Runtime.** With the inputs and the calibration stored it took 35 minutes. The eight runs go out at once, and the longest day took 30 minutes. The calibrated cordon share puts up to 66,000 vehicles on the road at once.
+- **Choosing by cost.** On the resolved inventory (A2 to A3) it cuts the vehicles left without a place from 32,164 to 19,868. The mean wait falls from 24.9 to 0.3 minutes. The 95th percentile wait falls from 90 minutes to zero.
+- **The resolved inventory.** It helps less than the rule. With the nearest-site rule (A0 to A2) it removes 5,834 of 37,998 vehicles without a place. With the aware rule (A1 to A3) it removes 5,741 of 25,609.
+- **The system optimum** is no better than the aware rule: 19,910 vehicles without a place against 19,868.
+- **One replicate.** Each arm ran once, so the intervals have no width.
+- **Where it misses.** The sites held out of the calibration correlate -0.28 with TPIMS from the agents alone, and -0.10 with the calibrated rest of the load. The plain mean of the fitting sites gets +0.57. The simulation fills lots about as much as TPIMS saw, but not at the right sites or hours.
+- **Fast chargers** are used 23.7% of the day against the 16.2% that Part 7 took. The cause was not found.
+- **Trips at the cap.** 20,451 trips a run (2.7%) end at the trip cap, and none get stuck.
+- **Checks that agree.** Public parking is 92% full at the peak against the 94% of IDOT, which follows from the calibrated load. Interstate trucks total 103% of HPMS at 11 held-out sections, but the sections do not correlate (-0.43).
+
 ## Labelling
 
 You label the resolution audit yourself, and a customer labels their own with the same tool. `chicago.labeller` writes a self-contained labeller page to your Volume (set `LABEL_UI = True` to show it in the notebook). It shows one pair at a time (match, not a match or unsure), and **Download CSV** saves your labels in your browser. Upload the CSV to the `labels` folder of the Volume with the Catalog Explorer upload, and run notebook 02 again. It ingests every file of the folder into `audit_labels`.

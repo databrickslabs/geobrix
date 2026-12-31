@@ -485,3 +485,74 @@ def test_a_filter_regex_matching_nothing_plans_and_reads_nothing(tree):
     assert list(reader.partitions()) == []
     assert list(reader.read(InputPartition(None))) == []
     assert list(reader.read(None)) == []
+
+
+# --- directories listed in parallel (threads > 1) --------------------------------------------------------------------
+
+
+@pytest.fixture
+def deep(tmp_path):
+    """A tree of 5 x 6 folders with a file or two in each, a hidden folder and an underscore file."""
+    for i in range(5):
+        for j in range(6):
+            d = tmp_path / f"d{i}" / f"e{j}"
+            d.mkdir(parents=True)
+            (d / "f1").write_bytes(b"1")
+            (d / "f2.tif").write_bytes(b"2")
+    (tmp_path / ".hid").mkdir()
+    (tmp_path / ".hid" / "x").write_bytes(b"x")
+    (tmp_path / "_us").write_bytes(b"u")
+    (tmp_path / "d0" / ".dot").write_bytes(b"d")
+    return tmp_path
+
+
+def _walk_listing(root, skip):
+    out = []
+    for base, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if not skip(d)]
+        out += [os.path.join(base, n) for n in names if not skip(n)]
+    return sorted(out)
+
+
+@pytest.mark.parametrize("threads", [2, 8, 32])
+def test_a_parallel_listing_equals_the_serial_walk(deep, threads):
+    dot = lambda name: name.startswith(".")  # noqa: E731
+    got = _listing.list_files(
+        str(deep), skip=dot, threads=threads, raise_on_empty=False
+    )
+    assert got == _walk_listing(str(deep), dot)
+    assert any(
+        os.path.basename(p) == "_us" for p in got
+    )  # a custom skip is only what it says
+    hidden = _listing.list_files(str(deep), skip_hidden=True, threads=threads)
+    assert hidden == _listing.list_files(str(deep), skip_hidden=True)
+    pattern = _listing.list_files(str(deep), filter_regex=r".*\.tif$", threads=threads)
+    assert pattern == _listing.list_files(str(deep), filter_regex=r".*\.tif$")
+
+
+def test_a_parallel_listing_reads_directories_at_the_same_time(deep, monkeypatch):
+    """Four directory reads in flight at once: a barrier that only opens when they are, no clock."""
+    import threading
+
+    gate = threading.Barrier(4, timeout=10)
+    real = os.scandir
+    first = []
+
+    def scandir(path):
+        if (
+            path != str(deep) and len(first) < 4
+        ):  # the first four reads below the root meet; the rest go through
+            first.append(path)
+            gate.wait()
+        return real(path)
+
+    monkeypatch.setattr(_listing.os, "scandir", scandir)
+    got = _listing.list_files(str(deep), threads=16)
+    assert len(got) == len(_listing.list_files(str(deep))) and len(first) == 4
+
+
+def test_a_missing_folder_lists_nothing_in_parallel(tmp_path):
+    assert (
+        _listing.list_files(str(tmp_path / "nope"), threads=8, raise_on_empty=False)
+        == []
+    )

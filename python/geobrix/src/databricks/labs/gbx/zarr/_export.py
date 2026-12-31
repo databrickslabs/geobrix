@@ -44,9 +44,11 @@ from __future__ import annotations
 import contextlib
 import heapq
 import json
+import logging
 import math
 import os
 import shutil
+import time
 import uuid
 import warnings
 from dataclasses import dataclass
@@ -56,7 +58,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 from databricks.labs.gbx.core._retry import _retry_transient
-from databricks.labs.gbx.ds._listing import to_local_path
+from databricks.labs.gbx.ds._listing import list_files, to_local_path
 from databricks.labs.gbx.zarr import _manifest as M
 from databricks.labs.gbx.zarr._access import (
     FUSE,
@@ -700,8 +702,13 @@ def _geozarr_attributes(src, geozarr) -> dict[str, dict]:
     return geo
 
 
+_LOG = logging.getLogger(__name__)
+
 # --- the zip snapshot -------------------------------------------------------------------
 
+# ``b"".join`` of the parts of an object holds the parts and the joined bytes together, so the byte gate counts
+# such an entry twice
+_JOIN_FACTOR = 2
 _DOC_NAMES = frozenset({"zarr.json", ".zarray", ".zgroup", ".zattrs", ".zmetadata"})
 
 
@@ -764,27 +771,43 @@ def _table_entries(src, units: list[dict], stores: list) -> list[tuple]:
 
         if u["size"] <= _zip.INLINE:
             out.append(
-                (name, _zip.Sized(u["size"], lambda parts=parts: b"".join(parts())))
+                (
+                    name,
+                    _zip.Sized(
+                        _JOIN_FACTOR * u["size"],
+                        lambda parts=parts: b"".join(parts()),
+                    ),
+                )
             )
         else:
             out.append((name, _zip.Streamed(u["size"], parts)))
     return out
 
 
-def _plain_entries(root: str):
-    """``(name, reader)`` for each object file of the plain store at ``root`` in key order, as a generator (a
-    file is looked at as it is written). The documents are the zip's own, and a name that starts with a dot
-    (a scratch directory, a lock) is not part of the store."""
+def _plain_entries(root: str, timings: dict | None = None):
+    """``(name, reader)`` for each object file of the plain store at ``root`` in key order, as a generator. The
+    folders are listed on a pool through ``ds/_listing`` (on a Volume a folder read costs about 25 ms, so a
+    store of hundreds of chunk folders took seconds to list one after another), then the keys are sorted as
+    before. The documents are the zip's own, and a name that starts with a dot (a scratch directory, a lock) is
+    not part of the store. ``timings`` gets ``list_s``, the time of the listing."""
     from databricks.labs.gbx.zarr import _zip
 
-    keys = []
-    for folder, dirs, names in os.walk(root):
-        dirs[:] = [d for d in dirs if not d.startswith(".")]
-        for name in names:
-            if name not in _DOC_NAMES and not name.startswith("."):
-                rel = os.path.relpath(os.path.join(folder, name), root)
-                keys.append(rel.replace(os.sep, "/"))
-    for key in sorted(keys):
+    t0 = time.perf_counter()
+    found = list_files(
+        root,
+        recursive=True,
+        raise_on_empty=False,
+        skip=lambda name: name.startswith("."),
+        threads=_zip.READ_THREADS,
+    )
+    keys = sorted(
+        os.path.relpath(f, root).replace(os.sep, "/")
+        for f in found
+        if os.path.basename(f) not in _DOC_NAMES
+    )
+    if timings is not None:
+        timings["list_s"] = round(time.perf_counter() - t0, 3)
+    for key in keys:
         yield key, _zip.local_entry(os.path.join(root, *key.split("/")))
 
 
@@ -824,8 +847,11 @@ def _zip_export(spark, source: str, to: str, path: str, version_as_of, geozarr) 
     from databricks.labs.gbx.zarr._read import _open_source, store_documents
 
     stores: list = []
+    t_start = time.perf_counter()
+    timings: dict = {}
     try:
-        if classify_source(source) == "table":
+        is_table = classify_source(source) == "table"
+        if is_table:
             props, src = _open_version(spark, source, version_as_of)
             units = _version_units(spark, source, props, src)
             blocked = sorted(
@@ -840,7 +866,9 @@ def _zip_export(spark, source: str, to: str, path: str, version_as_of, geozarr) 
                 )
             geo = _geozarr_attributes(src, geozarr)
             docs = _documents(src.metas, geo)
+            t_list = time.perf_counter()
             objects = iter(_table_entries(src, units, stores))
+            timings["list_s"] = round(time.perf_counter() - t_list, 3)
         else:
             src = _open_source(spark, source, "path", version_as_of, None)
             here = os.path.realpath(os.path.dirname(path) or ".")
@@ -851,7 +879,7 @@ def _zip_export(spark, source: str, to: str, path: str, version_as_of, geozarr) 
                 )
             geo = _geozarr_attributes(src, geozarr)
             docs = _documents(store_documents(dict(src.metas)), geo)
-            objects = _plain_entries(src.root)
+            objects = _plain_entries(src.root, timings)
         entries = itertools.chain(objects, _document_entries(docs))
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         try:
@@ -862,16 +890,31 @@ def _zip_export(spark, source: str, to: str, path: str, version_as_of, geozarr) 
             raise ValueError(
                 f"{to} exists. Fix: pass a new path; a snapshot is never overwritten."
             ) from exc
+        # a table's entries are made above, so its listing is inside this stretch; a path's is lazy, inside the write
+        opened = time.perf_counter() - t_start
+        timings["open_s"] = round(opened - (timings["list_s"] if is_table else 0.0), 3)
         try:
             with raw:
-                entries_n, size = _zip.write_zip(raw, entries)
+                entries_n, size = _zip.write_zip(raw, entries, timings=timings)
         except BaseException as exc:
             _remove_partial(path, to, exc)
             raise
     finally:
         for store in stores:
             store.close()
-    return {"path": to, "entries": entries_n, "bytes": size}
+    timings["total_s"] = round(time.perf_counter() - t_start, 3)
+    _LOG.info(
+        "zip export %s: %d entries, %d bytes; open %.2fs, list %.2fs, read wait %.2fs, write %.2fs, total %.2fs",
+        to,
+        entries_n,
+        size,
+        timings.get("open_s", 0.0),
+        timings.get("list_s", 0.0),
+        timings.get("read_wait_s", 0.0),
+        timings.get("write_s", 0.0),
+        timings["total_s"],
+    )
+    return {"path": to, "entries": entries_n, "bytes": size, "seconds": timings}
 
 
 @overload
@@ -982,7 +1025,7 @@ def gbx_zarr_export(
     consolidated metadata in the root ``zarr.json``, which is the last entry. ``zarr.storage.ZipStore`` opens
     the file, and GDAL opens it as ``ZARR:"/vsizip/<to>"``, in place; a snapshot of one file is a single value
     to share, to keep as a row of a ``FILE`` table or to put on a Volume. It returns
-    ``{"path": to, "entries": n, "bytes": b}`` (``bytes`` is the content, before the zip's own headers).
+    ``{"path": to, "entries": n, "bytes": b, "seconds": {...}}`` (``bytes`` is the content, before the zip's own headers; ``seconds`` has ``open_s``, ``list_s``, ``read_wait_s``, ``write_s`` and ``total_s``, also logged at INFO).
     The driver writes the file as one sequential stream with no seek, so it suits a Volume, and a thread
     pool reads the next objects while one is written; the speed is that of one writer, not of the cluster.
     A failure, or ``geozarr=True`` for a Zarr v2 store (``ValueError``), leaves no file. **On a SQL

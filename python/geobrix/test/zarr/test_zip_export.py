@@ -328,11 +328,13 @@ def test_a_zip_holds_what_a_copy_holds(
             z.namelist()
         ) == len(set(z.namelist()))
     assert zipped == _files(copy)
+    seconds = got.pop("seconds")
     assert got == {
         "path": out,
         "entries": len(zipped),
         "bytes": sum(map(len, zipped.values())),
     }
+    assert {"open_s", "list_s", "read_wait_s", "write_s", "total_s"} <= set(seconds)
 
 
 def test_a_zip_that_cannot_be_removed_after_a_failure_says_so(
@@ -470,73 +472,54 @@ def _files_dir(tmp_path, sizes):
 
 
 def test_a_local_files_size_check_and_read_run_in_the_pool(tmp_path, monkeypatch):
-    """No serial FUSE stat in the thread that feeds the pool: the entries cost nothing to make, and every stat is a pool thread's."""
+    """No stat in the thread that feeds the pool, and the stats of the files are in flight together: eight meet at a
+    barrier that only opens when they do (24 files, so every group of eight is whole), with no clock.
+    """
     import threading
-    import time
 
     named = _files_dir(tmp_path, [1000] * 24)
     seen = []
     real_fstat, real_stat = os.fstat, os.stat
+    meet = threading.Barrier(8, timeout=10)
 
-    def slow_fstat(fd):
+    def fstat(fd):
         seen.append(threading.current_thread() is threading.main_thread())
-        time.sleep(0.05)
+        meet.wait()
         return real_fstat(fd)
 
-    def slow_stat(*a, **k):
+    def stat(*a, **k):
         seen.append(threading.current_thread() is threading.main_thread())
-        time.sleep(0.05)
         return real_stat(*a, **k)
 
-    monkeypatch.setattr(os, "fstat", slow_fstat)
-    monkeypatch.setattr(os, "stat", slow_stat)
-    t0 = time.perf_counter()
+    monkeypatch.setattr(os, "fstat", fstat)
+    monkeypatch.setattr(os, "stat", stat)
     entries = [(n, _zip.local_entry(p)) for n, p in named]
-    assert (
-        time.perf_counter() - t0 < 0.2 and not seen
-    )  # making an entry looks at nothing
-    t0 = time.perf_counter()
+    assert not seen  # making an entry looks at nothing
     out = io.BytesIO()
     n, _ = _zip.write_zip(NoSeek(out), entries)
-    elapsed = time.perf_counter() - t0
-    assert n == 24 and seen and not any(seen)  # every stat ran on a pool thread
-    assert elapsed < 24 * 0.05 / 3, elapsed  # and they overlapped
-
-
-def _slow_entries(count, delay, state):
-    import threading
-    import time
-
-    lock = threading.Lock()
-
-    def make(i):
-        def read():
-            with lock:
-                state["now"] += 1
-                state["max"] = max(state["max"], state["now"])
-            time.sleep(delay)
-            with lock:
-                state["now"] -= 1
-            return bytes([i]) * 10
-
-        return read
-
-    return [(f"k/{i}", make(i)) for i in range(count)]
+    assert (
+        n == 24 and len(seen) >= 24 and not any(seen)
+    )  # every stat ran on a pool thread, 8 at a time
 
 
 def test_reads_overlap_under_the_smallest_budget(monkeypatch):
-    """Serverless's budget is 64 MiB: the read-ahead keeps its floor of entries and the pool its threads."""
-    import time
+    """Serverless's budget is 64 MiB: the entry floor still lets four reads meet at a barrier (no clock)."""
+    import threading
 
     from databricks.labs.gbx.zarr import _read
 
     monkeypatch.setattr(_read, "_budget_bytes", lambda: 64 << 20)
-    state = {"now": 0, "max": 0}
-    t0 = time.perf_counter()
-    n, _ = _zip.write_zip(NoSeek(io.BytesIO()), _slow_entries(32, 0.1, state))
-    elapsed = time.perf_counter() - t0
-    assert n == 32 and state["max"] >= _zip.MIN_AHEAD, state
-    assert elapsed < 32 * 0.1 / 3, elapsed
+    meet = threading.Barrier(_zip.MIN_AHEAD, timeout=10)
+
+    def make(i):
+        def read():
+            meet.wait()  # opens only when MIN_AHEAD reads are in flight at once
+            return bytes([i]) * 10
+
+        return (f"k/{i}", read)
+
+    n, _ = _zip.write_zip(NoSeek(io.BytesIO()), [make(i) for i in range(32)])
+    assert n == 32
 
 
 def test_bytes_held_follow_the_real_sizes_and_never_deadlock(monkeypatch):
@@ -572,29 +555,26 @@ def test_bytes_held_follow_the_real_sizes_and_never_deadlock(monkeypatch):
 
 
 def test_a_large_streamed_object_reads_while_the_previous_part_is_written():
-    import time
+    """The second part is being read while the first is written: the sink waits for the reader's event (serial code
+    never sets it during the write, and the wait times out)."""
+    import threading
 
-    class SlowSink(NoSeek):
+    read_second = threading.Event()
+    saw = []
+
+    class Sink(NoSeek):
         def write(self, b):
-            if (
-                len(b) == 100
-            ):  # a part of the object, not a header or the central directory
-                time.sleep(0.05)
+            if len(b) == 100 and not saw:  # the first part
+                saw.append(read_second.wait(5))
             return len(b)
 
-    _zip._byte_limit()  # the first call imports the reader module: not part of the timing
-
     def parts():
-        for _ in range(8):
-            time.sleep(0.05)
-            yield b"x" * 100
+        yield b"x" * 100
+        read_second.set()  # runs on the reader thread, while the first part is being written
+        yield b"x" * 100
 
-    t0 = time.perf_counter()
-    _zip.write_zip(SlowSink(io.BytesIO()), [("big", _zip.Streamed(800, parts))])
-    elapsed = time.perf_counter() - t0
-    assert (
-        elapsed < 0.65
-    ), elapsed  # serial would be 0.8 s: the read of part n + 1 overlaps the write of part n
+    _zip.write_zip(Sink(io.BytesIO()), [("big", _zip.Streamed(200, parts))])
+    assert saw == [True]
 
 
 def test_an_error_in_a_streamed_part_reaches_the_caller_and_nothing_hangs():
@@ -645,3 +625,66 @@ def test_a_zip_to_a_dbfs_or_remote_target_says_where_a_snapshot_goes(
     for to in ("/dbfs/FileStore/x.zip", "s3://bucket/x.zip"):
         with pytest.raises(ValueError, match=r"Volume.*Fix:|Fix:.*Volume"):
             gbx_zarr_export(spark_delta, pyr, to, method="zip")
+
+
+def test_the_zip_bytes_of_every_kind_of_entry_do_not_depend_on_how_it_is_read(
+    tmp_path, monkeypatch
+):
+    """A path, a plain callable, a Sized and a Streamed, large and small, in one zip: the same bytes on 1, 4 and 32
+    threads and from a plain serial writer."""
+    monkeypatch.setattr(_zip, "INLINE", 600)
+    named = _files_dir(tmp_path, [10, 1000, 300, 5000, 0, 599, 601])
+    blob = bytes(range(256)) * 9
+
+    def entries():
+        out = [(n, _zip.local_entry(p)) for n, p in named]
+        out += [("call/a", lambda: b"alpha"), ("call/b", lambda: blob[:500])]
+        out += [
+            ("sized/a", _zip.Sized(500, lambda: blob[:500])),
+            ("sized/b", _zip.Sized(3, lambda: b"abc")),
+        ]
+        out += [
+            ("str/a", _zip.Streamed(2304, lambda: iter([blob[:1000], blob[1000:]]))),
+            ("str/b", _zip.Streamed(5, lambda: iter([b"12345"]))),
+        ]
+        return out
+
+    def make(threads):
+        out = io.BytesIO()
+        _zip.write_zip(NoSeek(out), entries(), threads=threads)
+        return out.getvalue()
+
+    ref = io.BytesIO()
+    with zipfile.ZipFile(
+        _zip._Sequential(ref), "w", compression=zipfile.ZIP_STORED, allowZip64=True
+    ) as z:
+        for n, p in named:
+            data = open(p, "rb").read()
+            _zip._put(z, n, (data,), len(data) > _zip.INLINE)
+        _zip._put(z, "call/a", (b"alpha",), False)
+        _zip._put(z, "call/b", (blob[:500],), False)
+        _zip._put(z, "sized/a", (blob[:500],), False)
+        _zip._put(z, "sized/b", (b"abc",), False)
+        _zip._put(z, "str/a", (blob[:1000], blob[1000:]), True)
+        _zip._put(z, "str/b", (b"12345",), True)
+    assert make(1) == make(4) == make(32) == ref.getvalue()
+
+
+@pytest.mark.parametrize("kind", ["managed", "registered_v2"])
+def test_a_table_zip_has_the_same_bytes_on_one_thread_and_many(
+    spark_delta, drop, tmp_path, monkeypatch, kind
+):
+    """The table path (Sized entries read on the pool, Streamed ones part by part) is deterministic across threads."""
+    from test.zarr.test_export import _scenario
+
+    monkeypatch.setattr(
+        _zip, "INLINE", 2000
+    )  # some shards are Sized, the bigger ones Streamed
+    table, _ = _scenario(spark_delta, drop, tmp_path, kind)
+    outs = {}
+    for threads in (1, 32):
+        monkeypatch.setitem(_zip.write_zip.__kwdefaults__, "threads", threads)
+        out = tmp_path / f"t{threads}.zip"
+        gbx_zarr_export(spark_delta, table, str(out), method="zip")
+        outs[threads] = out.read_bytes()
+    assert outs[1] == outs[32]

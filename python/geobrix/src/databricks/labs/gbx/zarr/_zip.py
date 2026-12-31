@@ -26,6 +26,7 @@ from __future__ import annotations
 import io
 import os
 import threading
+import time
 import zipfile
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -252,6 +253,7 @@ def write_zip(
     entries: Iterable[tuple[str, Callable[[], bytes] | Sized | Streamed | str]],
     *,
     threads: int = READ_THREADS,
+    timings: dict | None = None,
 ) -> tuple[int, int]:
     """Write ``entries`` (``(name, reader)`` in the order given) as stored members of a zip; return
     ``(entries written, bytes of their content)``.
@@ -263,6 +265,11 @@ def write_zip(
     ahead on ``threads`` pool threads, within the bytes the memory budget allows; a streamed object's next part
     is read while the current one is written. Entries are always written in the order given. The caller owns
     a stream it passed; on an error nothing is cleaned up here.
+
+    ``timings``, when a dict, gets ``read_wait_s`` (the writer blocked on a pool read: the time the reads are
+    the limit) and ``write_s`` (inside the zip write, which for a streamed object includes waiting for its next
+    part), so a slow export can be told apart by phase. The in-flight entries are at least ``MIN_AHEAD``
+    unless the byte gate holds fewer: on a small budget a few large entries fill it.
     """
     if isinstance(to, (str, os.PathLike)):
         with open(to, "xb") as f:
@@ -270,6 +277,7 @@ def write_zip(
     if getattr(to, "seekable", lambda: False)():
         to = _Sequential(to)
     n = size = 0
+    wait_s = write_s = 0.0
     window = _ahead(threads)
     gate = _ByteGate(_byte_limit())
     source = iter(entries)
@@ -308,7 +316,13 @@ def write_zip(
                 name, reader, fut = ahead.popleft()
                 fill()  # keep the pool busy while this one is written
                 if fut is not None:
-                    data, held = fut.result()
+                    t0 = time.perf_counter()
+                    result = fut.result()
+                    fut = None  # the Future holds its result: let go of it so the bytes are freed with `data`
+                    wait_s += time.perf_counter() - t0
+                    data, held = result
+                    del result
+                    t0 = time.perf_counter()
                     if isinstance(data, _Big):
                         size += _put(
                             z, name, _overlapped(_parts_of(data.path), streamer), True
@@ -317,8 +331,11 @@ def write_zip(
                         size += _put(z, name, (data,), len(data) >= zipfile.ZIP64_LIMIT)
                         del data
                         gate.release(held)
+                    write_s += time.perf_counter() - t0
                 else:
+                    t0 = time.perf_counter()
                     size += _put(z, name, _overlapped(reader.parts(), streamer), True)
+                    write_s += time.perf_counter() - t0
                 n += 1
         except BaseException:
             gate.close()  # a task waiting for room must not outlive the write
@@ -326,4 +343,6 @@ def write_zip(
                 if fut is not None:
                     fut.cancel()
             raise
+    if timings is not None:
+        timings.update(read_wait_s=round(wait_s, 3), write_s=round(write_s, 3))
     return n, size

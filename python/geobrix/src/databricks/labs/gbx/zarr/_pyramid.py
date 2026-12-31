@@ -258,18 +258,10 @@ def resampling_for(variables: list[str], metas: dict, resampling) -> dict[str, s
 
 # --- the plan -------------------------------------------------------------------------
 
-_KEEP = (
-    "nearest",
-    "mode",
-    "min",
-    "max",
-)  # an integer variable's levels keep its dtype and fill
-_PACKING = (
-    "scale_factor",
-    "add_offset",
-    "_Unsigned",
-    "dtype",
-)  # CF decoding that changes the values
+# the methods whose levels of an integer variable keep its dtype and fill
+_KEEP = ("nearest", "mode", "min", "max")
+# the CF attributes whose decoding changes the values
+_PACKING = ("scale_factor", "add_offset", "_Unsigned", "dtype")
 _KEPT_ATTRS = (  # the source attributes a level array keeps
     "units",
     "long_name",
@@ -766,17 +758,14 @@ def plan_pyramid(
 # --- the build ------------------------------------------------------------------------
 
 _MODES = ("create", "append")
-_MIN_STEPS_PER_SHARD = (
-    8  # a shard is cut along time to spread work, but not below this many steps
-)
+# a shard is cut along time to spread work, but not below this many steps
+_MIN_STEPS_PER_SHARD = 8
 _REPORT_DDL = "level STRING, objects BIGINT, bytes BIGINT"
 _REPORT = pa.schema(
     [("level", pa.string()), ("objects", pa.int64()), ("bytes", pa.int64())]
 )
 _GRID_MAPPING = "spatial_ref"
 _COORD_DROP = ("bounds", "coordinates", "grid_mapping", "_FillValue")
-# a test hook: runs on the driver after every object is written, before the documents
-_AFTER_OBJECTS = None
 
 
 @dataclass(frozen=True)
@@ -806,12 +795,10 @@ class _Build:
 
     root: str
     dims: tuple[str, ...]
-    lead: dict[
-        str, np.ndarray
-    ]  # source index of each kept cell along each leading dimension
-    ys: tuple[
-        int, int, bool
-    ]  # the source rows kept: start, stop and whether they run south to north
+    # source index of each kept cell along each leading dimension
+    lead: dict[str, np.ndarray]
+    # the source rows kept: start, stop and whether they run south to north
+    ys: tuple[int, int, bool]
     xs: tuple[int, int, bool]
     src_crs: str
     src_transform: tuple
@@ -820,9 +807,8 @@ class _Build:
     levels: dict[str, Level]
     order: list[str]  # level names, finest first
     arrays: dict[tuple[str, str], _Array]
-    src_dims: dict[
-        str, tuple[str, ...]
-    ]  # per variable, the dimensions of its source array
+    # per variable, the dimensions of its source array
+    src_dims: dict[str, tuple[str, ...]]
     reader: Any  # the source's _read._TaskConfig
     budget: int
 
@@ -830,15 +816,42 @@ class _Build:
 # --- the layout ----------------------------------------------------------------------
 
 
-def _level_cost(plan: PyramidPlan, i: int, v: str) -> int:
-    """Bytes a task holds per cell of one step of level ``i`` of ``v``: for the finest level the source window
-    beside the warped block (about three cells of the variable's width), for a coarser one four finer cells with what
-    ``reduce2x`` holds beside them (``reduce_cost``, measured) and the output."""
+def _source_ratio(plan: PyramidPlan, lv: Level) -> float:
+    """The source cells under one cell of finest level ``lv`` where the source has data (at least 1): the level's
+    extent in the source CRS, in source cells, over the level's cells. A level far coarser than its source (a
+    ``max_zoom`` well below the data's own) reads many source cells for each of its own.
+    """
+    ny, nx = lv.shape
+    t = lv.transform_affine
+    from databricks.labs.gbx.core.crs import get_transformer
+
+    w, s, e, n = get_transformer(lv.crs, plan.src_crs).transform_bounds(
+        t.c, t.f + t.e * ny, t.c + t.a * nx, t.f, densify_pts=21
+    )
+    a, e0 = plan.src_transform[0], plan.src_transform[4]
+    cells = abs((e - w) / a) * abs((n - s) / e0)
+    if not math.isfinite(cells):
+        return 1.0
+    return max(1.0, cells / (ny * nx))
+
+
+def _level_bytes(plan: PyramidPlan, i: int, v: str, cells: int) -> int:
+    """Bytes a task holds for one step of a block of ``cells`` cells of level ``i`` of ``v``. For the finest level,
+    as ``_finest_unit`` counts it: the warped block and its source window, about three cells of the variable's width
+    each (the window is the source cells under the block, never more than the source). For a coarser one, four
+    finer cells with what ``reduce2x`` holds beside them (``reduce_cost``, measured) and the output.
+    """
     dtype = np.dtype(plan.dtypes[v])
     if i == 0:
-        return 3 * max(dtype.itemsize, 4)
+        window = cells
+        if plan.tms != "native":
+            window = min(
+                math.prod(plan.src_shape),
+                math.ceil(cells * _source_ratio(plan, plan.levels[0])),
+            )
+        return 3 * max(dtype.itemsize, 4) * (cells + window)
     m = coarse_method(plan.resampling[v])
-    return 4 * (dtype.itemsize + reduce_cost(m, dtype)) + dtype.itemsize
+    return cells * (4 * (dtype.itemsize + reduce_cost(m, dtype)) + dtype.itemsize)
 
 
 def _fit_block(
@@ -846,17 +859,19 @@ def _fit_block(
 ) -> tuple[int, ...]:
     """The unit block of one array: the automatic shard, cut so one step of it fits ``budget`` (the spatial counts
     halve, in whole chunks, the larger first) and, while there are fewer units than ``slots``, so does the run of
-    steps (not below ``_MIN_STEPS_PER_SHARD``)."""
+    steps (not below ``_MIN_STEPS_PER_SHARD``). A finest-level chunk of a very dense source can still pass the
+    budget; ``_finest_unit`` warps it in strips."""
     n = len(shape)
     count = [max(1, a // c) for a, c in zip(auto, chunks)]
     if n > 2:
         count[0] = min(count[0], max(1, shape[0]))
-    cost = _level_cost(plan, i, v)
 
     def cells() -> int:
         return count[-2] * chunks[-2] * count[-1] * chunks[-1]
 
-    while cells() * cost > budget and (count[-2] > 1 or count[-1] > 1):
+    while _level_bytes(plan, i, v, cells()) > budget and (
+        count[-2] > 1 or count[-1] > 1
+    ):
         d = -2 if count[-2] >= count[-1] else -1
         count[d] = -(-count[d] // 2)
 
@@ -915,11 +930,8 @@ def _arrays(plan, shards, codecs, budget, slots) -> dict[tuple[str, str], _Array
 
     chain = _codec_chain(codecs)
     lead = tuple(len(plan.positions[d]) for d in plan.dims[:-2])
-    dims = (
-        *plan.dims[:-2],
-        "y",
-        "x",
-    )  # a level's own spatial dimensions, whatever the source called them
+    # a level's own spatial dimensions, whatever the source called them
+    dims = (*plan.dims[:-2], "y", "x")
     out = {}
     for i, lv in enumerate(plan.levels):
         geo = _level_geo(lv)
@@ -963,7 +975,7 @@ def _arrays(plan, shards, codecs, budget, slots) -> dict[tuple[str, str], _Array
 # --- coordinates and documents --------------------------------------------------------
 
 
-def _coordinate_arrays(plan, root: str) -> dict[str, tuple[dict, np.ndarray]]:
+def _coordinate_arrays(plan) -> dict[str, tuple[dict, np.ndarray]]:
     """``{path: (document, values)}`` of every coordinate array of the pyramid: ``y`` and ``x`` of each level, the
     grid mapping of a level that has one, and the non-spatial coordinates the source has (its stored values at
     the kept positions, with its CF attributes)."""
@@ -1128,6 +1140,30 @@ def _source_window(b: _Build, lv: Level, y0, y1, x0, x1):
     if r0 >= r1 or c0_ >= c1:
         return None
     return r0, r1, c0_, c1
+
+
+def _strips(b: _Build, lv: Level, y0, y1, x0, x1, width: int):
+    """``[(ya, yb, window)]``: the rows ``[y0, y1)`` of a finest-level block cut so that one step holds at most
+    ``b.budget`` bytes: the whole warped block and, for the largest strip, its cells and its source window, each
+    ``width`` bytes a cell. A strip off the source is left out; a native level is one strip (it is not warped).
+    """
+    if b.native and lv.name == b.order[0]:
+        return [(y0, y1, (y0, y1, x0, x1))]
+    block = (y1 - y0) * (x1 - x0)
+    rows = y1 - y0
+    while True:
+        out, worst = [], 0
+        for ya in range(y0, y1, rows):
+            yb = min(ya + rows, y1)
+            w = _source_window(b, lv, ya, yb, x0, x1)
+            if w is not None:
+                worst = max(
+                    worst, (yb - ya) * (x1 - x0) + (w[1] - w[0]) * (w[3] - w[2])
+                )
+                out.append((ya, yb, w))
+        if rows == 1 or width * (block + worst) <= b.budget:
+            return out
+        rows = -(-rows // 2)
 
 
 def _translation(x, y):
@@ -1345,41 +1381,47 @@ def _finest_unit(b: _Build, u: dict) -> tuple[int, int]:
     lv = b.levels[u["level"]]
     arr = b.arrays[(lv.name, u["var"])]
     (y0, y1), (x0, x1) = u["y"], u["x"]
-    window = _source_window(b, lv, y0, y1, x0, x1)
-    if window is None:
-        return 0, 0
     lead_ranges = [tuple(r) for r in u["lead"]]
     dtype = np.dtype(arr.meta.dtype).newbyteorder("=")
-    r0, r1, c0, c1 = window
-    cells = (r1 - r0) * (c1 - c0) + (y1 - y0) * (x1 - x0)
-    batch = max(1, b.budget // (3 * max(dtype.itemsize, 4) * max(1, cells)))
+    width = 3 * max(dtype.itemsize, 4)
+    strips = _strips(b, lv, y0, y1, x0, x1, width)
+    if not strips:
+        return 0, 0
+    held = (y1 - y0) * (x1 - x0) + max(
+        (yb - ya) * (x1 - x0) + (w[1] - w[0]) * (w[3] - w[2]) for ya, yb, w in strips
+    )
+    batch = max(1, b.budget // (width * held))
     sink = PlainSink(b.root, stream=True)
     reader = _UnitReader(
         b.reader, Unit.from_json(u["read"]) if "read" in u else Unit(arr.path, (), ())
     )
     written, shards = 0, set()
     try:
-        dst_t = lv.transform_affine * _translation(x0, y0)
-        src_t = _translation(c0, r0)
-        src_t = _affine(b.src_transform) * src_t
         for lead_index, pos, rest in _leads(b, arr.var, lead_ranges, batch):
-            block = _read_steps(b, reader, arr.var, arr, pos, rest, window)
-            if b.native and lv.name == b.order[0]:
-                dst = np.full((block.shape[0], y1 - y0, x1 - x0), arr.fill, dtype)
-                dst[:] = block
-            else:
-                dst = np.full((block.shape[0], y1 - y0, x1 - x0), arr.fill, dtype)
+            dst = None
+            for ya, yb, window in strips:
+                block = _read_steps(b, reader, arr.var, arr, pos, rest, window)
+                if dst is None:
+                    dst = np.full((block.shape[0], y1 - y0, x1 - x0), arr.fill, dtype)
+                if b.native and lv.name == b.order[0]:
+                    dst[:] = block
+                    continue
+                part = np.full((block.shape[0], yb - ya, x1 - x0), arr.fill, dtype)
                 reproject(
                     block.astype(dtype, copy=False),
-                    dst,
-                    src_transform=src_t,
+                    part,
+                    src_transform=_affine(b.src_transform)
+                    * _translation(window[2], window[0]),
                     src_crs=resolve_crs(b.src_crs),
-                    dst_transform=dst_t,
+                    dst_transform=lv.transform_affine * _translation(x0, ya),
                     dst_crs=resolve_crs(lv.crs),
                     resampling=Resampling[WARP[arr.method]],
                     src_nodata=arr.missing,
-                    dst_nodata=arr.fill,
+                    # an integer with no missing value has no destination nodata either: GDAL would move a valid
+                    # cell equal to it (0, the fill) to the next value
+                    dst_nodata=None if arr.missing is None else arr.fill,
                 )
+                dst[:, ya - y0 : yb - y0, :] = part
             w, s = _emit(sink, arr, lead_index, dst, y0, x0)
             written += w
             shards |= s
@@ -1398,15 +1440,24 @@ def _affine(t):
     return rasterio.Affine(*t)
 
 
+def _work_dtype(dtype, missing, padded: bool) -> np.dtype:
+    """The dtype ``_pad_cells`` reduces in: an integer level with no missing value reduces as floating point while it
+    is padded (so the padding, NaN, is never a class), every other as it is stored."""
+    dtype = np.dtype(dtype)
+    if padded and dtype.kind in "iu" and missing is None:
+        return np.dtype(np.float32 if dtype.itemsize <= 2 else np.float64)
+    return dtype
+
+
 def _pad_cells(block, pad, method, missing, fill, dtype):
     """``reduce2x`` of ``block`` (steps, rows, columns) after ``pad`` = (top, bottom, left, right) missing cells.
-    An integer level with no missing value reduces as floating point while it is padded, so the padding is never a
-    class."""
+    An integer level with no missing value reduces as floating point while it is padded (``_work_dtype``).
+    """
     top, bottom, left, right = pad
     padded = any(pad)
     dtype = np.dtype(dtype)
-    if padded and dtype.kind in "iu" and missing is None:
-        work = block.astype(np.float32 if dtype.itemsize <= 2 else np.float64)
+    if _work_dtype(dtype, missing, padded) != dtype:
+        work = block.astype(_work_dtype(dtype, missing, padded))
         work = np.pad(
             work, ((0, 0), (top, bottom), (left, right)), constant_values=np.nan
         )
@@ -1448,7 +1499,8 @@ def _coarser_unit(b: _Build, u: dict) -> tuple[int, int]:
     pad = (ry0 - fy0, fy1 - ry1, rx0 - fx0, fx1 - rx1)
     dtype = np.dtype(arr.meta.dtype).newbyteorder("=")
     cells = (fy1 - fy0) * (fx1 - fx0)
-    batch = max(1, window_cells(arr.method, dtype, b.budget) // max(1, cells))
+    work = _work_dtype(dtype, arr.missing, any(pad))
+    batch = max(1, window_cells(arr.method, work, b.budget) // max(1, cells))
     lead_ranges = [tuple(r) for r in u["lead"]]
     sink = PlainSink(b.root, stream=True)
     written, shards = 0, set()
@@ -1721,7 +1773,7 @@ def gbx_zarr_pyramid(
     )
     budget = _read._budget_bytes()
     arrays = _arrays(plan, shards, codecs, budget, _read._task_slots(spark))
-    coordinates = _coordinate_arrays(plan, root)
+    coordinates = _coordinate_arrays(plan)
     source_info = _source_info(plan, version_as_of)
     existed = os.path.isdir(root)
     written = [a.name for a in arrays.values()] + list(coordinates)
@@ -1741,8 +1793,6 @@ def gbx_zarr_pyramid(
         )
         objects, size = _run_levels(spark, plan, _build_of(plan, arrays, root, budget))
         _write_coordinates(root, coordinates)
-        if _AFTER_OBJECTS is not None:
-            _AFTER_OBJECTS()
         write_documents(
             root, _documents_of(plan, arrays, coordinates, source_info, mode), write_id
         )

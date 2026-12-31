@@ -338,9 +338,8 @@ def test_the_window_shrinks_for_mode_on_uint8():
     # mode sorts the children: argsort returns int64 indices, 8 B a cell whatever the dtype
     assert mode < P.window_cells("nearest", "uint8", budget)
     assert mode < P.window_cells("max", "uint8", budget)
-    assert (
-        mode < budget // 4
-    )  # the window of a plan that counted the block and a few copies of it
+    # the window of a plan that counted the block and a few copies of it
+    assert mode < budget // 4
     assert P.window_cells("mode", "uint8", budget // 2) < mode
 
 
@@ -357,3 +356,48 @@ def test_the_cost_model_covers_the_measured_peak(method, dtype):
     peak = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
     assert peak <= P.reduce_cost(method, dtype) * block.size
+
+
+def test_variables_that_collide_once_the_level_prefix_is_dropped_are_refused(tmp_path):
+    import zarr
+
+    path = H.multiscale_store(tmp_path / "m.zarr")
+    g = zarr.open_group(str(path), mode="r+")
+    # "g/t2m" keeps its group; "0/g/t2m" loses the level prefix: both are "g/t2m" in the pyramid
+    for name in ("g/t2m", "0/g/t2m"):
+        g.require_group(name.rpartition("/")[0]).create_array(
+            "t2m", shape=(2, 2), dtype="f4", dimension_names=("y", "x")
+        )
+    with pytest.raises(ValueError, match="same name in the pyramid.*Fix:"):
+        P.plan_pyramid(
+            None, str(path), **{**P.defaults(), "variables": ["g/t2m", "0/g/t2m"]}
+        )
+
+
+def test_a_padded_integer_with_no_missing_value_is_costed_as_the_float_it_reduces_as():
+    budget = 64 << 20
+    assert P._work_dtype("uint8", None, True) == np.float32
+    assert P._work_dtype("int32", None, True) == np.float64
+    # no padding, a missing value, or a float: the dtype itself
+    assert P._work_dtype("uint8", None, False) == np.uint8
+    assert P._work_dtype("uint8", 255, True) == np.uint8
+    assert P._work_dtype("float32", None, True) == np.float32
+    assert P.window_cells("mode", P._work_dtype("uint8", None, True), budget) < (
+        P.window_cells("mode", "uint8", budget)
+    )
+
+
+@pytest.mark.parametrize("method", ["nearest", "mode", "max", "min"])
+def test_the_cost_model_covers_a_padded_integer_with_no_missing_value(method):
+    import tracemalloc
+
+    rng = np.random.default_rng(2)
+    block = (rng.random((1, 510, 510)) * 4).astype("u1")
+    tracemalloc.start()
+    P._pad_cells(block, (1, 1, 1, 1), method, None, 0, np.uint8)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    work = P._work_dtype("uint8", None, True)
+    budget = 1 << 30
+    per_cell = budget // P.window_cells(method, work, budget)
+    assert peak <= per_cell * block.size

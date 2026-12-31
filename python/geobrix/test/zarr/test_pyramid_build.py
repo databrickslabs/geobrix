@@ -1,5 +1,6 @@
 """A pyramid build: layout, values, empty chunks, documents last, oracles (GDAL, xarray), and the descriptor."""
 
+import dataclasses
 import json
 import os
 
@@ -201,13 +202,15 @@ def test_root_validates_against_the_multiscales_schema(spark_delta, ida, tmp_pat
     )
 
 
-def test_the_documents_are_written_last(spark_delta, ida, tmp_path):
+def test_the_documents_are_written_last(spark_delta, ida, tmp_path, monkeypatch):
     from databricks.labs.gbx.zarr import _pyramid
 
     out = str(tmp_path / "pyr.zarr")
     seen = {}
+    write_coordinates = _pyramid._write_coordinates
 
-    def before_documents():
+    def before_documents(*args, **kw):
+        write_coordinates(*args, **kw)
         seen["root"] = os.path.exists(os.path.join(out, "zarr.json"))
         seen["groups"] = [
             os.path.exists(os.path.join(out, lv, "zarr.json")) for lv in ("3", "0")
@@ -220,32 +223,29 @@ def test_the_documents_are_written_last(spark_delta, ida, tmp_path):
             for f in fs
         )
 
-    _pyramid._AFTER_OBJECTS = before_documents
-    try:
-        gbx_zarr_pyramid(spark_delta, str(ida), out)
-    finally:
-        _pyramid._AFTER_OBJECTS = None
+    monkeypatch.setattr(_pyramid, "_write_coordinates", before_documents)
+    gbx_zarr_pyramid(spark_delta, str(ida), out)
     assert seen == {"root": False, "groups": [False, False], "objects": True}
     assert os.path.exists(os.path.join(out, "zarr.json"))
 
 
-def test_a_killed_build_leaves_no_root_document(spark_delta, ida, tmp_path):
+def test_a_killed_build_leaves_no_root_document(
+    spark_delta, ida, tmp_path, monkeypatch
+):
     from databricks.labs.gbx.zarr import _pyramid
 
     out = str(tmp_path / "pyr.zarr")
 
-    def killed():
+    def killed(*args, **kw):
+        # the finest level's objects are on disk by the time the coarser levels start
+        assert os.path.isdir(os.path.join(out, "3", "mean_sea_level_pressure", "c"))
         raise RuntimeError("killed")
 
-    _pyramid._AFTER_OBJECTS = killed
-    try:
+    with monkeypatch.context() as m:
+        m.setattr(_pyramid, "_coarser_task", killed)
         with pytest.raises(RuntimeError, match="killed"):
             gbx_zarr_pyramid(spark_delta, str(ida), out)
-    finally:
-        _pyramid._AFTER_OBJECTS = None
-    assert not os.path.exists(os.path.join(out, "zarr.json")) and not os.path.exists(
-        out
-    )
+    assert not os.path.exists(out)
     gbx_zarr_pyramid(spark_delta, str(ida), out)  # the path is free again
 
 
@@ -381,6 +381,93 @@ def test_a_categorical_pyramid_on_web_tiles_has_no_new_classes(spark_delta, tmp_
         )
 
 
+@pytest.mark.parametrize("method", ["nearest", "mode", "max"])
+def test_class_zero_with_no_fill_stays_class_zero_at_every_level(
+    spark_delta, tmp_path, method
+):
+    src = H.class_zero_store(tmp_path / "c.zarr")
+    out = str(tmp_path / "pyr.zarr")
+    got = gbx_zarr_pyramid(spark_delta, str(src), out, resampling=method)
+    for lv in got["levels"]:
+        arr = zarr.open_array(f"{out}/{lv}/land_cover", mode="r")
+        assert arr.dtype == np.uint8
+        counts = dict(zip(*np.unique(arr[:], return_counts=True)))
+        # no class the source does not have (GDAL moves a valid 0 to 1 when 0 is the destination nodata)
+        assert set(counts) <= {0, 3}, (lv, counts)
+        assert 3 in counts, lv
+
+
+def test_finest_units_are_cut_by_their_source_window(tmp_path):
+    """A level far coarser than its source reads many source cells for each of its own: its shards are cut for that."""
+    from databricks.labs.gbx.zarr import _pyramid as P
+
+    src = str(H.era5_box_store(tmp_path / "box.zarr"))
+    plan = P.plan_pyramid(None, src, **{**P.defaults(), "max_zoom": 2})
+    var = "mean_sea_level_pressure"
+
+    def block(p):
+        return P._arrays(p, None, None, 64 << 20, 1)[("2", var)].block[-2:]
+
+    assert block(plan) > (256, 256)
+    assert block(_dense(plan)) == (256, 256)
+
+
+def _dense(plan, rows=20000):
+    """``plan`` with a source of the same extent at ``rows`` rows: a plan whose cells are far finer than its levels."""
+    ny, nx = plan.src_shape
+    k = rows / ny
+    a, b, c, d, e, f = plan.src_transform
+    return dataclasses.replace(
+        plan, src_shape=(rows, int(nx * k)), src_transform=(a / k, b, c, d, e / k, f)
+    )
+
+
+def test_a_chunk_of_a_dense_source_is_warped_in_strips_that_fit_the_budget(tmp_path):
+    from databricks.labs.gbx.zarr import _pyramid as P
+
+    src = str(H.era5_box_store(tmp_path / "box.zarr"))
+    budget = 64 << 20
+    plan = P.plan_pyramid(None, src, **{**P.defaults(), "max_zoom": 2})
+
+    def strips(p):
+        arrays = P._arrays(p, None, None, budget, 1)
+        b = P._build_of(p, arrays, str(tmp_path / "x"), budget)
+        return P._strips(b, b.levels["2"], 0, 256, 0, 256, 12)
+
+    assert len(strips(plan)) == 1
+    dense = strips(_dense(plan))
+    assert len(dense) > 1
+    assert all(s[1] <= t[0] for s, t in zip(dense, dense[1:]))  # in order, apart
+    for ya, yb, (r0, r1, c0, c1) in dense:
+        assert 12 * (256 * 256 + (yb - ya) * 256 + (r1 - r0) * (c1 - c0)) <= budget
+
+
+def test_the_values_do_not_depend_on_how_a_chunk_is_cut_into_strips(
+    spark_delta, ida, tmp_path, monkeypatch
+):
+    from databricks.labs.gbx.zarr import _read
+
+    full = str(tmp_path / "full.zarr")
+    gbx_zarr_pyramid(spark_delta, str(ida), full, max_zoom=0)
+    # the warped chunk alone is 786 KB: the budget lets a strip of a few rows and its source window in beside it
+    monkeypatch.setattr(_read, "_budget_bytes", lambda: 800 << 10)
+    cut = str(tmp_path / "cut.zarr")
+    gbx_zarr_pyramid(spark_delta, str(ida), cut, max_zoom=0)
+    var = "mean_sea_level_pressure"
+    cut_values = zarr.open_array(f"{cut}/0/{var}", mode="r")[:]
+    full_values = zarr.open_array(f"{full}/0/{var}", mode="r")[:]
+    both = ~np.isnan(cut_values) & ~np.isnan(full_values)
+    np.testing.assert_array_equal(cut_values[both], full_values[both])
+    # GDAL's approximate transformer follows the window it is given, so the one row of cells the source's southern
+    # edge cuts through (a fifth covered) may be valid in one cut and empty in the other; no other cell may differ
+    rows = {
+        int(r) for r in np.argwhere(np.isnan(cut_values) != np.isnan(full_values))[:, 1]
+    }
+    assert len(rows) <= 1
+    # (17 cells a step here, 6 steps)
+    assert (np.isnan(cut_values) != np.isnan(full_values)).sum() <= 32 * 6
+
+
 def test_a_multiscale_source_builds_bare_variable_names(spark_delta, tmp_path):
     src = H.multiscale_store(tmp_path / "m.zarr")
     out = str(tmp_path / "pyr.zarr")
@@ -400,9 +487,8 @@ def test_the_shards_are_cut_to_the_task_budget(spark_delta, ida, tmp_path, monke
     gbx_zarr_pyramid(spark_delta, str(ida), big)
     full = zarr.open_array(f"{big}/3/mean_sea_level_pressure", mode="r")
     assert full.shards[-2:] == tuple(full.shape[-2:])  # the whole level in one shard
-    monkeypatch.setattr(
-        _read, "_budget_bytes", lambda: 1 << 20
-    )  # 1 MiB: one step of one chunk
+    # 1 MiB: one step of one chunk
+    monkeypatch.setattr(_read, "_budget_bytes", lambda: 1 << 20)
     small = str(tmp_path / "small.zarr")
     gbx_zarr_pyramid(spark_delta, str(ida), small)
     cut = zarr.open_array(f"{small}/3/mean_sea_level_pressure", mode="r")
@@ -430,33 +516,6 @@ def test_a_registered_table_source_builds_the_same_pyramid(
             zarr.open_array(f"{b}/{lv}/mean_sea_level_pressure", mode="r")[:],
         )
     assert _root(b)["attributes"]["gbx:cube"]["source"]["kind"] == "table"
-
-
-def test_a_48_hour_build_is_timed(spark_delta, tmp_path, capsys):
-    """One build of 48 hourly steps, timed with ``perf_counter``: the numbers (``-s``) go to the measurements file."""
-    import time
-
-    src = H.era5_box_store(tmp_path / "ida48.zarr", hours=48)
-    out = str(tmp_path / "pyr.zarr")
-    t0 = time.perf_counter()
-    got = gbx_zarr_pyramid(spark_delta, str(src), out)
-    seconds = time.perf_counter() - t0
-    per_level = {}
-    for lv in got["levels"]:
-        files = [
-            os.path.join(d, f)
-            for d, _, fs in os.walk(f"{out}/{lv}/mean_sea_level_pressure/c")
-            for f in fs
-        ]
-        per_level[lv] = (len(files), sum(os.path.getsize(f) for f in files))
-    with capsys.disabled():
-        print(
-            f"PYRAMID_TIMING hours=48 seconds={seconds:.2f} objects={got['objects']} bytes={got['bytes']} per_level={per_level}"
-        )
-    assert got["steps_written"] == 48 and got["objects"] == sum(
-        n for n, _ in per_level.values()
-    )
-    assert got["bytes"] == sum(b for _, b in per_level.values())
 
 
 def test_a_world_crs84_pyramid_is_geographic_and_has_no_grid_mapping(

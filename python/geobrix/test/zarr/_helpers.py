@@ -752,7 +752,8 @@ def era5_box_store(path, hours=6, lon0=-100.0, nx=100):
     over ``(time, latitude, longitude)``, ``hours`` hourly steps from 2021-08-26T00 and ``nx`` columns from
     ``lon0``. Latitudes run north to south, centres ``34.875 .. 15.125``; longitude centres are
     ``lon0 + 0.125 + 0.25 * i``. The value is ``100000 + 50 sin(lat) cos(lon) + 10 t`` (degrees), and rows 0-9
-    and columns 0-9 are NaN, so some web tiles are all fill.
+    and columns 0-9 are NaN. That corner is 2.5 degrees, far less than one web tile at zoom 3 (45 degrees), so
+    it never blanks a whole tile; a test that needs an all-fill tile blanks more columns itself.
     """
     import zarr
 
@@ -830,6 +831,34 @@ def categorical_store(path, fill=255, *, flags=True, fill_attr=True, zarr_fill=N
         fill_value=zarr_fill,
         dimension_names=("latitude", "longitude"),
         attributes=attrs,
+    )
+    v[:] = data
+    return path
+
+
+def class_zero_store(path):
+    """``land_cover`` (uint8, no ``_FillValue``, no ``flag_values``) on the grid of ``categorical_store``: class 3 in
+    a 10 x 10 block and class 0, a real class and also the Zarr default fill, everywhere else.
+    """
+    import zarr
+
+    g = zarr.open_group(str(path), mode="w", zarr_format=3)
+    lat = 29.875 - 0.25 * np.arange(40)
+    lon = -94.875 + 0.25 * np.arange(40)
+    for name, vals, units in (
+        ("latitude", lat, "degrees_north"),
+        ("longitude", lon, "degrees_east"),
+    ):
+        a = g.create_array(name, shape=(40,), chunks=(40,), dtype="f8", dimension_names=(name,), attributes={"units": units})  # fmt: skip
+        a[:] = vals
+    data = np.zeros((40, 40), "u1")
+    data[10:20, 10:20] = 3
+    v = g.create_array(
+        "land_cover",
+        shape=(40, 40),
+        chunks=(20, 20),
+        dtype="u1",
+        dimension_names=("latitude", "longitude"),
     )
     v[:] = data
     return path

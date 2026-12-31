@@ -655,21 +655,21 @@ def _task_count(root, write, tag, done, size, first=None, start=0):
 def test_series_status_adds_up_the_counts_of_the_tasks(tmp_path):
     """Whole-step tasks count their finished steps: exact steps and bytes, no stat, files in flight not counted."""
     root = str(tmp_path)
-    P.export_started(root, 8760, "pmtiles", P.PHASE_ARCHIVES, write="w1")
+    P.export_started(root, 8760, "pmtiles", P.PHASE_ARCHIVES, write="aa000001")
     started = P.read_export(root)["started"]
     for i in range(
         3
     ):  # three archives still being written: their names are in the listing, they are not counted
         (tmp_path / f"2015{i:04d}.pmtiles").write_bytes(b"x")
-    _task_count(root, "w1", "a", 100, 4_000_000, start=0)
-    _task_count(root, "w1", "b", 50, 2_000_000, start=1000)
+    _task_count(root, "aa000001", "a", 100, 4_000_000, start=0)
+    _task_count(root, "aa000001", "b", 50, 2_000_000, start=1000)
     _task_count(
         root, "other", "a", 999, 9, start=5000
     )  # another write's count: not this export's
     clock = [started + 5]
     status = P.series_status(root, now=lambda: clock[0])
     assert status() == "150 of 8,760 steps written, 6.0 MB"
-    _task_count(root, "w1", "a", 400, 16_000_000, start=0)
+    _task_count(root, "aa000001", "a", 400, 16_000_000, start=0)
     clock[0] = started + 45  # 40 s on this clock, 300 steps more
     got = status()
     assert got.startswith("450 of 8,760 steps written, 18.0 MB, ~")
@@ -679,10 +679,10 @@ def test_series_status_adds_up_the_counts_of_the_tasks(tmp_path):
 def test_a_step_two_attempts_of_a_task_wrote_counts_once(tmp_path):
     """A retried or speculative task has a count file of its own that names the steps of the first: a union by token."""
     root = str(tmp_path)
-    P.export_started(root, 100, "pmtiles", P.PHASE_ARCHIVES, write="w1")
-    _task_count(root, "w1", "first", 40, 40_000, start=0)
+    P.export_started(root, 100, "pmtiles", P.PHASE_ARCHIVES, write="aa000001")
+    _task_count(root, "aa000001", "first", 40, 40_000, start=0)
     _task_count(
-        root, "w1", "retry", 50, 50_000, start=0
+        root, "aa000001", "retry", 50, 50_000, start=0
     )  # the same 40 steps and ten more
     assert P.series_status(root)().startswith("50 of 100 steps written, 50.0 KB")
 
@@ -692,10 +692,10 @@ def test_the_time_left_comes_from_the_clock_of_the_status_alone(tmp_path):
     import json
 
     root = str(tmp_path)
-    P.export_started(root, 100, "pmtiles", P.PHASE_ARCHIVES, write="w1")
+    P.export_started(root, 100, "pmtiles", P.PHASE_ARCHIVES, write="aa000001")
     started = P.read_export(root)["started"]
     steps = {f"t{i:03d}": 1000 for i in range(10)}
-    path = tmp_path / ".gbx-progress.w1.a.json"
+    path = tmp_path / ".gbx-progress.aa000001.a.json"
     path.write_text(
         json.dumps({"steps": steps, "first": started - 10_000})
     )  # a clock hours off
@@ -713,12 +713,12 @@ def test_the_time_left_comes_from_the_clock_of_the_status_alone(tmp_path):
 
 def test_series_status_keeps_the_last_count_of_a_file_being_rewritten(tmp_path):
     root = str(tmp_path)
-    P.export_started(root, 100, "pmtiles", P.PHASE_ARCHIVES, write="w1")
+    P.export_started(root, 100, "pmtiles", P.PHASE_ARCHIVES, write="aa000001")
     started = P.read_export(root)["started"]
-    _task_count(root, "w1", "a", 30, 3000, started)
+    _task_count(root, "aa000001", "a", 30, 3000, started)
     status = P.series_status(root, now=lambda: started + 50)
     assert status().startswith("30 of 100 steps written")
-    (tmp_path / ".gbx-progress.w1.a.json").write_text(
+    (tmp_path / ".gbx-progress.aa000001.a.json").write_text(
         ""
     )  # caught between truncate and write
     assert status().startswith("30 of 100 steps written")
@@ -728,10 +728,10 @@ def test_task_progress_writes_a_count_every_few_seconds_and_at_the_end(tmp_path)
     import json
 
     root = str(tmp_path)
-    tp = P.TaskProgress(root, "w1", "a", every=3600)
+    tp = P.TaskProgress(root, "aa000001", "a", every=3600)
     tp.step_done("a", 10)  # the first write is at once
     tp.step_done("b", 20)  # the next waits for the interval
-    path = tmp_path / ".gbx-progress.w1.a.json"
+    path = tmp_path / ".gbx-progress.aa000001.a.json"
     assert json.loads(path.read_text())["steps"] == {"a": 10}
     tp.close()
     assert json.loads(path.read_text())["steps"] == {"a": 10, "b": 20}
@@ -762,17 +762,17 @@ def test_the_first_beat_shows_an_about_time_left_from_the_status_creation(tmp_pa
     reads ``about`` until two looks give a rate, and the two-look rate then takes over.
     """
     root = str(tmp_path)
-    P.export_started(root, 744, "pmtiles", P.PHASE_ARCHIVES, write="w1")
+    P.export_started(root, 744, "pmtiles", P.PHASE_ARCHIVES, write="aa000001")
     started = P.read_export(root)["started"]
     clock = [started]
     status = P.series_status(root, now=lambda: clock[0])  # made as the step starts
-    _task_count(root, "w1", "a", 631, 29_500_000)
+    _task_count(root, "aa000001", "a", 631, 29_500_000)
     clock[0] = started + 61  # the one beat of a 90 s export
     assert (
         status()
         == "631 of 744 steps written, 29.5 MB, about 11 s to the last step, then the root"
     )
-    _task_count(root, "w1", "a", 700, 32_700_000)
+    _task_count(root, "aa000001", "a", 700, 32_700_000)
     clock[0] = started + 90  # 69 steps in 29 s since the first look: the two-look rate
     assert (
         status()
@@ -785,14 +785,14 @@ def test_the_status_says_when_the_export_waits_on_another_writes_publish(tmp_pat
     status's own clock, and stops saying so when the wait ends. A wait for this write's own late files says that.
     """
     root = str(tmp_path)
-    P.export_started(root, 10, "pmtiles", P.PHASE_ROOT, write="w1")
+    P.export_started(root, 10, "pmtiles", P.PHASE_ROOT, write="aa000001")
     started = P.read_export(root)["started"]
     clock = [started]
     status = P.series_status(root, now=lambda: clock[0])
-    _task_count(root, "w1", "a", 10, 10_000)
+    _task_count(root, "aa000001", "a", 10, 10_000)
     clock[0] = started + 30
     assert status() == "10 of 10 steps written, 10.0 KB, writing the root"
-    P.export_waiting(root, P.WAIT_PUBLISH, "w1")
+    P.export_waiting(root, P.WAIT_PUBLISH, "aa000001")
     clock[0] = started + 32
     assert (
         status()
@@ -803,25 +803,25 @@ def test_the_status_says_when_the_export_waits_on_another_writes_publish(tmp_pat
         status()
         == "10 of 10 steps written, 10.0 KB, writing the root, waiting 12 s on another write's publish"
     )
-    P.export_waiting(root, None, "w1")
+    P.export_waiting(root, None, "aa000001")
     clock[0] = started + 46
     assert status() == "10 of 10 steps written, 10.0 KB, writing the root"
-    P.export_waiting(root, P.WAIT_FILES, "w1")
+    P.export_waiting(root, P.WAIT_FILES, "aa000001")
     assert status().endswith("waiting 0 s for this write's steps to show")
     P.export_waiting(
         root, P.WAIT_PUBLISH, "other"
     )  # another write's wait is not this export's
-    P.export_waiting(root, None, "w1")
+    P.export_waiting(root, None, "aa000001")
     assert status() == "10 of 10 steps written, 10.0 KB, writing the root"
 
 
 def test_a_stage_marked_while_the_export_waits_is_kept(tmp_path):
     """The wait mark is a file of its own: a stage the writer marks meanwhile is not undone by it."""
     root = str(tmp_path)
-    P.export_started(root, 10, "pmtiles", P.PHASE_ARCHIVES, write="w1")
-    P.export_waiting(root, P.WAIT_PUBLISH, "w1")
+    P.export_started(root, 10, "pmtiles", P.PHASE_ARCHIVES, write="aa000001")
+    P.export_waiting(root, P.WAIT_PUBLISH, "aa000001")
     P.export_phase(root, P.PHASE_ROOT)
-    P.export_waiting(root, None, "w1")
+    P.export_waiting(root, None, "aa000001")
     assert P.read_export(root)["phases"][-1][0] == P.PHASE_ROOT
 
 
@@ -891,27 +891,29 @@ def test_a_note_from_the_publish_shows_in_the_status_and_is_read_once(tmp_path, 
     import os
 
     root = str(tmp_path)
-    P.export_started(root, 10, "pmtiles", P.PHASE_ROOT, write="w1")
-    _task_count(root, "w1", "a", 10, 10_000)
-    P.export_note(root, "the window retain=2 lost to retain=3", "w1")
+    P.export_started(root, 10, "pmtiles", P.PHASE_ROOT, write="aa000001")
+    _task_count(root, "aa000001", "a", 10, 10_000)
+    P.export_note(root, "the window retain=2 lost to retain=3", "aa000001")
     status = P.series_status(root, now=lambda: time.time())
     assert status().endswith(". Note: the window retain=2 lost to retain=3")
-    P.export_note(root, "another write's note", "w2")
-    P.say_notes(root, "w1")
+    P.export_note(root, "another write's note", "aa000002")
+    P.say_notes(root, "aa000001")
     assert "the window retain=2 lost to retain=3" in capsys.readouterr().out
     # only the notes of its own write: another concurrent write's note stays for its caller
-    assert [n for n in os.listdir(root) if n.startswith(P.NOTE)] == [f"{P.NOTE}w2.json"]
-    P.say_notes(root, "w1")
+    assert [n for n in os.listdir(root) if n.startswith(P.NOTE)] == [
+        f"{P.NOTE}aa000002.json"
+    ]
+    P.say_notes(root, "aa000001")
     assert capsys.readouterr().out == ""
     P.say_notes(root, None)  # no id, no note
-    assert os.path.exists(os.path.join(root, f"{P.NOTE}w2.json"))
+    assert os.path.exists(os.path.join(root, f"{P.NOTE}aa000002.json"))
 
 
 def test_a_note_of_an_earlier_export_is_not_shown_by_the_next(tmp_path):
     import os
 
     root = str(tmp_path)
-    P.export_note(root, "old", "w0")
+    P.export_note(root, "old", "aa000000")
     P.export_started(root, 10, "pmtiles")
     assert not [n for n in os.listdir(root) if n.startswith(P.NOTE)]
 
@@ -923,9 +925,36 @@ def test_the_status_shows_the_note_named_by_the_exports_note_id_not_its_write_id
     record carries both, so the live status line reads the right file (the two ids differ).
     """
     root = str(tmp_path)
-    P.export_started(root, 10, "pmtiles", P.PHASE_ROOT, write="w1", note="n1")
-    _task_count(root, "w1", "a", 10, 10_000)
-    P.export_note(root, "the window retain=2 lost to retain=3", "n1")
-    P.export_note(root, "another export's note", "n2")
+    P.export_started(
+        root, 10, "pmtiles", P.PHASE_ROOT, write="aa000001", note="bb000001"
+    )
+    _task_count(root, "aa000001", "a", 10, 10_000)
+    P.export_note(root, "the window retain=2 lost to retain=3", "bb000001")
+    P.export_note(root, "another export's note", "bb000002")
     status = P.series_status(root, now=lambda: time.time())
     assert status().endswith(". Note: the window retain=2 lost to retain=3")
+
+
+@pytest.mark.parametrize("field", ["note", "write"])
+def test_the_status_never_reads_a_file_outside_the_root_for_a_record_value(
+    tmp_path, field
+):
+    """The export record is a file under the series root; a value in it that is no write id (a path with ``..``) is
+    ignored before any path is built, and the status still renders."""
+    import json
+
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "secret"
+    outside.mkdir()
+    (outside / "s.json").write_text(json.dumps({"note": "LEAKED"}))
+    (root / f"{P.NOTE}x").mkdir()  # lets "x/../../secret/s" resolve out of the root
+    P.export_started(str(root), 10, "pmtiles", P.PHASE_ROOT)
+    path = root / P.EXPORT_FILE
+    rec = json.loads(path.read_text())
+    rec[field] = "x/../../secret/s"
+    path.write_text(json.dumps(rec))
+    status = P.series_status(str(root), now=lambda: time.time())
+    text = status()
+    assert text and "LEAKED" not in text
+    assert P.read_export(str(root))[field] is None

@@ -712,12 +712,22 @@ class TaskProgress:
 
 
 def read_export(root: str) -> Optional[dict]:
-    """The record of a running export under ``root``, or None."""
+    """The record of a running export under ``root``, or None. The record is a file under the root: its ``write`` and
+    ``note`` become part of file names, so a value that is no write id (hex, as the writers make them) is dropped here,
+    before any path is built, and read as missing."""
     try:
         with open(os.path.join(root, EXPORT_FILE)) as fh:
-            return json.load(fh)
+            rec = json.load(fh)
     except (OSError, ValueError):
         return None
+    if not isinstance(rec, dict):
+        return None
+    from databricks.labs.gbx.tiles._series import safe_write
+
+    for key in ("write", "note"):
+        if rec.get(key) is not None and not safe_write(rec[key]):
+            rec[key] = None
+    return rec
 
 
 def series_status(root: str, now: Callable[[], float] = time.time) -> Callable[[], str]:

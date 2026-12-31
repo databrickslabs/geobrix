@@ -17,6 +17,8 @@ Dispatch by ``layer.kind``:
 * ``"pmtiles"`` — ``raster|vector`` source with ``pmtiles://gbx{idx}`` URL plus a
   ``_gbx_pmtiles`` sidecar dict recording embed mode or remote URL; consumed and
   popped by the HTML builder.
+* ``"zarr_cube"`` — an ``image`` source the page's script repaints from embedded float32 frames
+  (see :mod:`~databricks.labs.gbx.vizx._zarr_cube`); the slider block rides on a 4th item.
 """
 
 from __future__ import annotations
@@ -266,6 +268,8 @@ def layer_to_sources_layers(
         PNG bytes for raster, archive bytes for pmtiles embed mode, 0 for url mode).
         A ``pmtiles_series`` layer returns a fourth item, ``{"series": {...}}``, naming its
         layer ids and step values (for the slider) and how many steps it shows of how many.
+        A ``zarr_cube`` layer returns a fourth item, ``{"cube": {...}}``: its embedded frames,
+        colour table and sliders.
     """
     _validate_emphasis(emphasis)
     kind = getattr(layer, "kind", None)
@@ -277,6 +281,10 @@ def layer_to_sources_layers(
         return _pmtiles(layer, idx)
     if kind == "pmtiles_series":
         return _pmtiles_series(layer, idx, embed_budget_bytes)
+    if kind == "zarr_cube":
+        from databricks.labs.gbx.vizx._zarr_cube import cube_sources_layers
+
+        return cube_sources_layers(layer, idx)
     raise ValueError(f"layer_to_sources_layers: unknown layer.kind={kind!r}")
 
 
@@ -429,9 +437,12 @@ def build_html(
 
     legends: list[dict] = []
     series_list: list[dict] = []
+    cube_list: list[dict] = []
     for s, ls, *_rest in prepared:
         if _rest and isinstance(_rest[-1], dict) and "series" in _rest[-1]:
             series_list.append(_rest[-1]["series"])
+        if _rest and isinstance(_rest[-1], dict) and "cube" in _rest[-1]:
+            cube_list.append(_rest[-1]["cube"])
         for sid, sdef in s.items():
             # Collect a data-driven colormap legend (vector/grid), then strip the sidecar
             # from every source copy below — MapLibre rejects unknown source keys.
@@ -492,7 +503,13 @@ def build_html(
             _auto_view_from_pmtiles(pm_pairs)
         )
         data_fit = False
-        if auto_bounds is None and style is not None:
+        if auto_bounds is None and cube_list:
+            # open on the cube: its corners are lon/lat, upper-left first
+            (cw, cn), _, (ce, cs), _ = cube_list[0]["corners"]
+            auto_bounds = (cw, cs, ce, cn)
+            auto_center = [(cw + ce) / 2, (cs + cn) / 2]
+            data_fit = True
+        elif auto_bounds is None and style is not None:
             # No archive to frame: open on the vector and grid data instead of a fixed
             # default view.
             auto_bounds = _bounds_of_geojson_sources(sources)
@@ -539,6 +556,10 @@ def build_html(
     container = f"gbx-map-{uid}"
     legend_html = _legend_html(legends, style)
     series_html, series_js = _series_slider(series_list, uid)
+    # the cube sliders sit under any series sliders
+    from databricks.labs.gbx.vizx._zarr_cube import cube_blocks
+
+    cube_html, cube_js = cube_blocks(cube_list, uid, 10 + 40 * len(series_list))
     # The scale bar (bottom-left) shares the bottom edge with the attribution (bottom-right),
     # which opens to a pill about 270 px wide: a fixed 120 px bar runs under it on a map near
     # 400 px. The bar's width follows the container (120 px from about 800 px down to 50 px),
@@ -556,6 +577,7 @@ def build_html(
 <div id="{container}" style="height:720px"></div>
 {legend_html}
 {series_html}
+{cube_html}
 </div>
 <link href="{_MAPLIBRE_CSS}" rel="stylesheet" integrity="{_MAPLIBRE_CSS_SRI}" crossorigin="anonymous"/>
 <script src="{_MAPLIBRE_JS}" integrity="{_MAPLIBRE_JS_SRI}" crossorigin="anonymous"></script>
@@ -606,6 +628,7 @@ def build_html(
     _gbxApplyView();
   }});
   {series_js}
+  {cube_js}
   if (typeof ResizeObserver !== 'undefined') {{
     new ResizeObserver(_gbxApplyView).observe(map.getContainer());
   }}
@@ -914,6 +937,10 @@ def _layer_audit_entry(layer, idx: int, embed_bytes: int) -> dict:
     """Return the per-layer dict for the audit structure."""
     label = getattr(layer, "label", None) or f"layer[{idx}]"
     kind = getattr(layer, "kind", "unknown")
+    if kind == "zarr_cube":
+        from databricks.labs.gbx.vizx._zarr_cube import audit_label
+
+        label = audit_label(layer)  # names the level and the frames
     entry: dict = {"label": label, "kind": kind, "embed_bytes": embed_bytes}
 
     # For embedded pmtiles archives, report the max single-tile size.
@@ -1183,7 +1210,8 @@ def _warn_static_fallback(max_embed_mb, text, warn_msgs) -> None:
 
 def _static_layer_list(layers, warn_msgs: list, max_embed_mb) -> list:
     """The layers of the static fallback: each pmtiles layer decoded to a raster or vector layer
-    (a time series to its newest step), the rest as they are."""
+    (a time series to its newest step, a cube to its last frame), the rest as they are.
+    """
     static_layers = []
     for idx, layer in enumerate(layers):
         kind = getattr(layer, "kind", None)
@@ -1201,6 +1229,10 @@ def _static_layer_list(layers, warn_msgs: list, max_embed_mb) -> list:
             static_layers.append(
                 _decode_series_for_static(layer, warn_msgs, max_embed_mb)
             )
+        elif kind == "zarr_cube":
+            from databricks.labs.gbx.vizx._zarr_cube import decode_cube_for_static
+
+            static_layers.append(decode_cube_for_static(layer, warn_msgs, max_embed_mb))
         else:
             static_layers.append(layer)
     return static_layers
@@ -1622,6 +1654,12 @@ def _legend_for(values, cmap_name, label, scale="linear", classes=None):
     return lg
 
 
+def _legend_num(v) -> str:
+    """A legend end as text: three significant digits, and a value from 1,000 up in whole numbers (``.3g``
+    would write 100,000 as 1e+05)."""
+    return f"{v:,.0f}" if abs(v) >= 1000 else f"{v:.3g}"
+
+
 def _legend_html(legends, style=None):
     """An absolute-positioned legend overlay for the layers of a map (or "").
 
@@ -1713,9 +1751,13 @@ def _legend_html(legends, style=None):
             f'background:linear-gradient(to right,{grad})"></div>'
             '<div style="display:flex;justify-content:space-between;'
             f'font:10px {font};color:{muted}">'
-            f'<span>{lg["vmin"]:.3g}</span>'
-            + (f'<span>{lg["mid"]:.3g}</span>' if lg.get("mid") is not None else "")
-            + f'<span>{lg["vmax"]:.3g}</span></div>'
+            f'<span>{_legend_num(lg["vmin"])}</span>'
+            + (
+                f'<span>{_legend_num(lg["mid"])}</span>'
+                if lg.get("mid") is not None
+                else ""
+            )
+            + f'<span>{_legend_num(lg["vmax"])}</span></div>'
             "</div>"
         )
     if flat_rows:

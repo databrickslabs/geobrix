@@ -191,13 +191,15 @@ paths_need_jar() {
     return 1
 }
 
-# True when any --path can select test/zarr: the tree, the test root, or the zarr dir itself.
+# True when any --path can select test/zarr: the tree, the test root, or the zarr dir itself; or a
+# Zarr test outside it (the VizX cube viewer's: the vizx dir, or a vizx file named for zarr).
 paths_need_zarr() {
     local p rel
     for p in "${PATH_ARGS[@]}"; do
         rel="${p%%::*}"; rel="${rel#./}"; rel="${rel%/}"
         case "$rel" in
             python/geobrix|python/geobrix/test|python/geobrix/test/zarr|python/geobrix/test/zarr/*) return 0 ;;
+            python/geobrix/test/vizx|python/geobrix/test/vizx/test_zarr*) return 0 ;;
         esac
     done
     return 1

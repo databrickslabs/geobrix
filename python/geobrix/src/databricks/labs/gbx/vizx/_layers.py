@@ -1,9 +1,17 @@
-"""Layer model for the unified VizX viewers (vector / raster / grid / pmtiles / pmtiles_series)."""
+"""Layer model for the unified VizX viewers (vector / raster / grid / pmtiles / pmtiles_series / zarr_cube)."""
 
 from dataclasses import dataclass
 from typing import Any, Optional
 
-_VALID = {"vector", "raster", "grid", "pmtiles", "pmtiles_series", "point_cloud"}
+_VALID = {
+    "vector",
+    "raster",
+    "grid",
+    "pmtiles",
+    "pmtiles_series",
+    "point_cloud",
+    "zarr_cube",
+}
 
 
 @dataclass

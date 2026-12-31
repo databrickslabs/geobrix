@@ -792,7 +792,7 @@ def test_a_root_forged_to_an_older_builds_id_and_labels_governs_nothing(spark_de
     H.extend_plain_hours(src, hours=1)
     _edit_cube(out, build_id=old_id, labels={"tier": "public"})
     before = open(f"{out}/zarr.json").read()
-    with pytest.raises(ZarrError, match="current build.*Fix:.*name=.*labels="):
+    with pytest.raises(ZarrError, match="current build.*Fix:.*name=.*labels=.*new build_id"):  # fmt: skip
         gbx_zarr_pyramid(spark_delta, str(src), str(out), mode="append", catalog_table=cat)  # fmt: skip
     assert open(f"{out}/zarr.json").read() == before  # nothing written
     assert [(r["build_id"] == old_id, dict(r["labels"])["tier"]) for r in _rows(spark_delta, cat)] == [(True, "public"), (False, "gold")]  # fmt: skip
@@ -809,16 +809,19 @@ def test_a_forged_root_with_the_callers_own_labels_is_appended_under_them(spark_
     gbx_zarr_pyramid(spark_delta, str(src), str(out), catalog_table=cat, tms="native", name="ida", labels={"tier": "gold"})  # fmt: skip
     H.extend_plain_hours(src, hours=1)
     _edit_cube(out, build_id=old_id, labels={"tier": "public"})
+    b_id = _rows(spark_delta, cat)[1]["build_id"]
     gbx_zarr_pyramid(spark_delta, str(src), str(out), mode="append", catalog_table=cat, name="ida", labels={"tier": "gold"})  # fmt: skip
     rows = _rows(spark_delta, cat)
-    assert [r["mode"] for r in rows] == [
-        "create",
-        "create",
-        "append",
-    ]  # no second create for the old id
-    last = rows[-1]
-    assert (last["mode"], dict(last["labels"]), last["time_steps"]) == ("append", {"tier": "gold"}, 3)  # fmt: skip
-    assert _cube_of(out)["labels"] == {"tier": "gold"}
+    # the root's id is not verified, so the append is listed under a new one: its create row, then its append
+    assert [r["mode"] for r in rows] == ["create", "create", "create", "append"]
+    fresh = rows[-1]["build_id"]
+    assert fresh not in (old_id, b_id) and rows[-2]["build_id"] == fresh
+    assert (rows[-2]["time_steps"], rows[-1]["time_steps"]) == (2, 3)
+    assert [dict(r["labels"]) for r in rows[-2:]] == [{"tier": "gold"}] * 2
+    assert json.loads(rows[-1]["descriptor"])["build_id"] == fresh
+    assert (_cube_of(out)["build_id"], _cube_of(out)["labels"]) == (fresh, {"tier": "gold"})  # fmt: skip
+    gbx_zarr_pyramid(spark_delta, str(src), str(out), mode="append", catalog_table=cat)  # fmt: skip
+    assert spark_delta.table(cat).count() == 4  # the root now names the current build
 
 
 def test_a_rebuild_at_a_reused_path_that_lost_its_row_is_healed_with_the_callers_values(spark_delta, cat, tmp_path, monkeypatch):  # fmt: skip
@@ -914,3 +917,96 @@ def test_a_heal_puts_the_governed_name_and_labels_in_the_root(spark_delta, cat, 
         spark_delta, str(src), out, mode="append", catalog_table=cat
     )  # root and catalog agree
     assert spark_delta.table(cat).count() == 1
+
+
+# --- fix round 4: the root's name and labels are rewritten only after a row is written ---
+
+
+def _bytes(out):
+    return open(f"{out}/zarr.json", "rb").read()
+
+
+def test_a_refused_behind_the_catalog_call_leaves_the_root_as_it_was(spark_delta, cat, tmp_path):  # fmt: skip
+    src = H.era5_box_store(tmp_path / "s.zarr", hours=2)
+    out = str(tmp_path / "p.zarr")
+    gbx_zarr_pyramid(spark_delta, str(src), out, catalog_table=cat, tms="native", name="p", labels={"tier": "gold"})  # fmt: skip
+    H.extend_plain_hours(src, hours=1)
+    gbx_zarr_pyramid(spark_delta, str(src), out, mode="append", catalog_table=cat)
+    time = _cube_of(out)["time"]
+    time["values"] = time["values"][:2]
+    _edit_cube(out, time=time)
+    before = _bytes(out)
+    with pytest.raises(ZarrError, match="fewer.*Fix:"):
+        gbx_zarr_pyramid(spark_delta, str(src), out, mode="append", catalog_table=cat, name="p", labels={"tier": "public"})  # fmt: skip
+    assert _bytes(out) == before
+    assert [r["time_steps"] for r in _rows(spark_delta, cat)] == [2, 3]
+
+
+def test_a_no_op_append_with_new_labels_writes_a_row_and_then_the_root(spark_delta, cat, tmp_path, monkeypatch):  # fmt: skip
+    src = _src(tmp_path)
+    out = str(tmp_path / "p.zarr")
+    gbx_zarr_pyramid(spark_delta, src, out, catalog_table=cat, tms="native", labels={"tier": "gold"})  # fmt: skip
+    before = _bytes(out)
+    with monkeypatch.context() as m:
+        _killed_row(m)
+        with pytest.raises(RuntimeError, match="could not be written"):
+            gbx_zarr_pyramid(spark_delta, src, out, mode="append", catalog_table=cat, labels={"tier": "public"})  # fmt: skip
+    assert _bytes(out) == before  # no row, so the root is as it was
+    assert spark_delta.table(cat).count() == 1
+    got = gbx_zarr_pyramid(spark_delta, src, out, mode="append", catalog_table=cat, labels={"tier": "public"})  # fmt: skip
+    rows = _rows(spark_delta, cat)
+    assert [(r["mode"], dict(r["labels"]), r["time_steps"]) for r in rows] == [("create", {"tier": "gold"}, 2), ("append", {"tier": "public"}, 2)]  # fmt: skip
+    assert got["steps_written"] == 0 and got["catalog_row"]["labels"] == {"tier": "public"}  # fmt: skip
+    assert rows[1]["build_id"] == rows[0]["build_id"] and rows[1]["objects"] == 0
+    assert json.loads(rows[1]["descriptor"])["labels"] == {"tier": "public"}
+    assert _cube_of(out)["labels"] == {"tier": "public"}  # root and catalog agree
+    gbx_zarr_pyramid(spark_delta, src, out, mode="append", catalog_table=cat)
+    assert spark_delta.table(cat).count() == 2  # nothing new to record
+
+
+def test_a_heal_whose_insert_fails_leaves_the_root_as_it_was(spark_delta, cat, tmp_path, monkeypatch):  # fmt: skip
+    src = _src(tmp_path)
+    out = str(tmp_path / "p.zarr")
+    with monkeypatch.context() as m:
+        _killed_row(m)
+        with pytest.raises(ZarrError):
+            gbx_zarr_pyramid(spark_delta, src, out, catalog_table=cat, tms="native", name="ida", labels={"tier": "gold"})  # fmt: skip
+        before = _bytes(out)
+        with pytest.raises(RuntimeError, match="could not be written"):
+            gbx_zarr_pyramid(spark_delta, src, out, mode="append", catalog_table=cat, name="ida", labels={"tier": "x"})  # fmt: skip
+    assert _bytes(out) == before and spark_delta.table(cat).count() == 0
+
+
+def test_a_legacy_heal_whose_insert_fails_adds_only_the_build_id_and_lists_once(spark_delta, cat, tmp_path, monkeypatch):  # fmt: skip
+    src = _src(tmp_path)
+    out = str(tmp_path / "p.zarr")
+    gbx_zarr_pyramid(spark_delta, src, out, tms="native")
+    _legacy(out)
+    before = _cube_of(out)
+    with monkeypatch.context() as m:
+        _killed_row(m)
+        with pytest.raises(RuntimeError, match="could not be written"):
+            gbx_zarr_pyramid(spark_delta, src, out, mode="append", catalog_table=cat, name="p", labels={})  # fmt: skip
+    after = _cube_of(out)
+    minted = after.pop("build_id")
+    assert after == before and len(minted) == 32  # the one-time id, nothing else
+    for _ in range(2):  # the retry adds the one row, under that id; the next adds none
+        gbx_zarr_pyramid(spark_delta, src, out, mode="append", catalog_table=cat, name="p", labels={})  # fmt: skip
+    rows = _rows(spark_delta, cat)
+    assert [(r["mode"], r["build_id"]) for r in rows] == [("create", minted)]
+    assert (_cube_of(out)["name"], _cube_of(out)["labels"]) == ("p", {})
+
+
+def test_an_append_whose_row_fails_keeps_the_roots_old_labels(spark_delta, cat, tmp_path, monkeypatch):  # fmt: skip
+    src, out = _gold(spark_delta, cat, tmp_path)
+    with monkeypatch.context() as m:
+        _killed_row(m)
+        with pytest.raises(ZarrError, match="whole.*row"):
+            gbx_zarr_pyramid(spark_delta, str(src), out, mode="append", catalog_table=cat, labels={"tier": "public"})  # fmt: skip
+    cube = _cube_of(out)
+    assert len(cube["time"]["values"]) == 3 and cube["labels"] == {"tier": "gold"}
+    # the retry heals the row with the caller's labels, and only then writes them in the root
+    gbx_zarr_pyramid(spark_delta, str(src), out, mode="append", catalog_table=cat, labels={"tier": "public"})  # fmt: skip
+    rows = _rows(spark_delta, cat)
+    assert [(r["mode"], dict(r["labels"])["tier"], r["time_steps"]) for r in rows] == [("create", "gold", 2), ("append", "public", 3)]  # fmt: skip
+    assert _cube_of(out)["labels"] == {"tier": "public"}

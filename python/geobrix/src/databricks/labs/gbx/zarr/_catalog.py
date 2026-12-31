@@ -29,7 +29,9 @@ it, and a row filter keys on ``labels``. The row that governs an append is the l
 pyramid's path, and only when its ``build_id`` is the root's (a path emptied and built again must not take the labels
 of the build before it). ``name`` and ``labels`` come from the caller or that row; ``built_at`` comes from the clock
 after the latest row's; the root's copy of ``labels`` is advice, and an append refuses when it differs from the
-catalog's. A row hidden from the caller by a row filter cannot be seen through it: a root that copies the id and
+catalog's. The root's ``name`` and ``labels`` are rewritten only after a row has them (a 0.6.1 root with no
+``build_id`` gets its minted id first, once), and a stale root the caller governs is listed under a new
+``build_id``. A row hidden from the caller by a row filter cannot be seen through it: a root that copies the id and
 labels of a visible older build still passes while the newer one is hidden, and explicit ``labels=`` is the answer
 (it also writes a ``create`` row beside a hidden one, as the files cannot tell).
 

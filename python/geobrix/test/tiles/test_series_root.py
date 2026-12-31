@@ -712,3 +712,20 @@ def test_a_step_another_write_replaced_meanwhile_keeps_its_new_entry(
     doc, _ = publish(tmp_path, s, a)
     assert doc["maxzoom"] == 1
     assert json.load(open(tmp_path / "series.json"))["maxzoom"] == 1
+
+
+def test_the_sweep_after_a_publish_stats_no_step(tmp_path, monkeypatch):
+    """A stat is a round trip on a Volume (about 11 ms): the sweep looks only at the dot files it may remove."""
+    s = settings()
+    publish(tmp_path, s, dict(archive(tmp_path, v, s) for v in H))
+    seen = []
+    real = S.os.path.getmtime
+
+    def spy(p):
+        if not os.path.basename(p).startswith(".") and S._LOG not in p:
+            seen.append(p)  # a step (the record's one version file is no step)
+        return real(p)
+
+    monkeypatch.setattr(S.os.path, "getmtime", spy)
+    S._clean_orphans(str(tmp_path), s, {}, sorted(os.listdir(tmp_path)))
+    assert seen == []

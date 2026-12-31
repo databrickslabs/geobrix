@@ -1123,13 +1123,15 @@ def _sweep_dotfiles(
     """The marks of the writes that are gone, day-old task count files, and temporary files an hour old (a killed writer's
     half-written root file, or record version)."""
     for n in names:
-        age = now - (_mtime(os.path.join(root, n)) or now)
-        if n.startswith(".") and n.endswith(_WRITING) and n[1 : -len(_WRITING)] in gone:
-            _remove_quietly(os.path.join(root, n))
-        elif n.startswith(".gbx-progress.") and age >= ORPHAN_AGE:
-            _remove_quietly(os.path.join(root, n))
-        elif n.startswith(".") and _TMP in n and age >= stale:
-            _remove_quietly(os.path.join(root, n))
+        if not n.startswith("."):
+            continue  # a step: never stat-ed here (a stat is a round trip on a Volume)
+        path = os.path.join(root, n)
+        if n.endswith(_WRITING) and n[1 : -len(_WRITING)] in gone:
+            _remove_quietly(path)
+        elif n.startswith(".gbx-progress.") or _TMP in n:
+            limit = ORPHAN_AGE if n.startswith(".gbx-progress.") else stale
+            if now - (_mtime(path) or now) >= limit:
+                _remove_quietly(path)
     d = _log_dir(root)
     try:
         log = os.listdir(d)

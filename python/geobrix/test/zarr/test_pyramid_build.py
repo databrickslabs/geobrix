@@ -472,10 +472,10 @@ def test_a_block_the_layout_accepts_is_read_whole(tmp_path):
         assert len(groups) == 1, (budget, arr.block, len(groups))
 
 
-def _methods_store(path):
+def _methods_store(path, hours=2, clouds=False):
     """The Ida box over 150 degrees of longitude (two chunks of zoom 2 wide, ties and all) with a noisy copy of its
-    variable for each resampling method."""
-    src = H.era5_box_store(path, hours=2, lon0=-170.0, nx=600)
+    variable for each resampling method; ``clouds`` gives each step its own NaN mask."""
+    src = H.era5_box_store(path, hours=hours, lon0=-170.0, nx=600)
     g = zarr.open_group(str(src), mode="r+")
     base = g["mean_sea_level_pressure"]
     rng = np.random.default_rng(3)
@@ -488,7 +488,11 @@ def _methods_store(path):
             fill_value=float("nan"),
             dimension_names=("time", "latitude", "longitude"),
         )
-        a[:] = base[:] + 5 * rng.random(base.shape).astype("f4")
+        data = base[:] + 5 * rng.random(base.shape).astype("f4")
+        if clouds:
+            for k in range(hours):
+                data[k][rng.random(data.shape[1:]) < 0.1 * (k + 1)] = np.nan
+        a[:] = data
     return src
 
 
@@ -528,6 +532,40 @@ def test_the_pyramid_is_the_same_bytes_however_the_work_is_cut(
     )
 
 
+def test_each_step_is_warped_alone(spark_delta, tmp_path, monkeypatch):
+    """Steps with different NaN masks (clouds, sea ice): GDAL's warp of several bands at once lets the NaNs of one
+    leak into the others, so the answer moved with the number of steps a task held, which follows the budget. Every
+    method, every level: the same bytes at any budget, and each step equals the pyramid of that step alone.
+    """
+    from databricks.labs.gbx.zarr import _read
+
+    src = _methods_store(tmp_path / "m.zarr", hours=4, clouds=True)
+    names = [f"v_{m}" for m in RESAMPLING]
+    kw = {"variables": names, "resampling": {f"v_{m}": m for m in RESAMPLING}}
+    whole = str(tmp_path / "whole.zarr")
+    got = gbx_zarr_pyramid(spark_delta, str(src), whole, **kw)
+
+    def same(path, lo, hi, what):
+        for lv in got["levels"]:
+            for n in names:
+                np.testing.assert_array_equal(
+                    zarr.open_array(f"{path}/{lv}/{n}", mode="r")[:],
+                    zarr.open_array(f"{whole}/{lv}/{n}", mode="r")[lo:hi],
+                    err_msg=f"{n} at zoom {lv}, {what}",
+                )
+
+    for mib in (6, 2, 1):  # a few steps in a read, then one
+        cut = str(tmp_path / f"b{mib}.zarr")
+        with monkeypatch.context() as m:
+            m.setattr(_read, "_budget_bytes", lambda mib=mib: mib << 20)
+            gbx_zarr_pyramid(spark_delta, str(src), cut, **kw)
+        same(cut, 0, 4, f"budget {mib} MiB")
+    for k in range(4):
+        alone = str(tmp_path / f"s{k}.zarr")
+        gbx_zarr_pyramid(spark_delta, str(src), alone, time=[f"2021-08-26T0{k}"], **kw)
+        same(alone, k, k + 1, f"step {k} alone")
+
+
 @pytest.mark.parametrize("method", RESAMPLING)
 @pytest.mark.parametrize("zoom", [0, 1])
 def test_a_one_chunk_level_equals_a_whole_level_warp(
@@ -550,6 +588,20 @@ def test_a_one_chunk_level_equals_a_whole_level_warp(
     ref = np.full((1, *lv.shape), np.nan, "f4")
     atom = P._Atom(0, 256, 0, 256, (0, 80, 0, 100))
     b = types.SimpleNamespace(src_crs=plan.src_crs, src_transform=plan.src_transform)
+    # the pinned scale, worked out by hand from the cell sizes: a Web Mercator cell is R metres, a degree of
+    # longitude is a * pi / 180 metres, and a row at northing Y spans R / (a cosh(Y / a)) radians of latitude
+    import math
+
+    a_m = 6378137.0
+    half = 20037508.342789244
+    cell = 2 * half / (256 * 2**zoom)
+    northing = half - 128 * cell
+    deg_x = cell / a_m * 180 / math.pi
+    deg_y = cell / (a_m * math.cosh(northing / a_m)) * 180 / math.pi
+    pin = P._pin(b, lv, atom)
+    assert float(pin["XSCALE"]) == pytest.approx(min(1, 0.25 / deg_x), rel=1e-3)
+    assert float(pin["YSCALE"]) == pytest.approx(min(1, 0.25 / deg_y), rel=1e-3)
+    assert 0.17 < float(pin["XSCALE"]) < 0.36  # 1 / 5.6 at zoom 0, 1 / 2.8 at zoom 1
     reproject(
         values,
         ref,
@@ -594,6 +646,107 @@ def test_the_shards_are_cut_to_the_task_budget(spark_delta, ida, tmp_path, monke
     assert cut.shards[-2:] == (256, 256)
     np.testing.assert_array_equal(cut[:], full[:])
     assert _pyramid.window_cells("mode", "uint8", 1 << 20) > 0
+
+
+@pytest.mark.parametrize("chunk", [181, 120, 100])
+def test_no_atom_reads_outside_the_window_its_unit_was_planned_from(
+    tmp_path, monkeypatch, chunk
+):
+    """A table source gives a unit the manifest rows of its window only; an atom whose window passed it by a column
+    (the two edges were computed on different float paths) would read a missing row as fill. A source with chunk
+    columns that do not line up with the level's blocks, at a budget that cuts the blocks.
+    """
+    from databricks.labs.gbx.zarr import _pyramid as P
+    from databricks.labs.gbx.zarr import _read
+
+    path = tmp_path / "s.zarr"
+    H.era5_box_store(path, hours=1, lon0=-180.0, nx=1440)
+    g = zarr.open_group(str(path), mode="r+")
+    data = g["mean_sea_level_pressure"][:]
+    del g["mean_sea_level_pressure"]
+    v = g.create_array(
+        "mean_sea_level_pressure",
+        shape=data.shape,
+        chunks=(1, 40, chunk),
+        dtype="f4",
+        fill_value=float("nan"),
+        dimension_names=("time", "latitude", "longitude"),
+    )
+    v[:] = data
+    monkeypatch.setattr(_read, "_budget_bytes", lambda: 4 << 20)
+    plan = P.plan_pyramid(None, str(path), **P.defaults())
+    arrays = P._arrays(plan, None, None, 4 << 20, 1)
+    b = P._build_of(plan, arrays, str(tmp_path / "x"), 4 << 20)
+    arr = arrays[("3", "mean_sea_level_pressure")]
+    lv = b.levels["3"]
+    blocks = list(P._blocks(arr.meta.shape, arr.block))
+    assert len(blocks[-1]) > 2  # the level is cut into several blocks across
+    for y0, y1 in blocks[-2]:
+        for x0, x1 in blocks[-1]:
+            window = P._source_window(b, lv, y0, y1, x0, x1)
+            if window is None:
+                continue
+            for a in P._atoms(b, arr, lv, y0, y1, x0, x1, 12):
+                r0, r1, c0, c1 = a.window
+                assert (window[0], window[2]) <= (r0, c0) and (r1, c1) <= (
+                    window[1],
+                    window[3],
+                ), (a, window)
+
+
+def test_a_table_unit_carries_the_rows_of_every_atom_window(
+    spark_delta, tmp_path, monkeypatch
+):
+    from databricks.labs.gbx.zarr import _plan
+    from databricks.labs.gbx.zarr import _pyramid as P
+    from databricks.labs.gbx.zarr import _read
+    from databricks.labs.gbx.zarr._access import FUSE
+
+    path = tmp_path / "s.zarr"
+    H.era5_box_store(path, hours=1, lon0=-180.0, nx=1440)
+    g = zarr.open_group(str(path), mode="r+")
+    data = g["mean_sea_level_pressure"][:]
+    del g["mean_sea_level_pressure"]
+    v = g.create_array(
+        "mean_sea_level_pressure",
+        shape=data.shape,
+        chunks=(1, 40, 181),
+        dtype="f4",
+        fill_value=float("nan"),
+        dimension_names=("time", "latitude", "longitude"),
+    )
+    v[:] = data
+    src = H.registered_source(monkeypatch, path)
+    monkeypatch.setattr(_read, "_open_source", lambda *a, **k: src)
+    monkeypatch.setattr(_read, "source_access", lambda *a, **k: FUSE)
+    monkeypatch.setattr(_read, "_budget_bytes", lambda: 4 << 20)
+    plain, table = str(tmp_path / "plain.zarr"), str(tmp_path / "table.zarr")
+    got = gbx_zarr_pyramid(spark_delta, str(path), plain)
+    gbx_zarr_pyramid(spark_delta, "cat.sch.t", table, source_type="table")
+    for lv in got["levels"]:
+        np.testing.assert_array_equal(
+            zarr.open_array(f"{plain}/{lv}/mean_sea_level_pressure", mode="r")[:],
+            zarr.open_array(f"{table}/{lv}/mean_sea_level_pressure", mode="r")[:],
+        )
+    # and by construction: the rows of a unit cover the chunks every atom window touches
+    plan = P.plan_pyramid(
+        spark_delta, "cat.sch.t", **{**P.defaults(), "source_type": "table"}
+    )
+    arrays = P._arrays(plan, None, None, 4 << 20, 1)
+    b = P._build_of(plan, arrays, str(tmp_path / "y"), 4 << 20)
+    arr = arrays[("3", "mean_sea_level_pressure")]
+    meta = plan.src.arrays[plan.paths["mean_sea_level_pressure"]]
+    for unit in P._units(plan, b, 0):
+        body = unit.body
+        if body["level"] != "3":
+            continue
+        rows = {
+            _plan.row_unit_key(meta, r) for r in _plan.Unit.from_json(body["read"]).rows
+        }
+        for a in P._atoms(b, arr, b.levels["3"], *body["y"], *body["x"], 12):
+            box = P._source_box(b, "mean_sea_level_pressure", [(0, 1)], a.window)
+            for key in _plan.keys_of_boxes(meta, [box]):
+                assert key in rows, (key, body)
 
 
 def test_a_registered_table_source_builds_the_same_pyramid(

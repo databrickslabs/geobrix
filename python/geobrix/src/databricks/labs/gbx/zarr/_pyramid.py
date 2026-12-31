@@ -1165,9 +1165,10 @@ def _source_window(b: _Build, lv: Level, y0, y1, x0, x1):
         return y0, y1, x0, x1
     from databricks.labs.gbx.core.crs import get_transformer
 
-    t = lv.transform_affine * _translation(x0, y0)
-    left, top = t.c, t.f
-    right, bottom = left + t.a * (x1 - x0), top + t.e * (y1 - y0)
+    # every edge on one path, c + a * index, so a block and an atom that share an edge compute the same number
+    t = lv.transform_affine
+    left, top = t.c + t.a * x0, t.f + t.e * y0
+    right, bottom = t.c + t.a * x1, t.f + t.e * y1
     w, s, e, n = get_transformer(lv.crs, b.src_crs).transform_bounds(
         left, bottom, right, top, densify_pts=21
     )
@@ -1235,6 +1236,16 @@ def _atoms(b: _Build, arr: _Array, lv: Level, y0, y1, x0, x1, width: int):
                 b, lv, ya, min(ya + cy, y1), xa, min(xa + cx, x1), width
             )
     return out
+
+
+def _union(windows) -> tuple[int, int, int, int]:
+    """The window ``(r0, r1, c0, c1)`` that holds every one of ``windows``."""
+    return (
+        min(w[0] for w in windows),
+        max(w[1] for w in windows),
+        min(w[2] for w in windows),
+        max(w[3] for w in windows),
+    )
 
 
 def _groups(atoms: list[_Atom], block: int, width: int, budget: int):
@@ -1353,7 +1364,15 @@ def _units(plan, b: _Build, i: int) -> list[_PUnit]:
                 if window is None:
                     continue  # off the source: nothing to write
                 if plan.src.kind == "table":
-                    box = _source_box(b, v, lead_ranges, window)
+                    # the rows a unit carries are those of every window an atom of it reads, which may pass the
+                    # block's own by a cell
+                    width = 3 * max(np.dtype(arr.meta.dtype).itemsize, 4)
+                    atoms = _atoms(b, arr, lv, y0, y1, x0, x1, width)
+                    if not atoms:
+                        continue
+                    box = _source_box(
+                        b, v, lead_ranges, _union([a.window for a in atoms])
+                    )
             pending.append((v, body, box))
     if i > 0 or plan.src.kind != "table":
         return [_PUnit(body) for _, body, _ in pending]
@@ -1489,6 +1508,7 @@ def _finest_unit(b: _Build, u: dict) -> tuple[int, int]:
     lead_ranges = [tuple(r) for r in u["lead"]]
     dtype = np.dtype(arr.meta.dtype).newbyteorder("=")
     width = 3 * max(dtype.itemsize, 4)
+    native = b.native and lv.name == b.order[0]
     atoms = _atoms(b, arr, lv, y0, y1, x0, x1, width)
     if not atoms:
         return 0, 0
@@ -1505,6 +1525,27 @@ def _finest_unit(b: _Build, u: dict) -> tuple[int, int]:
         b.reader, Unit.from_json(u["read"]) if "read" in u else Unit(arr.path, (), ())
     )
     written, shards = 0, set()
+    src_crs, dst_crs = resolve_crs(b.src_crs), resolve_crs(lv.crs)
+    warps = (
+        {}
+        if native
+        else {
+            a: dict(
+                src_transform=_affine(b.src_transform)
+                * _translation(a.window[2], a.window[0]),
+                src_crs=src_crs,
+                dst_transform=lv.transform_affine * _translation(a.xa, a.ya),
+                dst_crs=dst_crs,
+                resampling=Resampling[WARP[arr.method]],
+                src_nodata=arr.missing,
+                # an integer with no missing value has no destination nodata either: GDAL would move a valid cell
+                # equal to it (0, the fill) to the next value
+                dst_nodata=None if arr.missing is None else arr.fill,
+                **_pin(b, lv, a),
+            )
+            for a in atoms
+        }
+    )
     try:
         for lead_index, pos, rest in _leads(b, arr.var, lead_ranges, batch):
             dst = None
@@ -1514,7 +1555,7 @@ def _finest_unit(b: _Build, u: dict) -> tuple[int, int]:
                 )
                 if dst is None:
                     dst = np.full((values.shape[0], y1 - y0, x1 - x0), arr.fill, dtype)
-                if b.native and lv.name == b.order[0]:
+                if native:
                     dst[:] = values
                     continue
                 for a in members:
@@ -1525,20 +1566,11 @@ def _finest_unit(b: _Build, u: dict) -> tuple[int, int]:
                     part = np.full(
                         (values.shape[0], a.yb - a.ya, a.xb - a.xa), arr.fill, dtype
                     )
-                    reproject(
-                        piece,
-                        part,
-                        src_transform=_affine(b.src_transform) * _translation(c0, r0),
-                        src_crs=resolve_crs(b.src_crs),
-                        dst_transform=lv.transform_affine * _translation(a.xa, a.ya),
-                        dst_crs=resolve_crs(lv.crs),
-                        resampling=Resampling[WARP[arr.method]],
-                        src_nodata=arr.missing,
-                        # an integer with no missing value has no destination nodata either: GDAL would move a
-                        # valid cell equal to it (0, the fill) to the next value
-                        dst_nodata=None if arr.missing is None else arr.fill,
-                        **_pin(b, lv, a),
-                    )
+                    how = warps[a]
+                    # one step a call: GDAL's warp of several bands lets the NaNs of one step into the others
+                    # (a cloud mask that differs by step), so the answer would follow the number of steps held
+                    for j in range(values.shape[0]):
+                        reproject(piece[j], part[j], **how)
                     dst[:, a.ya - y0 : a.yb - y0, a.xa - x0 : a.xb - x0] = part
             w, s = _emit(sink, arr, lead_index, dst, y0, x0)
             written += w

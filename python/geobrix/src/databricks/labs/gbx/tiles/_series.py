@@ -21,7 +21,9 @@ machine shows late is not dropped. A write returns only once the root and the re
 from __future__ import annotations
 
 import json
+import logging
 import os
+import re
 import shutil
 import time
 import uuid
@@ -48,6 +50,52 @@ _EMPTY = "\0empty"  # ``ignored`` value of an empty step folder (a task made it 
 _OWN_FILES = set(ROOT.values()) | {MARKER, "collection.json", "items.json"}
 _TMP = ".tmp-"  # in the name of a file ``write_json`` is writing
 _LOG = ".gbx-series.d"  # the record: one version per publish round, see ``_Record``
+_REV = re.compile(r"[0-9a-f]{32}")  # a version id: ``uuid4().hex``
+_WRITE = re.compile(r"[0-9a-f]{8,32}")  # a write id: hex, as the writers make it
+_log = logging.getLogger(__name__)
+
+
+def safe_token(tok: Any) -> bool:
+    """Whether ``tok`` can name a step: one plain name directly under the root. A token read from a record, a version or a
+    marker is a path part, so a hand-edited or corrupt file must not reach outside the root (``..``, ``/``, ``\\``, NUL,
+    an absolute path) or name a dot file or a root file."""
+    return (
+        isinstance(tok, str)
+        and tok not in ("", ".", "..")
+        and not tok.startswith(".")
+        and os.path.basename(tok) == tok
+        and not any(c in tok for c in "/\\\0")
+        and tok not in _OWN_FILES
+    )
+
+
+def safe_write(write: Any) -> bool:
+    """Whether ``write`` is a write id as the writers make it (hex): it becomes part of a dot file's name."""
+    return isinstance(write, str) and _WRITE.fullmatch(write) is not None
+
+
+def _safe_steps(steps: Any, where: str) -> Dict[str, dict]:
+    """The entries of ``steps`` (read from ``where``) whose token and write id are safe; the others are dropped, logged."""
+    out: Dict[str, dict] = {}
+    bad = []
+    for tok, e in (steps or {}).items() if isinstance(steps, dict) else ():
+        if (
+            safe_token(tok)
+            and isinstance(e, dict)
+            and e.get("token") in (None, tok)
+            and (e.get("write") is None or safe_write(e.get("write")))
+        ):
+            out[tok] = e
+        else:
+            bad.append(tok)
+    if bad:
+        _log.warning(
+            "tile series: ignored %d step entries that name no safe step in %s: %r",
+            len(bad),
+            where,
+            bad[:5],
+        )
+    return out
 
 
 def step_workers(n_steps: int) -> int:
@@ -341,6 +389,11 @@ def step_token(value: Any, s: Settings) -> str:
 
 
 def step_path(root: str, s: Settings, token: str) -> str:
+    """The path of step ``token``: a name directly under ``root``. A token that is no plain name is refused."""
+    if not safe_token(token):
+        raise ValueError(
+            f"{token!r} is not a tile series step token. Fix: remove that entry from the series record"
+        )
     return os.path.join(root, f"{token}.pmtiles" if s.layout == "pmtiles" else token)
 
 
@@ -516,7 +569,10 @@ def list_steps(
             continue  # a copy under another name is not this step
         if _foreign(s, tok, info, cache, adopt):
             if ignored is not None:
-                ignored[tok] = info.get("write")
+                w = info.get("write")
+                ignored[tok] = (
+                    w if safe_write(w) else None
+                )  # an id that is no write id is nobody's
             continue
         out[tok] = {**info, "sig": sig}
     return out
@@ -533,7 +589,7 @@ def _unfinished_folder(path: str) -> Optional[str]:
     if not names:
         return _EMPTY
     m = _read_json(os.path.join(path, _STEP_MARKER))
-    if m is not None and m.get("status") == "writing" and m.get("write"):
+    if m is not None and m.get("status") == "writing" and safe_write(m.get("write")):
         return str(m["write"])
     return None
 
@@ -722,7 +778,18 @@ def _delete_steps(root: str, s: Settings, tokens: List[str]) -> None:
     through the delete leaves nothing a wider window can bring back; with no rename its marker goes first.
     """
     for tok in tokens:
+        if not safe_token(tok):
+            _log.warning(
+                "tile series: did not delete %r under %s: it names no step", tok, root
+            )
+            continue
         p = step_path(root, s, tok)
+        if os.path.islink(p) or os.path.dirname(p) != root.rstrip(os.sep):
+            _log.warning(
+                "tile series: did not delete %s: it is not a step directly under the root",
+                p,
+            )
+            continue
         if s.layout == "pmtiles":
             if os.path.exists(p):
                 os.remove(p)
@@ -829,24 +896,46 @@ def _record(root: str) -> _Record:
         unreadable = []
         for n in names:
             doc = _read_json(os.path.join(d, n))
-            if (
-                doc is None
-                or not isinstance(doc.get("steps"), dict)
-                or not doc.get("rev")
-            ):
+            if doc is None or not isinstance(doc.get("steps"), dict):
                 unreadable.append(n)
                 continue
-            docs[str(doc["rev"])] = doc
+            rev = doc.get("rev")
+            if (
+                not isinstance(rev, str)
+                or _REV.fullmatch(rev) is None
+                or n != f"{rev}.json"
+            ):
+                _log.warning(
+                    "tile series: ignored the version %s under %s: its id is not its name",
+                    n,
+                    d,
+                )
+                continue  # never merged, never removed: a publish acts only on what it can name
+            docs[rev] = {
+                **doc,
+                "steps": _safe_steps(doc["steps"], os.path.join(d, n)),
+                "parents": [
+                    p
+                    for p in doc.get("parents") or ()
+                    if isinstance(p, str) and _REV.fullmatch(p)
+                ],
+                "deleted": [t for t in doc.get("deleted") or () if safe_token(t)],
+            }
         if docs or not names:
             break
         time.sleep(
             _MARKER_WAIT
         )  # every version listed went before it was read: a publish merged them, list again
-    temps = [n for n in listed if _TMP in n]
+    temps = [
+        n
+        for n in listed
+        if _TMP in n and n.startswith(".") and os.path.basename(n) == n
+    ]
     if not docs:
         m = read_marker(root) or {}
         return _Record(
-            dict(m.get("steps") or {}), [], [], set(), m.get("retain"), 0, unreadable, set(), temps
+            _safe_steps(m.get("steps"), os.path.join(root, MARKER)), [], [], set(), m.get("retain"), 0, unreadable,
+            set(), temps,
         )  # fmt: skip
     named = {str(p) for doc in docs.values() for p in doc.get("parents") or ()}
     heads = sorted(
@@ -1024,7 +1113,10 @@ class _Publish:
         self.explicit = retain is not None
         self.window = None if retain == "all" else retain
         self.window_n = 0
-        self.rec = _record(root)
+        self.tokens_ok: Set[str] = (
+            set()
+        )  # recorded tokens that ``_read`` checked against their values
+        self.rec = self._read()
         self.seen = dict(
             self.rec.steps
         )  # the record's entries as this publish last read them
@@ -1061,11 +1153,35 @@ class _Publish:
             {}
         )  # the last round's steps: the listing's, and those ``_carry`` kept
 
+    def _read(self) -> _Record:
+        """The record, with only the entries whose token is the token of their own value in this series: a token is a
+        path part, so one a hand-edited or corrupt version made up is dropped (and logged), never acted on.
+        """
+        rec = _record(self.root)
+        bad = []
+        for tok, e in list(rec.steps.items()):
+            if tok in self.tokens_ok:
+                continue
+            try:
+                ok = step_token(T.from_iso(e["value"]), self.s) == tok
+            except Exception:  # noqa: BLE001 - no value, or one this series cannot hold
+                ok = False
+            if ok:
+                self.tokens_ok.add(tok)
+            else:
+                bad.append(tok)
+                del rec.steps[tok]
+        if bad:
+            _log.warning("tile series: ignored %d recorded steps at %s whose token is not their value's: %r",
+                         len(bad), self.root, bad[:5])  # fmt: skip
+        rec.conflicts -= set(bad)
+        return rec
+
     def rounds(self) -> None:
         """Merge, list and write until the record holds what the last round wrote (see ``publish``)."""
         while True:
             found = self._round()
-            rec = self.rec = _record(self.root)
+            rec = self.rec = self._read()
             # the record holds what this round wrote (compared as it reads back: JSON has lists where the listing had
             # tuples), and the window: a write that named one meanwhile set the newer
             same = (
@@ -1186,7 +1302,7 @@ class _Publish:
         mine = self.own & set(self.keep)
         if not mine and not self.dropped:
             return set(), set()
-        rec = _record(self.root)
+        rec = self._read()
         doc = _read_json(os.path.join(self.root, ROOT[self.s.layout])) or {}
         tokens = set((doc.get("time") or {}).get("tokens") or ())
         self.rec = rec

@@ -1309,7 +1309,7 @@ def _whole_archives(tmp_path, name, monkeypatch, cap):
     monkeypatch.setattr(pm_mod._shard.ScratchWriter, "__init__", spy)
     root = tmp_path / name
     w = _pm_writer(root, timeUnit="hour", stepsWhole="true")
-    w.write_id = "fixedwriteid"  # the stamp is part of the archive: equal writes make equal bytes
+    w.write_id = "0123456789ab"  # a fixed id (hex, as a writer makes it): the stamp is part of the archive: equal writes make equal bytes
     rows = [r for h in range(4) for r in _dups(h)]
     w.commit([w.write(iter(rows))])
     got = {
@@ -2261,3 +2261,93 @@ def test_a_write_that_publishes_after_the_step_it_wrote_was_replaced_records_the
     on_disk = S.pmtiles_step(str(root / "20260601T02Z.pmtiles"))
     assert on_disk["write"] == b.write_id
     assert (rec["bounds"], rec["maxzoom"]) == (on_disk["bounds"], on_disk["maxzoom"])
+
+
+# ---- a token read from the disk is a path part: a hand-edited record reaches nothing outside the root ----
+
+
+def test_a_hand_edited_version_reaches_no_file_outside_the_root(tmp_path):
+    """A version names steps ``../x``, an absolute path and ``../out/z``, a step with a write id that is no write id, a
+    parent ``../../victim`` and a window that would delete them all. A publish drops each entry and leaves every file
+    outside the root as it was."""
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0])))])
+    sentinels = [
+        tmp_path / "x.pmtiles",
+        tmp_path / "abs.pmtiles",
+        tmp_path / "out" / "z.pmtiles",
+        tmp_path / "victim.json",
+    ]
+    for p in sentinels:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("keep me")
+    entry = {
+        "value": "2026-05-01T00:00:00Z",
+        "minzoom": 0,
+        "maxzoom": 1,
+        "bounds": None,
+    }
+    rev = "ab" * 16
+    bad = {
+        "../x": entry,
+        str(tmp_path / "abs"): entry,
+        "../out/z": entry,
+        "20260601T09Z": {**entry, "value": "2026-06-01T09:00:00Z", "write": "../../w"},
+        ".gbx-series.json": entry,
+    }
+    doc = {"rev": rev, "parents": ["../../victim"], "steps": bad, "retain": 1, "retain_n": 99,
+           "deleted": ["../x"], "at": 0}  # fmt: skip
+    (root / S._LOG / f"{rev}.json").write_text(json.dumps(doc))
+    rec = S._record(str(root))
+    assert not set(bad) & set(rec.steps) and rec.deleted == set()
+    later = _whole(root)
+    later.commit([later.write(iter(steps([1])))])
+    for p in sentinels:
+        assert p.read_text() == "keep me"
+    assert not set(bad) & set(S.recorded_steps(str(root)))
+    assert _published(root) == ["20260601T01Z"]  # the record's window of one step holds
+
+
+def test_a_recorded_token_that_is_not_its_values_is_dropped(tmp_path):
+    """A version names step ``20260601T03Z`` with the value of 05:00: the token is not that value's, so no publish acts
+    on it."""
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0])))])
+    rev = "cd" * 16
+    doc = {"rev": rev, "parents": [], "retain": None, "retain_n": 0, "deleted": [], "at": 0,
+           "steps": {"20260601T03Z": {"value": "2026-06-01T05:00:00Z", "minzoom": 0, "maxzoom": 1, "bounds": None}}}  # fmt: skip
+    (root / S._LOG / f"{rev}.json").write_text(json.dumps(doc))
+    later = _whole(root)
+    later.commit([later.write(iter(steps([1])))])
+    assert "20260601T03Z" not in S.recorded_steps(str(root))
+    assert _published(root) == ["20260601T00Z", "20260601T01Z"]
+
+
+@pytest.mark.parametrize(
+    "tok",
+    ["../x", "/etc/passwd", "a/b", "a\\b", "..", ".hidden", "x\0y", "series.json"],
+)
+def test_no_step_path_or_delete_leaves_the_root(tmp_path, tok):
+    s = S.Settings(layout="pmtiles", kind="utc", unit="hour", period="PT1H")
+    root = tmp_path / "s"
+    root.mkdir()
+    (tmp_path / "x.pmtiles").write_text("keep me")
+    with pytest.raises(ValueError, match="Fix:"):
+        S.step_path(str(root), s, tok)
+    S._delete_steps(str(root), s, [tok])
+    assert (tmp_path / "x.pmtiles").read_text() == "keep me"
+
+
+def test_a_version_whose_id_is_not_its_name_is_never_merged(tmp_path):
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0])))])
+    (tmp_path / "victim.json").write_text("keep me")
+    doc = {"rev": "../../victim", "parents": [], "steps": {}, "retain": None, "at": 0}
+    (root / S._LOG / f"{'ef' * 16}.json").write_text(json.dumps(doc))
+    later = _whole(root)
+    later.commit([later.write(iter(steps([1])))])
+    assert (tmp_path / "victim.json").read_text() == "keep me"
+    assert _published(root) == ["20260601T00Z", "20260601T01Z"]

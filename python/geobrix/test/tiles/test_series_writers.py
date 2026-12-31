@@ -2967,7 +2967,8 @@ def _covers(outer, inner):
     )
 
 
-def test_two_writes_of_one_new_folder_step_both_land_in_its_extent(tmp_path):
+@pytest.mark.parametrize("a_first", [True, False])
+def test_two_writes_of_one_new_folder_step_both_land_in_its_extent(tmp_path, a_first):
     """Two writes find the step incomplete and both write tiles into it, before either commits: A z2 in the west, B z5 in
     the east. Whichever commits first, the step marker, its TileJSON and the root cover both writes' tiles.
     """
@@ -2978,8 +2979,8 @@ def test_two_writes_of_one_new_folder_step_both_land_in_its_extent(tmp_path):
     west = [(H0, 2, x, 1, png(1)) for x in (0, 1)]
     east = [(H0, 5, x, 12, png(2)) for x in (30, 31)]
     ma, mb = a.write(iter(west)), b.write(iter(east))
-    a.commit([ma])
-    b.commit([mb])
+    for w, m in [(a, ma), (b, mb)] if a_first else [(b, mb), (a, ma)]:
+        w.commit([m])
     step = root / "20260601T00Z"
     want_w = C.bounds_of(2, 0, 1, 1, 1)
     want_e = C.bounds_of(5, 30, 31, 12, 12)
@@ -3023,3 +3024,128 @@ def test_a_writes_own_vector_rows_of_one_tile_still_take_the_last(tmp_path):
     assert (
         json.load(open(root / "20260601T00Z" / ".gbx-xyz.json"))["status"] == "complete"
     )
+
+
+# ---- merge gate: a folder commit always publishes; own extent; a failed task's undo ----
+
+
+def _tokens(root):
+    path = root / "tilejson.json"
+    return json.load(open(path))["time"]["tokens"] if path.exists() else None
+
+
+def test_a_folder_rerun_of_recorded_steps_applies_a_new_retain(tmp_path):
+    """A rerun whose tiles are all there still publishes: the window it names applies."""
+    root = tmp_path / "f"
+    w = _xyz_writer(root)
+    w.commit([w.write(iter(steps([0, 1, 2])))])
+    again = _xyz_writer(root, retain="1")
+    again.commit([again.write(iter(steps([2])))])
+    assert _tokens(root) == ["20260601T02Z"]
+    assert _folders(root) == ["20260601T02Z"]
+
+
+def test_a_folder_rerun_rebuilds_a_missing_root(tmp_path):
+    root = tmp_path / "f"
+    w = _xyz_writer(root)
+    w.commit([w.write(iter(steps([0])))])
+    os.remove(root / "tilejson.json")
+    again = _xyz_writer(root)
+    again.commit([again.write(iter(steps([0])))])
+    assert _tokens(root) == ["20260601T00Z"]
+
+
+def test_a_write_puts_its_extent_back_when_a_lagging_merge_dropped_it(tmp_path):
+    """Another write's merge, made from a listing that missed this write's part, rewrites the step marker without this
+    write's extent while this write publishes: the check after the publish merges it back and publishes again.
+    """
+    from databricks.labs.gbx.ds import xyz as X
+    from databricks.labs.gbx.tiles import _contract as C
+
+    root = tmp_path / "f"
+    a, b = _xyz_writer(root), _xyz_writer(root)
+    ma = a.write(iter([(H0, 2, x, 1, png(1)) for x in (0, 1)]))
+    mb = b.write(iter([(H0, 5, x, 12, png(2)) for x in (30, 31)]))
+    tok = "20260601T00Z"
+    step = root / tok
+    rec_b = b._merge([mb])[tok]
+    real = S.publish
+    lagged = []
+
+    def publish(*args, **kw):
+        out = real(*args, **kw)
+        if (
+            not lagged
+        ):  # b merges from a listing that does not show a's part, and a stale marker
+            lagged.append(1)
+            S.write_json(
+                str(step / f"{X._PART}{b.write_id}.json"),
+                {
+                    "write": b.write_id,
+                    "rects": {str(z): r for z, r in rec_b["rects"].items()},
+                    "made": 2,
+                    "paths": 2,
+                },
+            )
+            short = b._step_marker(tok, rec_b, {}, None)
+            S.write_json(str(step / "tilejson.json"), X._tilejson_doc(short, {}))
+            S.write_json(str(step / ".gbx-xyz.json"), short)
+        return out
+
+    import unittest.mock as mock
+
+    with mock.patch.object(S, "publish", side_effect=publish):
+        a.commit([ma])
+    marker = json.load(open(step / ".gbx-xyz.json"))
+    top = json.load(open(root / "tilejson.json"))
+    for doc in (marker, top):
+        assert (doc["minzoom"], doc["maxzoom"]) == (2, 5)
+        assert _covers(doc["bounds"], C.bounds_of(2, 0, 1, 1, 1))
+        assert _covers(doc["bounds"], C.bounds_of(5, 30, 31, 12, 12))
+
+
+def test_a_failed_task_leaves_a_tile_another_write_put_over_its_own(tmp_path):
+    """A task removes on failure only the tiles that still hold the bytes it wrote."""
+    root = tmp_path / "f"
+    w = _xyz_writer(root)
+    tile = root / "20260601T00Z" / "0" / "0" / "0.pbf"
+    mine = root / "20260601T00Z" / "1" / "0" / "0.pbf"
+
+    def rows():
+        yield (H0, 0, 0, 0, mvt(1))
+        yield (H0, 1, 0, 0, mvt(4))
+        tile.write_bytes(mvt(2))  # another write's tile lands in the overlap window
+        yield (H0, 1, 1, 0, None)  # then this task fails
+
+    with pytest.raises(ValueError, match="no bytes"):
+        w.write(rows())
+    assert tile.read_bytes() == mvt(2)
+    assert not mine.exists()  # its own tile, still its bytes, goes
+
+
+def test_a_rerun_publishes_the_tiles_a_failed_merge_left_in_a_step(
+    tmp_path, monkeypatch
+):
+    """A write that merged into a step another write completed, then failed to publish, leaves its tiles there; a rerun of
+    the same input puts them in the root."""
+    root = tmp_path / "f"
+    a, b = _xyz_writer(root), _xyz_writer(root)
+    west = [(H0, 2, x, 1, png(1)) for x in (0, 1)]
+    ma = a.write(iter(west))  # both write before either commits
+    b.commit([b.write(iter([(H0, 5, x, 12, png(2)) for x in (30, 31)]))])
+    real = S.publish
+
+    def boom(*args, **kw):
+        raise RuntimeError("publish failed")
+
+    monkeypatch.setattr(S, "publish", boom)
+    with pytest.raises(RuntimeError):
+        a.commit([ma])
+    monkeypatch.setattr(S, "publish", real)
+    assert (
+        json.load(open(root / "tilejson.json"))["minzoom"] == 5
+    )  # the root misses a's tiles
+    again = _xyz_writer(root)
+    again.commit([again.write(iter(west))])
+    top = json.load(open(root / "tilejson.json"))
+    assert (top["minzoom"], top["maxzoom"]) == (2, 5)

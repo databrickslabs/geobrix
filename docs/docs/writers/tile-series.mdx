@@ -160,7 +160,7 @@ A scheduled job adds the newest step and leaves the others as they are. Write th
   source="docs/tests/python/formats/tile_series_examples.py"
   testFile="docs/tests/python/formats/test_tile_series_examples.py" />
 
-An append writes only the new step, then rebuilds the root. The rebuild checks the step it wrote and trusts the recorded root for the others. It makes the same number of file system calls however many steps the series holds, so an hourly feed fits. A write that replaces a step the root already names leaves a small guard file until the root is written. If a kill leaves it, the next write checks that step again.
+An append writes only the new step, then rebuilds the root. The rebuild checks the step it wrote and trusts the recorded root for the others. It makes the same number of file system calls however many steps the series holds, so an hourly feed fits. A write that replaces a step the root already names leaves a small guard file until the root is written. If a kill leaves it, the next write checks that step again. A folder write that adds tiles to a step another write finished, and then fails, leaves those tiles in the step. The root may not cover them. A rerun of the same input finds the tiles, puts them in the root and leaves the bytes as they are. An overwrite removes them.
 
 `retain` is a duration or a count. A duration keeps the steps strictly after `latest - duration`. A count keeps the last N steps. The window is measured from the latest step, never from the clock, so a rerun drops the same steps. The call rewrites the root first, so clients stop seeing expired steps, then it deletes their files. The value `"all"` clears a window that an earlier call recorded.
 

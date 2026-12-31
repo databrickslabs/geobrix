@@ -143,6 +143,46 @@ _EXT_KIND = {ext: kind for kind, ext in EXT.items()}
 REPEAT_FIX = "one mosaic per step: combine the step's rasters (mint_vrt or a VRT per step) before the pyramid"
 
 
+def _remove_own_tiles(rec: dict) -> None:
+    """Remove the tiles a task message says it created, each only while it holds the bytes the task wrote (``sums``): a
+    tile another write put over it in the meantime stays. A message with no sums (no tile written) removes what it names.
+    """
+    sums = rec.get("sums") or {}
+    for p in rec["paths"]:
+        want = sums.get(p)
+        try:
+            if want is not None:
+                if os.path.getsize(p) != want[0]:
+                    continue
+                with open(p, "rb") as fh:
+                    if zlib.crc32(fh.read()) != want[1]:
+                        continue
+            os.remove(p)
+        except FileNotFoundError:
+            continue
+
+
+def _covers(outer: Dict, bounds, minzoom: int, maxzoom: int) -> bool:
+    """Whether the TileJSON-like ``outer`` (a root or a step marker) holds ``bounds`` and the zooms. A side with no
+    bounds to compare (none is written so) is judged by its zooms alone."""
+    ob = outer.get("bounds")
+    held = (
+        not (isinstance(bounds, list) and len(bounds) == 4)
+        or not (isinstance(ob, list) and len(ob) == 4)
+        or (
+            ob[0] <= bounds[0]
+            and ob[1] <= bounds[1]
+            and ob[2] >= bounds[2]
+            and ob[3] >= bounds[3]
+        )
+    )
+    return (
+        held
+        and outer.get("minzoom", minzoom) <= minzoom
+        and outer.get("maxzoom", maxzoom) >= maxzoom
+    )
+
+
 def _part_path(step_dir: str, write_id: str) -> str:
     return os.path.join(step_dir, f"{_PART}{write_id}.json")
 
@@ -765,6 +805,11 @@ class XyzSeriesWriter(DataSourceWriter):
                 _make_dirs(self.root, os.path.dirname(target), made)
                 if not existed:
                     rec["paths"].append(target)
+                    # what this task put there: a failure removes the file only while it still holds these bytes
+                    rec.setdefault("sums", {})[target] = [
+                        len(payload),
+                        zlib.crc32(payload),
+                    ]
                 with open(
                     target, "wb"
                 ) as fh:  # one sequential write: no rename on a Volume
@@ -779,9 +824,7 @@ class XyzSeriesWriter(DataSourceWriter):
         """A failed task leaves what it found: its files, the directories it made, and the markers it wrote on a step that
         holds nothing else."""
         for rec in msg.steps.values():
-            for p in rec["paths"]:
-                if os.path.exists(p):
-                    os.remove(p)
+            _remove_own_tiles(rec)
         _undo_dirs([d for d in made if d not in written])
         for step_dir in written:
             self._drop_empty_step(step_dir)
@@ -925,9 +968,12 @@ class XyzSeriesWriter(DataSourceWriter):
             progress.export_phase(
                 self.root, "writing the root", export=self.note_id or self.write_id
             )
-            # always rebuilt: a rerun after a kill between the step markers and the root finds the root missing
+            # always rebuilt, at least once: a rerun after a kill between the step markers and the root finds the root
+            # missing, and a rerun whose tiles are all there still applies the window and settings it names
             deadline = time.monotonic() + S.CHANGE_WAIT
-            while touched:
+            first = True
+            while first or touched:
+                first = False
                 S.publish(
                     self.root,
                     self.s,
@@ -939,10 +985,13 @@ class XyzSeriesWriter(DataSourceWriter):
                     note=self.note_id is not None,
                     note_id=self.note_id,
                 )
+                # another write's merge, from a listing that did not show this write's part yet, may have left a step
+                # marker without this write's tiles: such a step is merged again from this write's own extent
+                self._restore_own_extents(merged)
                 # another write may have merged its tiles into one of these steps after this write read the step: the
-                # record and the root are read back against the step markers, and a step whose extent grew meanwhile is
-                # published again, until they agree
-                touched = self._stale_steps(list(touched))
+                # record and the root are read back against the step markers, for every step this write has tiles in
+                # (a rerun's too, whose tiles a failed write left), and a step they describe otherwise is published again
+                touched = self._stale_steps(list(merged))
                 if touched and time.monotonic() > deadline:
                     raise _refuse(
                         f"the series at {self.root} does not describe the steps {sorted(touched)[:5]} as their markers "
@@ -1053,6 +1102,31 @@ class XyzSeriesWriter(DataSourceWriter):
             "write": stamp,
         }  # fmt: skip
 
+    def _restore_own_extents(self, merged: Dict[str, dict]) -> None:
+        """Merge again each step whose marker does not cover this write's own tiles (made or found there)."""
+        from databricks.labs.gbx.tiles import _contract as C
+        from databricks.labs.gbx.tiles import _series as S
+
+        def short(item):
+            tok, rec = item
+            if not rec["paths"] or not rec["rects"]:
+                return None
+            step_dir = os.path.join(self.root, tok)
+            m = S.folder_step(step_dir)
+            if m is None:
+                return None  # dropped by a window, or not complete: nothing to describe
+            rows = [
+                {"z": z, "xmin": r[0], "xmax": r[1], "ymin": r[2], "ymax": r[3]}
+                for z, r in rec["rects"].items()
+            ]
+            zooms = [int(z) for z in rec["rects"]]
+            if _covers(m, list(C.leaf_bounds(rows)), min(zooms), max(zooms)):
+                return None
+            self._complete_step(step_dir, tok, rec)
+            return tok
+
+        S.pmap(short, merged.items())
+
     def _stale_steps(self, tokens: List[str]) -> Dict[str, dict]:
         """The steps among ``tokens`` that the record or the root describe otherwise than their markers now do, as the
         markers describe them (the ``touched`` of another publish)."""
@@ -1072,30 +1146,13 @@ class XyzSeriesWriter(DataSourceWriter):
         except ValueError:
             return {}
         top = S._read_json(os.path.join(self.root, "tilejson.json")) or {}
-        tb = top.get("bounds")
         out = {}
         for t, e in now.items():
             r = recorded.get(t)
             if r is None:
                 continue  # dropped by a window, or deleted by an overwrite: not this write's to bring back
             same = all(r.get(f) == e.get(f) for f in ("minzoom", "maxzoom", "bounds"))
-            eb = e.get("bounds")
-            # a step or a root with no bounds to compare (none is written so) is judged by its zooms alone
-            covered = (
-                not (isinstance(eb, list) and len(eb) == 4)
-                or not (isinstance(tb, list) and len(tb) == 4)
-                or (
-                    tb[0] <= eb[0]
-                    and tb[1] <= eb[1]
-                    and tb[2] >= eb[2]
-                    and tb[3] >= eb[3]
-                )
-            )
-            inside = (
-                covered
-                and top.get("minzoom", e["minzoom"]) <= e["minzoom"]
-                and top.get("maxzoom", e["maxzoom"]) >= e["maxzoom"]
-            )
+            inside = _covers(top, e.get("bounds"), e["minzoom"], e["maxzoom"])
             if not (same and inside):
                 out[t] = e
         return out
@@ -1147,15 +1204,11 @@ class XyzSeriesWriter(DataSourceWriter):
                         if (S._read_json(part) or {}).get("rects"):
                             continue  # this write's extent is in the step's: its tiles stay with it
                         # another write completed the step without this write's tiles in its extent: they go
-                        for p in rec["paths"]:
-                            if os.path.exists(p):
-                                os.remove(p)
+                        _remove_own_tiles(rec)
                         if os.path.exists(part):
                             os.remove(part)
                         continue
-                    for p in rec["paths"]:
-                        if os.path.exists(p):
-                            os.remove(p)
+                    _remove_own_tiles(rec)
                     _prune_empty_dirs(step_dir)
                     self._drop_empty_step(step_dir)
         S.unmark_write(self.root, self.write_id)

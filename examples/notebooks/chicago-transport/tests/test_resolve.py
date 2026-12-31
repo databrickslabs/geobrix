@@ -710,3 +710,71 @@ def test_the_queue_fingerprint_ignores_row_order_and_sees_any_change():
     assert fp == resolve.queue_fingerprint(q.iloc[::-1].reset_index(drop=True))
     assert fp != resolve.queue_fingerprint(q.assign(split=["calibration", "calibration"]))
     assert len(fp) == 64
+
+
+# ---- links, entities and their guards ------------------------------------------------------------------------------
+
+LAT_M = 1 / 111195.0   # degrees of latitude in one metre
+
+
+def _guard_input(rows, coords):
+    """`rows`: (a, b, a_provider, b_provider, score, strong). `coords`: id -> metres north of the origin."""
+    links = pd.DataFrame(rows, columns=["a_id", "b_id", "a_provider", "b_provider", "score", "strong"])
+    links["pair_key"] = links["a_id"].astype(str) + "|" + links["b_id"].astype(str)
+    links["d_m"] = [abs(coords[b] - coords[a]) for a, b in zip(links["a_id"], links["b_id"])]
+    xy = pd.DataFrame({"lon": 0.0, "lat": [coords[i] * LAT_M for i in sorted(coords)]}, index=sorted(coords))
+    return links, xy
+
+
+def test_a_chain_of_links_longer_than_the_span_is_cut_at_its_weakest_link_on_the_path():
+    # 1 - 2 - 3 are 600 m apart each: 1 and 3 are 1,200 m apart. The link 2-3 is the weaker one.
+    links, xy = _guard_input([(1, 2, "osm", "overture", 0.9, True), (2, 3, "overture", "atp", 0.6, True)], {1: 0, 2: 600, 3: 1200})
+    kept, rep = resolve.guard_links(links, xy, span_m=1000.0)
+    assert kept["pair_key"].tolist() == ["1|2"]
+    assert rep["components"] == 1 and rep["split"] == 1 and rep["span_cuts"] == 1 and rep["components_after"] == 1
+
+
+def test_a_leaf_that_is_not_on_the_path_of_the_span_is_kept():
+    # 1 and 3 are too far apart; 4 hangs off 2 with the weakest link of all, but is not on the path from 1 to 3
+    links, xy = _guard_input([(1, 2, "osm", "overture", 0.9, True), (2, 3, "overture", "atp", 0.8, True), (2, 4, "overture", "afdc", 0.3, True)],
+                             {1: 0, 2: 600, 3: 1200, 4: 610})
+    kept, _ = resolve.guard_links(links, xy, span_m=1000.0)
+    assert set(kept["pair_key"]) == {"1|2", "2|4"}   # the path 1-2-3 is cut at 2-3 (0.8), the leaf stays
+
+
+def test_a_link_between_two_records_farther_than_the_span_is_cut():
+    links, xy = _guard_input([(1, 2, "osm", "overture", 0.95, True)], {1: 0, 2: 1500})
+    kept, rep = resolve.guard_links(links, xy, span_m=1000.0)
+    assert kept.empty and rep["span_cuts"] == 1 and rep["components_after"] == 0
+
+
+def test_two_records_of_one_provider_stay_when_every_link_between_them_is_strong():
+    links, xy = _guard_input([(1, 3, "osm", "overture", 0.9, True), (2, 3, "osm", "overture", 0.7, True)], {1: 0, 2: 20, 3: 10})
+    kept, rep = resolve.guard_links(links, xy)
+    assert len(kept) == 2 and rep["provider_cuts"] == 0
+
+
+def test_a_weak_link_that_would_put_a_provider_twice_in_an_entity_is_cut_and_the_stronger_one_stays():
+    links, xy = _guard_input([(1, 3, "osm", "overture", 0.9, True), (2, 3, "osm", "overture", 0.4, False)], {1: 0, 2: 20, 3: 10})
+    kept, rep = resolve.guard_links(links, xy)
+    assert kept["pair_key"].tolist() == ["1|3"] and rep["provider_cuts"] == 1
+
+
+def test_the_guard_changes_nothing_for_links_that_are_already_one_place_each():
+    links, xy = _guard_input([(1, 2, "osm", "overture", 0.9, True), (3, 4, "osm", "atp", 0.8, True)], {1: 0, 2: 40, 3: 5000, 4: 5030})
+    kept, rep = resolve.guard_links(links, xy)
+    assert len(kept) == 2 and rep == {"components": 2, "split": 0, "span_cuts": 0, "provider_cuts": 0, "components_after": 2}
+
+
+def test_the_guard_of_no_links_is_empty():
+    links, xy = _guard_input([], {})
+    kept, rep = resolve.guard_links(links, xy)
+    assert kept.empty and rep["components"] == 0
+
+
+def test_entity_stats_count_entities_multi_provider_entities_and_the_largest_for_each_family():
+    ent = pd.DataFrame({"poi_id": [1, 2, 3, 4, 5], "entity_id": [1, 1, 3, 4, 4]})
+    std = pd.DataFrame({"poi_id": [1, 2, 3, 4, 5], "provider": ["osm", "overture", "osm", "osm", "osm"], "category_family": ["fuel"] * 3 + ["car_parking"] * 2})
+    got = resolve.entity_stats(ent, std).set_index("category_family")
+    assert got.loc["fuel", "entities"] == 2 and got.loc["fuel", "multi_provider"] == 1 and got.loc["fuel", "largest"] == 2
+    assert got.loc["car_parking", "entities"] == 1 and got.loc["car_parking", "multi_provider"] == 0 and got.loc["car_parking", "records"] == 2

@@ -506,6 +506,141 @@ def entity_ids(poi_ids, links_pdf, anchors):
     return out
 
 
+ENTITY_SPAN_M = 1000.0  # no two records of one entity are farther apart than this: a chain of links cannot walk an entity along a road
+
+
+def _haversine_matrix(lon, lat):
+    """The distances in metres between every two of the points `lon`, `lat` (arrays of the same length)."""
+    lon, lat = np.radians(np.asarray(lon, dtype=float)), np.radians(np.asarray(lat, dtype=float))
+    dlat, dlon = lat[:, None] - lat[None, :], lon[:, None] - lon[None, :]
+    a = np.sin(dlat / 2) ** 2 + np.cos(lat)[:, None] * np.cos(lat)[None, :] * np.sin(dlon / 2) ** 2
+    return 2 * 6371008.8 * np.arcsin(np.sqrt(np.minimum(a, 1.0)))
+
+
+def guard_links(links, coords, span_m=ENTITY_SPAN_M):
+    """Cut links until every connected component of them is one place, and report what was cut.
+
+    `links` has one row for each pair at or above its threshold: `pair_key`, `a_id`, `b_id`, `a_provider`, `b_provider`,
+    `score`, `d_m` and `strong` (the pair's own score reaches its threshold; a pair a judge lifted is not strong).
+    `coords` has `lon` and `lat` for each record id (its index).
+
+    Two rules hold in each component, and a violated one is cut along the path that causes it, at the weakest link of
+    the path (the lowest score, then the farthest apart, then the pair key):
+
+    * **The span.** No two records are more than `span_m` apart. The path is the one between the two farthest records.
+    * **One record per provider.** A provider holds one record, unless every link of the path between its two records is
+      strong. Only weak links are cut here: two strong links are two matches.
+
+    Returns the links that remain and a report: `components` (of the links given), `split` (components cut for the span),
+    `span_cuts`, `provider_cuts` and `components_after`.
+    """
+    links = links.reset_index(drop=True)
+    if links.empty:
+        return links.copy(), {"components": 0, "split": 0, "span_cuts": 0, "provider_cuts": 0, "components_after": 0}
+    lon, lat = coords["lon"].to_dict(), coords["lat"].to_dict()
+    provider = {}
+    for a, b, pa, pb in zip(links["a_id"], links["b_id"], links["a_provider"], links["b_provider"]):
+        provider[int(a)], provider[int(b)] = pa, pb
+    ends = [(int(a), int(b)) for a, b in zip(links["a_id"], links["b_id"])]
+    order = links.assign(_k=range(len(links))).sort_values(["score", "d_m", "pair_key"], ascending=[True, False, True])["_k"].tolist()
+    rank = {k: i for i, k in enumerate(order)}   # the weakest link has the lowest rank
+    strong = links["strong"].to_numpy(dtype=bool)
+    alive = np.ones(len(links), dtype=bool)
+
+    def components(link_ids):
+        parent = {}
+
+        def find(x):
+            while parent.setdefault(x, x) != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        for k in link_ids:
+            ra, rb = find(ends[k][0]), find(ends[k][1])
+            if ra != rb:
+                parent[max(ra, rb)] = min(ra, rb)
+        groups = {}
+        for k in link_ids:
+            groups.setdefault(find(ends[k][0]), []).append(k)
+        return list(groups.values())
+
+    def path(link_ids, src, dst):
+        """The links of the shortest path (fewest links) from `src` to `dst` through `link_ids`."""
+        adj = {}
+        for k in link_ids:
+            a, b = ends[k]
+            adj.setdefault(a, []).append((b, k))
+            adj.setdefault(b, []).append((a, k))
+        prev, queue = {src: None}, [src]
+        for u in queue:
+            for v, k in sorted(adj[u], key=lambda t: t[0]):
+                if v not in prev:
+                    prev[v] = (u, k)
+                    queue.append(v)
+        out, node = [], dst
+        while prev[node] is not None:
+            node, k = prev[node][0], prev[node][1]
+            out.append(k)
+        return out
+
+    def violation(link_ids):
+        """`("span", links)`, `("provider", links)` or None: the links of the path that breaks a rule of the component."""
+        nodes = sorted({n for k in link_ids for n in ends[k]})
+        d = _haversine_matrix([lon[n] for n in nodes], [lat[n] for n in nodes])
+        i, j = np.unravel_index(int(np.argmax(d)), d.shape)
+        if d[i, j] > span_m:
+            return "span", path(link_ids, nodes[i], nodes[j])
+        by_provider = {}
+        for n in nodes:
+            by_provider.setdefault(provider[n], []).append(n)
+        for prov in sorted(by_provider):
+            members = by_provider[prov]
+            for x in range(len(members)):
+                for y in range(x + 1, len(members)):
+                    p = path(link_ids, members[x], members[y])
+                    if not all(strong[k] for k in p):
+                        return "provider", p
+        return None
+
+    first = components(range(len(links)))
+    n_split, span_cuts, provider_cuts = 0, 0, 0
+    for comp in first:
+        work, was_split = [comp], False
+        while work:
+            ids = work.pop()
+            found = violation(ids)
+            if found is None:
+                continue
+            kind, on_path = found
+            eligible = on_path if kind == "span" else [k for k in on_path if not strong[k]]
+            cut = min(eligible, key=lambda k: rank[k])
+            alive[cut] = False
+            if kind == "span":
+                span_cuts, was_split = span_cuts + 1, True
+            else:
+                provider_cuts += 1
+            rest = [k for k in ids if k != cut]
+            work.extend(components(rest))
+        n_split += was_split
+    kept = links[alive].reset_index(drop=True)
+    report = {"components": len(first), "split": n_split, "span_cuts": span_cuts, "provider_cuts": provider_cuts,
+              "components_after": len(components([k for k in range(len(links)) if alive[k]]))}
+    return kept, report
+
+
+def entity_stats(entities, std):
+    """For each family: `records`, `entities`, `multi_provider` (entities of two or more providers), `largest` (records in the biggest).
+
+    `entities` has `poi_id` and `entity_id`; `std` has `poi_id`, `provider` and `category_family`.
+    """
+    m = entities[["poi_id", "entity_id"]].merge(std[["poi_id", "provider", "category_family"]], on="poi_id")
+    g = m.groupby(["category_family", "entity_id"]).agg(size=("poi_id", "size"), providers=("provider", "nunique")).reset_index()
+    out = g.groupby("category_family").agg(records=("size", "sum"), entities=("entity_id", "size"), multi_provider=("providers", lambda s: int((s >= 2).sum())),
+                                           largest=("size", "max")).reset_index()
+    return out.sort_values("records", ascending=False).reset_index(drop=True)
+
+
 def bootstrap_prf(y_true, y_pred, groups, n=1000, seed=0):
     """Precision, recall and F1 of `y_pred` against `y_true`, with 95% intervals from a cluster bootstrap.
 

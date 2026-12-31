@@ -1,15 +1,15 @@
 """Probes of three questions about the Zarr cube code that only a Databricks runtime can answer.
 
-Each test prints one ``T14-CARRY {...}`` line with what it measured, so the run output is the record. Run the file on
+Each test prints one ``CARRY {...}`` line with what it measured, so the run output is the record. Run the file on
 Serverless environment 6 (``--serverless --extras zarr``) and on DBR 19 (``--new-cluster``):
 
 1. ``test_two_appends_at_once_one_wins``: two threads call ``gbx_zarr_pyramid(mode="append")`` on one pyramid at the
    same moment. The Delta claim should let one run and turn the other away with its ``Fix:``. The winner keeps its
    lease until the other has been turned away, so the two really overlap.
-2. ``test_mnt_paths_are_dbfs_paths_to_spark``: where the append claim lands for a ``/mnt/<mount>/...`` path on this
-   driver, the DBFS mount (where Spark puts it) or the driver's own ``/mnt`` (where ``open()`` writes the pyramid).
-   It writes one folder in a mount, so it runs only with ``--env GBX_T14_MOUNT=/mnt/<a mount you own>``; otherwise
-   the claim half records ``PRECONDITION MISSING``.
+2. ``test_mnt_paths_are_read_by_spark_from_dbfs``: how a ``/mnt/<mount>/...`` path is read on this driver. Spark
+   reads it from the DBFS mount, while the driver's own ``/mnt`` is a local folder, so a file of the mount is there for
+   Spark and not for ``open()``. The append lease refuses such a path for that reason. The test only reads: pass
+   ``--env GBX_CARRY_MOUNT=/mnt/<a mount you may read>``; without it the read half records ``PRECONDITION MISSING``.
 3. ``test_the_sampling_exchange_is_reused_with_aqe_on``: a bilinear point sample on the large route has two read
    branches over one shuffled frame. With adaptive query execution on, Spark should read that exchange once. A classic
    driver shows it in the final plan (``ReusedExchange``). A Spark Connect client (Serverless) cannot read the final
@@ -21,7 +21,6 @@ import contextlib
 import io
 import json
 import os
-import shutil
 import sys
 import threading
 import uuid
@@ -41,16 +40,16 @@ LINES: list = []
 def carry(name, **fields):
     """Keep one result line. The ``env`` fixture writes them all to the terminal report at the end of the module (a
     passing test's own output is hidden), and to a file on the Volume."""
-    LINES.append("T14-CARRY " + json.dumps({"carry": name, **fields}, default=str, sort_keys=True))
+    LINES.append("CARRY " + json.dumps({"carry": name, **fields}, default=str, sort_keys=True))
 
 
-RESULTS_DIR = os.environ.get("GBX_T14_RESULTS_DIR", "/Volumes/geospatial_docs/geobrix/sample-data/zarr-cubes-t14/results")
+RESULTS_DIR = os.environ.get("GBX_CARRY_RESULTS_DIR")  # a folder for the result file; none, none written
 
 
 @pytest.fixture(scope="module")
 def env(request, gpq):
     spark = gpq.spark
-    schema = "gbx_zarr_t14_" + uuid.uuid4().hex[:8]
+    schema = "gbx_zarr_carry_" + uuid.uuid4().hex[:8]
     spark.sql(f"CREATE SCHEMA {gpq.catalog}.{schema}")
     spark.sql(f"CREATE VOLUME {gpq.catalog}.{schema}.v")
     where = f"{gpq.catalog}.{schema}"
@@ -63,6 +62,8 @@ def env(request, gpq):
         for line in LINES:
             (reporter.write_line if reporter is not None else print)(line)
         with contextlib.suppress(Exception):
+            if not RESULTS_DIR:
+                raise OSError("no results folder")
             os.makedirs(RESULTS_DIR, exist_ok=True)
             tag = os.environ.get("DATABRICKS_RUNTIME_VERSION", "local").replace("/", "_")
             with open(f"{RESULTS_DIR}/{tag}-carries.json", "w") as f:
@@ -123,7 +124,7 @@ def test_two_appends_at_once_one_wins(env):
     results = sorted(o["result"] for o in outcomes.values())
     held = R._held(spark, R._ledger_table(path, G.LEDGER))
     third = gbx_zarr_pyramid(spark, store, path, mode="append")
-    carry("T12-two-appends-at-once", outcomes=outcomes, ledger_rows_after=len(held), third_append_steps=third["steps_written"], **runtime())  # fmt: skip
+    carry("two-appends-at-once", outcomes=outcomes, ledger_rows_after=len(held), third_append_steps=third["steps_written"], **runtime())  # fmt: skip
     assert results == ["appended", "refused"], outcomes
     loser = next(o for o in outcomes.values() if o["result"] == "refused")
     assert loser["type"] == "ZarrError" and "another append holds the lease" in loser["message"] and "Fix:" in loser["message"]  # fmt: skip
@@ -151,56 +152,44 @@ def _mounts(spark):
         return f"unavailable: {type(e).__name__}: {str(e)[:200]}"
 
 
-def test_mnt_paths_are_dbfs_paths_to_spark(env):
-    from databricks.labs.gbx.zarr import _append_guard as G
-
+def test_mnt_paths_are_read_by_spark_from_dbfs(env):
     spark = env.spark
     mounts = _mounts(spark)
-    user = [m for m in mounts if m.startswith("/mnt/")] if isinstance(mounts, list) else []
-    absent = f"/mnt/gbx_t14_absent_{uuid.uuid4().hex[:6]}"
+    absent = f"/mnt/gbx_carry_absent_{uuid.uuid4().hex[:6]}"
     says_mnt = _spark_says(spark, absent)
-    says_volume = _spark_says(spark, f"{env.volume}/absent")
     facts = {
         "driver_has_mnt": os.path.isdir("/mnt"),
         "driver_mnt_is_mount": os.path.ismount("/mnt"),
         "driver_mnt_entries": sorted(os.listdir("/mnt"))[:10] if os.path.isdir("/mnt") else None,
         "dbfs_mnt_on_driver": os.path.isdir("/dbfs/mnt"),
-        "dbfs_mnt_entries": sorted(os.listdir("/dbfs/mnt"))[:10] if os.path.isdir("/dbfs/mnt") else None,
-        "dbutils_mounts": mounts,
-        "spark_on_absent_mnt": says_mnt,
-        "spark_on_absent_volume": says_volume,
-        "spark_reads_mnt_as_dbfs": "dbfs:/mnt" in says_mnt,
-        "check_claimable_mnt": "ok" if _claimable("/mnt/x/p") else "refused",
+        "dbutils_mounts": len(mounts) if isinstance(mounts, list) else mounts,
+        "spark_on_absent_mnt": says_mnt[:300],
+        "lease_check_on_mnt": _lease_check("/mnt/x/p"),
     }
-    wanted = os.environ.get("GBX_T14_MOUNT", "").rstrip("/")  # a mount the caller owns: the claim half writes a folder in it
-    if wanted not in user:
-        why = "no DBFS mount under /mnt in this workspace" if not user else "no mount was named: pass --env GBX_T14_MOUNT=/mnt/<a mount you own>"  # fmt: skip
-        carry("T13-mnt", claim=f"PRECONDITION MISSING: {why}; the claim beside a pyramid on a mount was not run", mounts_seen=len(user), **facts, **runtime())  # fmt: skip
-        return
-    root = f"{wanted}/gbx_t14_{uuid.uuid4().hex[:8]}/pyr"
-    os.makedirs(root, exist_ok=True)  # the driver's own /mnt: a local folder, not the mount
-    try:
-        lease = G.acquire(spark, root, source="t14")
-        landed = {
-            "ledger_at_local_mnt": os.path.isdir(f"{root}/{G.LEDGER}"),
-            "ledger_at_dbfs_mnt": os.path.isdir(f"/dbfs{root}/{G.LEDGER}"),
-        }
-        lease.release()
-        carry("T13-mnt", claim="ran", mount=wanted, **landed, **facts, **runtime())
-    finally:
-        folder = os.path.dirname(root)
-        shutil.rmtree(folder, ignore_errors=True)  # the local folder
-        shutil.rmtree(f"/dbfs{folder}", ignore_errors=True)  # and the ledger Spark put in the mount
+    mount = os.environ.get("GBX_CARRY_MOUNT", "").rstrip("/")
+    name = next(
+        (n for n in sorted(os.listdir(f"/dbfs{mount}")) if os.path.isfile(f"/dbfs{mount}/{n}") and os.path.getsize(f"/dbfs{mount}/{n}") < 2**20),
+        None,
+    ) if mount.startswith("/mnt/") and os.path.isdir(f"/dbfs{mount}") else None  # fmt: skip
+    if name is None:
+        carry("mnt", read="PRECONDITION MISSING: no readable file in a named mount (pass --env GBX_CARRY_MOUNT=/mnt/<a mount you may read>); the read half was not run", **facts, **runtime())  # fmt: skip
+    else:
+        path = f"{mount}/{name}"
+        seen_by_spark = spark.read.format("binaryFile").load(path).count()
+        carry("mnt", read="ran", spark_rows_at_mnt_path=seen_by_spark, driver_open_sees_it=os.path.exists(path), dbfs_fuse_sees_it=os.path.exists(f"/dbfs{path}"), **facts, **runtime())  # fmt: skip
+        assert seen_by_spark == 1 and not os.path.exists(path) and os.path.exists(f"/dbfs{path}")
+    if os.environ.get("DATABRICKS_RUNTIME_VERSION"):
+        assert facts["lease_check_on_mnt"] == "refused"  # the append lease takes a Volume only
 
 
-def _claimable(path):
+def _lease_check(path):
     from databricks.labs.gbx.zarr import _append_guard as G
 
     try:
         G._check_claimable(path)
-        return True
+        return "ok"
     except Exception:  # noqa: BLE001
-        return False
+        return "refused"
 
 
 # --- 3. the sampling exchange with AQE on -----------------------------------------------------
@@ -272,7 +261,7 @@ def test_the_sampling_exchange_is_reused_with_aqe_on(env, monkeypatch):
         plan = {"initial_plan_only_reused_exchange": buf.getvalue().count("ReusedExchange"), "initial_plan": buf.getvalue()[:3000]}  # fmt: skip
 
     carry(
-        "T16-exchange-reuse", rows=n_rows, conf=conf, weights_stage_runs_by_partition=dict(sorted(ran.items())),
+        "exchange-reuse", rows=n_rows, conf=conf, weights_stage_runs_by_partition=dict(sorted(ran.items())),
         each_partition_once=bool(ran) and set(ran.values()) == {1}, **plan, **runtime(),
     )  # fmt: skip
     assert n_rows == len(xy) * 4

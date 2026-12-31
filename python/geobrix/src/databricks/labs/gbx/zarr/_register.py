@@ -911,12 +911,15 @@ def claim_in_ledger(
     table: str,
     owned,
     calls: str | None = None,
+    claim_id: str | None = None,
 ) -> tuple[bool, str]:
     """``(won, claim id)``: put a claim ``body`` in the Delta ledger ``name`` of ``root`` (made if it has none) so
     that exactly one claimer holds it. ``owned(owner)`` is called with the claim in the ledger when another is ahead
     of this call's: it returns ``False`` (the claim is this caller's already) or raises. The ledger is the one the
     ownership claim of a store root uses (``_gbx_owner``), or another named by ``name`` (the append lease of a
-    pyramid). ``calls`` words what may be creating the ledger in the Fix of a founding that is stuck.
+    pyramid). ``calls`` words what may be creating the ledger in the Fix of a founding that is stuck. ``claim_id``
+    (since 0.6.2) is the id of the claim row, when the caller must know it before the call returns (to take the row
+    out if it is interrupted); by default one is made.
 
     A root with no ledger is claimed by founding it (``_found_ledger``). Otherwise one insert
     wins. A claimer that finds the row (before or after trying) is refused. A
@@ -928,7 +931,7 @@ def claim_in_ledger(
     from databricks.labs.gbx.zarr import _write
 
     ledger = _ledger_table(root, name)
-    claim_id = uuid.uuid4().hex
+    claim_id = claim_id or uuid.uuid4().hex
     if _make_ledger(spark, root, ledger, claim_id, body, table, name, calls):
         return True, claim_id
     row = {

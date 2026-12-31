@@ -899,31 +899,6 @@ def test_a_failed_append_releases_the_lease(spark_delta, tmp_path, monkeypatch):
     assert _claims(spark_delta, out) == [] and not os.path.exists(f"{out}/{G.JOURNAL}")
 
 
-def test_a_lease_removed_under_a_running_append_stops_it_without_a_restore(
-    spark_delta, tmp_path, monkeypatch
-):
-    """The lease is how another append knows to wait: if it is gone before the last write, this append stops and leaves
-    the pyramid alone (it may be another's now)."""
-    import os
-
-    from databricks.labs.gbx.zarr import _append_guard as G
-    from databricks.labs.gbx.zarr import _pyramid as P
-
-    src, out, _ = _grow(spark_delta, tmp_path)
-    H.extend_plain_hours(src, 1)
-    real = P._run_levels
-
-    def removed(*a, **k):
-        out_ = real(*a, **k)
-        shutil.rmtree(f"{out}/{G.LEDGER}")
-        return out_
-
-    monkeypatch.setattr(P, "_run_levels", removed)
-    with pytest.raises(G.LeaseLost, match="removed or replaced.*Fix:"):
-        gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
-    assert os.path.exists(f"{out}/{G.JOURNAL}")  # the next append restores from it
-
-
 def test_an_append_leaves_no_journal_or_claim_and_the_root_is_written_last(
     spark_delta, tmp_path, monkeypatch
 ):
@@ -1225,3 +1200,169 @@ def test_two_drivers_contending_for_the_lease_exactly_one_wins(spark_delta, tmp_
         won[0].check()
         won[0].release()
         assert _claims(spark_delta, str(root)) == []
+
+
+# --- the lease lost, a journal that stays, and an append under another budget ---------------
+
+
+def test_a_lost_lease_restores_from_this_appends_own_journal(
+    spark_delta, tmp_path, monkeypatch
+):
+    """The ledger is removed while the append runs: it raises ``LeaseLost``, and the pyramid is what it was (the
+    journal is this append's own, so nothing else is writing under it)."""
+    import os
+
+    from databricks.labs.gbx.zarr import _append_guard as G
+    from databricks.labs.gbx.zarr import _pyramid as P
+
+    src, out, kw = _grow(spark_delta, tmp_path)
+    point = _restore_point(out)
+    H.extend_plain_hours(src, 2, clouds=True)
+    real = P._run_levels
+
+    def then_the_ledger_goes(*a, **k):
+        done = real(*a, **k)
+        shutil.rmtree(f"{out}/{G.LEDGER}")
+        return done
+
+    with monkeypatch.context() as m:
+        m.setattr(P, "_run_levels", then_the_ledger_goes)
+        with pytest.raises(G.LeaseLost, match="Fix:"):
+            gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
+    _assert_is(out, point)
+    assert not os.path.exists(f"{out}/{G.JOURNAL}")
+    assert gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")["steps_written"] == 2  # fmt: skip
+    _equals_a_create(spark_delta, src, out, kw, tmp_path)
+
+
+def test_a_lost_lease_leaves_the_journal_of_the_append_that_took_over(
+    spark_delta, tmp_path, monkeypatch
+):
+    """Another append started after the ledger was removed, restored this one's journal and saved its own: this
+    one's rollback must not undo that append by restoring its journal."""
+    import os
+    import uuid
+
+    from databricks.labs.gbx.zarr import _append_guard as G
+    from databricks.labs.gbx.zarr import _pyramid as P
+
+    src, out, _ = _grow(spark_delta, tmp_path)
+    H.extend_plain_hours(src, 2, clouds=True)
+    real = P._run_levels
+    theirs = {}
+
+    def other_append_takes_over(*a, **k):
+        done = real(*a, **k)
+        shutil.rmtree(f"{out}/{G.LEDGER}")
+        G.restore(out)  # what the other append's recover does
+        G.save(
+            out, ["zarr.json"], [], uuid.uuid4().hex
+        )  # and then its own restore point
+        theirs["journal"] = open(f"{out}/{G.JOURNAL}", "rb").read()
+        return done
+
+    with monkeypatch.context() as m:
+        m.setattr(P, "_run_levels", other_append_takes_over)
+        with pytest.raises(G.LeaseLost):
+            gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
+    assert open(f"{out}/{G.JOURNAL}", "rb").read() == theirs["journal"]
+    assert os.path.exists(f"{out}/{G.JOURNAL}")
+
+
+def test_a_journal_that_stays_after_a_good_append_warns_and_the_next_append_restores_it(
+    spark_delta, tmp_path, monkeypatch
+):
+    """The append is done and the journal cannot be removed: a warning names it. The next append restores from it (the
+    pyramid is back to three steps), then appends again, and ends as a create over all the steps.
+    """
+    import os
+
+    from databricks.labs.gbx.zarr import _append_guard as G
+
+    src, out, kw = _grow(spark_delta, tmp_path)
+    H.extend_plain_hours(src, 2, clouds=True)
+    real = os.unlink
+    stuck = [True]
+
+    def unlink(path, *a, **k):
+        if stuck[0] and os.path.basename(str(path)) == G.JOURNAL:
+            raise PermissionError("read-only volume")
+        return real(path, *a, **k)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "unlink", unlink)
+        with pytest.warns(
+            RuntimeWarning, match=r"\.gbx-append\.journal.*next append.*restores"
+        ):
+            got = gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
+    assert got["steps_written"] == 2 and os.path.exists(f"{out}/{G.JOURNAL}")
+    assert gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")["steps_written"] == 2  # fmt: skip
+    assert not os.path.exists(f"{out}/{G.JOURNAL}")
+    _equals_a_create(spark_delta, src, out, kw, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "tms, create_budget, append_budget, create_slots, append_slots",
+    [
+        (
+            "native",
+            None,
+            2 << 20,
+            None,
+            1,
+        ),  # the append cuts every level into units; the create did not
+        ("native", 2 << 20, None, 1, None),  # and the other way round
+        ("WebMercatorQuad", 2 << 20, 64 << 20, 1, 16),
+    ],
+    ids=["create-wide-append-cut", "create-cut-append-wide", "mercator-cut-then-wide"],
+)
+def test_an_append_under_another_budget_or_slots_equals_one_create(
+    spark_delta,
+    tmp_path,
+    monkeypatch,
+    tms,
+    create_budget,
+    append_budget,
+    create_slots,
+    append_slots,
+):
+    """What an append writes does not depend on the memory budget or the task slots it was planned under, nor on the
+    ones the create used: the pyramid is the create over all the steps."""
+    from databricks.labs.gbx.zarr import _read
+
+    names = [f"v_{m}" for m in METHODS]
+    how = {f"v_{m}": m for m in METHODS}
+    kw = {"variables": names, "resampling": how, "tms": tms, "shards": False}
+    box = dict(lon0=-170.0, nx=600) if tms != "native" else {}
+    whole = H.methods_box_store(tmp_path / "whole.zarr", 6, METHODS, **box)
+    grow = H.methods_box_store(tmp_path / "grow.zarr", 3, METHODS, **box)
+    want, out = str(tmp_path / "want.zarr"), str(tmp_path / "out.zarr")
+
+    def under(budget, slots):
+        m = monkeypatch.context()
+        ctx = m.__enter__()
+        if budget is not None:
+            ctx.setattr(_read, "_budget_bytes", lambda: budget)
+        if slots is not None:
+            ctx.setattr(_read, "_task_slots", lambda spark: slots)
+        return m
+
+    ref = under(None, None)
+    try:
+        gbx_zarr_pyramid(spark_delta, str(whole), want, **kw)
+    finally:
+        ref.__exit__(None, None, None)
+    first = under(create_budget, create_slots)
+    try:
+        gbx_zarr_pyramid(spark_delta, str(grow), out, **kw)
+    finally:
+        first.__exit__(None, None, None)
+    H.extend_plain_hours(grow, 3, clouds=True, **box)
+    then = under(append_budget, append_slots)
+    try:
+        got = gbx_zarr_pyramid(spark_delta, str(grow), out, mode="append")
+    finally:
+        then.__exit__(None, None, None)
+    assert got["steps_written"] == 3
+    _assert_same_pyramid(want, out, names)
+    _assert_same_objects(want, out)

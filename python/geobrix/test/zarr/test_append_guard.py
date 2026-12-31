@@ -186,3 +186,212 @@ def test_an_unreadable_journal_and_a_pyramid_with_no_layout_are_refused(tmp_path
     os.unlink(f"{root}/zarr.json")
     with pytest.raises(ZarrError, match="does not give a layout.*Fix: inspect"):
         G.restore(root)
+
+
+# --- the lease: a transient read is retried, a real loss is a loss, an interrupt leaks nothing ----
+
+
+@pytest.fixture
+def no_pause(monkeypatch):
+    monkeypatch.setattr(G, "_pause", lambda attempt: None)
+
+
+def _lease(tmp_path, claim_id="c1"):
+    root = tmp_path / "pyr"
+    (root / G.LEDGER).mkdir(parents=True, exist_ok=True)
+    return G.Lease(None, str(root), claim_id)
+
+
+def test_a_transient_read_error_is_retried_and_the_lease_is_still_held(
+    tmp_path, monkeypatch, no_pause
+):
+    from databricks.labs.gbx.zarr import _register as R
+
+    calls = []
+
+    def flaky(spark, ledger):
+        calls.append(1)
+        if len(calls) < 3:
+            raise RuntimeError("503 from the storage layer")
+        return [{"write_id": "c1"}]
+
+    monkeypatch.setattr(R, "_held", flaky)
+    lease = _lease(tmp_path)
+    assert lease.held() is True and len(calls) == 3
+    lease.check()  # no LeaseLost
+
+
+def test_a_read_that_keeps_failing_is_not_a_lost_lease(tmp_path, monkeypatch, no_pause):
+    """After the bounded retries the lease is unknown, not lost: the error says so, and it is not ``LeaseLost``
+    (which is what tells an append another one may be writing)."""
+    from databricks.labs.gbx.zarr import _register as R
+
+    calls = []
+
+    def down(spark, ledger):
+        calls.append(1)
+        raise RuntimeError("503 from the storage layer")
+
+    monkeypatch.setattr(R, "_held", down)
+    lease = _lease(tmp_path)
+    with pytest.raises(G.LeaseUnreadable, match="503.*Fix:") as e:
+        lease.check()
+    assert not isinstance(e.value, G.LeaseLost)
+    assert len(calls) == G._READ_ATTEMPTS
+
+
+def test_a_removed_ledger_is_a_lost_lease_at_once(tmp_path, monkeypatch, no_pause):
+    import shutil
+
+    from databricks.labs.gbx.zarr import _register as R
+
+    calls = []
+
+    def gone(spark, ledger):
+        calls.append(1)
+        raise RuntimeError("DELTA_MISSING_DELTA_TABLE")
+
+    monkeypatch.setattr(R, "_held", gone)
+    lease = _lease(tmp_path)
+    shutil.rmtree(lease.path)
+    with pytest.raises(G.LeaseLost, match="Fix:"):
+        lease.check()
+    assert len(calls) == 1
+
+
+def test_another_claim_ahead_is_a_lost_lease(tmp_path, monkeypatch, no_pause):
+    from databricks.labs.gbx.zarr import _register as R
+
+    monkeypatch.setattr(R, "_held", lambda spark, ledger: [{"write_id": "other"}])
+    with pytest.raises(G.LeaseLost):
+        _lease(tmp_path).check()
+
+
+# --- a journal that cannot be removed ----------------------------------------------------
+
+
+def _refuse_to_unlink_the_journal(monkeypatch):
+    real = os.unlink
+
+    def unlink(path, *a, **k):
+        if os.path.basename(str(path)) == G.JOURNAL:
+            raise PermissionError("read-only volume")
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+
+
+def test_a_journal_that_cannot_be_removed_is_a_warning_naming_it(tmp_path, monkeypatch):
+    root = _pyramid(tmp_path)
+    _saved(root)
+    _refuse_to_unlink_the_journal(monkeypatch)
+    with pytest.warns(RuntimeWarning) as w:
+        assert G.clear(root) is False
+    text = str(w[0].message)
+    assert os.path.join(root, G.JOURNAL) in text and "read-only volume" in text
+    # the way back is explicit: what the next append does, and what to do to avoid it
+    assert "next append" in text and "restores" in text and "remove" in text
+
+
+def test_a_journal_that_is_removed_is_silent(tmp_path, recwarn):
+    root = _pyramid(tmp_path)
+    _saved(root)
+    assert G.clear(root) is True
+    assert not os.path.exists(os.path.join(root, G.JOURNAL))
+    assert not [w for w in recwarn.list if issubclass(w.category, RuntimeWarning)]
+
+
+# --- a rollback touches only its own journal ------------------------------------------
+
+
+def test_a_rollback_leaves_the_journal_of_another_append(tmp_path):
+    root = _pyramid(tmp_path)
+    other = uuid.uuid4().hex
+    G.save(root, ["zarr.json", "0/zarr.json", "0/v/zarr.json", "0/time/zarr.json"], ["0/time"], other)  # fmt: skip
+    _damage(root)
+    assert G.rollback(root, uuid.uuid4().hex) is False
+    assert os.path.exists(os.path.join(root, G.JOURNAL))
+    assert open(f"{root}/0/time/zarr.json", "rb").read() == b'{"shape": [5]}'
+    assert G.rollback(root, other) is True
+    assert open(f"{root}/0/time/zarr.json", "rb").read() == b'{"shape": [3]}'
+
+
+# --- where the claim may live ------------------------------------------------------------
+
+
+def test_off_databricks_any_local_path_may_hold_the_claim(tmp_path, monkeypatch):
+    monkeypatch.delenv("DATABRICKS_RUNTIME_VERSION", raising=False)
+    G._check_claimable(str(tmp_path / "pyr"))
+
+
+@pytest.mark.parametrize("runtime", ["17.3", "client.4.9"])
+def test_on_databricks_a_path_outside_a_volume_is_refused(
+    tmp_path, monkeypatch, runtime
+):
+    monkeypatch.setenv("DATABRICKS_RUNTIME_VERSION", runtime)
+    with pytest.raises(ZarrError, match=r"DBFS.*Fix: .*/Volumes/"):
+        G._check_claimable("/tmp/pyr")
+    with pytest.raises(ZarrError, match="Fix:"):
+        G.acquire(
+            None, "/local_disk0/pyr", source="s"
+        )  # refused before any session is used
+    G._check_claimable("/Volumes/main/geo/v/pyr")
+
+
+# --- an interrupt between the claim and the lease -------------------------------------
+
+
+def test_an_interrupt_after_the_claim_landed_leaks_no_claim(
+    spark_delta, tmp_path, monkeypatch
+):
+    from databricks.labs.gbx.zarr import _register as R
+
+    root = str(tmp_path / "pyr")
+    os.makedirs(root)
+    real = R.claim_in_ledger
+
+    def lands_then_interrupted(*a, **k):
+        real(*a, **k)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(R, "claim_in_ledger", lands_then_interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        G.acquire(spark_delta, root, source="s")
+    monkeypatch.setattr(R, "claim_in_ledger", real)
+    assert R._held(spark_delta, R._ledger_table(root, G.LEDGER)) == []
+    G.acquire(spark_delta, root, source="s").release()  # the next one is not refused
+
+
+def test_a_refused_acquire_leaves_the_holders_claim(spark_delta, tmp_path):
+    from databricks.labs.gbx.zarr import _register as R
+
+    root = str(tmp_path / "pyr")
+    os.makedirs(root)
+    first = G.acquire(spark_delta, root, source="s")
+    with pytest.raises(ZarrError, match="another append holds the lease"):
+        G.acquire(spark_delta, root, source="t")
+    assert [c["write_id"] for c in R._held(spark_delta, R._ledger_table(root, G.LEDGER))] == [first.claim_id]  # fmt: skip
+    first.release()
+
+
+def test_an_interrupt_while_releasing_still_gives_the_claim_back(
+    spark_delta, tmp_path, monkeypatch
+):
+    from databricks.labs.gbx.zarr import _register as R
+
+    root = str(tmp_path / "pyr")
+    os.makedirs(root)
+    lease = G.acquire(spark_delta, root, source="s")
+    real, calls = R._unlock, []
+
+    def interrupted_once(*a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+        return real(*a, **k)
+
+    monkeypatch.setattr(R, "_unlock", interrupted_once)
+    with pytest.raises(KeyboardInterrupt):
+        lease.release()
+    monkeypatch.setattr(R, "_unlock", real)
+    assert R._held(spark_delta, R._ledger_table(root, G.LEDGER)) == []

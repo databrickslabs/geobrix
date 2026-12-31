@@ -2720,12 +2720,12 @@ def _append_held(
             ),
             write_id,
         )
-    except guard.LeaseLost:
-        raise  # the pyramid is another append's now: restoring it would undo theirs
     except BaseException:
-        # the pyramid is the steps it had: the objects of the new ones lie past its shape, and a retry replaces them
+        # the pyramid is the steps it had: the objects of the new ones lie past its shape, and a retry replaces them.
+        # A lost lease rolls back too, from this append's own journal only (its write id): a journal another append
+        # saved since is that append's restore point, and restoring it would undo that append's work.
         try:
-            guard.rollback(root)
+            guard.rollback(root, write_id)
         except Exception:  # noqa: BLE001
             # the error being raised is the one to read; the journal stays, and the next append restores from it
             _LOG.warning("could not restore %s from its append journal", root)

@@ -12,11 +12,17 @@ go wrong with that, and this module answers both for ``gbx_zarr_pyramid(mode="ap
   guess that its holder is gone: a driver that was killed leaves its claim, and a person who knows no append is
   running removes the directory, as the refusal says. The lease is released on success and on failure. It is a
   claim in a table, so it needs a Spark session with Delta (every GeoBrix pyramid build has one) and a pyramid path
-  Spark can write: a Volume, or local disk.
+  Spark can write as a path-based Delta table. On Databricks that is a Unity Catalog Volume (``/Volumes/...``): a
+  path-based table anywhere else resolves through DBFS, not the pyramid's own storage, so ``acquire`` refuses it
+  there (``_check_claimable``). Off Databricks (a local session, the tests) any local path serves. The claim is taken
+  out again if the append is interrupted (``KeyboardInterrupt`` included) between the commit and the return of
+  ``acquire``, and on release.
 - **An append that stops part way** (an error, or the driver killed) would leave documents and coordinates that
   disagree. Before its first write an append saves a *journal*, ``.gbx-append.journal``: the root, level and array
   documents and the chunks of the coordinates it is about to change, in one file made through a temp name and a
-  rename, so it is there whole or not at all. An append that fails restores from it and removes it. An append that
+  rename, so it is there whole or not at all. An append that fails restores from it and removes it, and only from its own: a journal another append saved
+  since (it has another write id) is left alone. A journal that cannot be removed after a good append is a warning
+  naming it: the next append restores from it first, back to the state it saved, and then appends again. An append that
   finds one (the earlier driver was killed, so it could not restore) restores from it first, and only then goes on:
   it never saves the enlarged documents as its own restore point. A journal is read as untrusted input: every path
   in it must be relative, free of ``..`` and empty parts, resolve inside the pyramid, and name a document or
@@ -38,12 +44,15 @@ import logging
 import os
 import socket
 import time
+import uuid
+import warnings
 
 from databricks.labs.gbx.zarr.errors import ZarrError
 
 __all__ = [
     "Lease",
     "LeaseLost",
+    "LeaseUnreadable",
     "JOURNAL",
     "LEDGER",
     "acquire",
@@ -64,6 +73,38 @@ class LeaseLost(ZarrError):
     """The claim of a running append is no longer in the ledger."""
 
 
+class LeaseUnreadable(ZarrError):
+    """The ledger of a running append could not be read, again and again: it is not known whether the claim is
+    still there, which is not the same as it being gone (``LeaseLost``)."""
+
+
+_READ_ATTEMPTS = 3  # reads of the ledger before it is called unreadable
+
+
+def _pause(attempt: int) -> None:
+    time.sleep(0.5 * (attempt + 1))
+
+
+def _on_databricks() -> bool:
+    return bool(os.environ.get("DATABRICKS_RUNTIME_VERSION", "").strip())
+
+
+def _check_claimable(root: str) -> None:
+    """Refuse a pyramid path that would put the claim somewhere other than the pyramid's own storage: on
+    Databricks, a path-based Delta table outside a Unity Catalog Volume resolves through DBFS (since 0.6.2).
+    """
+    if not _on_databricks():
+        return
+    norm = os.path.normpath(root)
+    if norm == "/Volumes" or norm.startswith("/Volumes/"):
+        return
+    raise ZarrError(
+        f"the append lease of {root} is a Delta table at that path, and on Databricks a path outside a Unity "
+        "Catalog Volume resolves through DBFS, not the pyramid's own storage, so the claim would not guard it",
+        fix="keep the pyramid on a Volume, /Volumes/<catalog>/<schema>/<volume>/..., to append to it",
+    )
+
+
 class Lease:
     """A held append lease at ``root``: ``check`` that it is still ours, ``release`` it."""
 
@@ -74,13 +115,28 @@ class Lease:
         self.path = os.path.join(root, LEDGER)
 
     def held(self) -> bool:
+        """Whether the claim is the first in the ledger. A read that fails is tried again, ``_READ_ATTEMPTS`` times
+        in all, since a storage hiccup is not a lost lease; a ledger that is gone (no directory, or Delta says it is
+        not a table) is lost at once, and a read that fails every time raises ``LeaseUnreadable``.
+        """
         from databricks.labs.gbx.zarr import _register as R
 
-        try:
-            first = R._held(self.spark, R._ledger_table(self.root, LEDGER))
-        except Exception:  # noqa: BLE001
-            return False
-        return bool(first) and first[0]["write_id"] == self.claim_id
+        for attempt in range(_READ_ATTEMPTS):
+            try:
+                first = R._held(self.spark, R._ledger_table(self.root, LEDGER))
+            except Exception as e:  # noqa: BLE001
+                if not os.path.isdir(self.path) or R._not_a_delta_table(e):
+                    return False
+                if attempt + 1 < _READ_ATTEMPTS:
+                    _pause(attempt)
+                    continue
+                raise LeaseUnreadable(
+                    f"the append lease in {self.path} could not be read {_READ_ATTEMPTS} times ({e})",
+                    fix="check that the pyramid's Volume is reachable; this append restores the pyramid, and the "
+                    "append can be run again",
+                ) from e
+            return bool(first) and first[0]["write_id"] == self.claim_id
+        return False  # unreachable
 
     def check(self) -> None:
         """Raise ``LeaseLost`` when the claim is gone from the ledger or another is ahead of it: someone removed the
@@ -98,21 +154,32 @@ class Lease:
         """
         from databricks.labs.gbx.zarr import _register as R
 
-        try:
-            R._unlock(self.spark, R._ledger_table(self.root, LEDGER), self.claim_id)
-        except Exception:  # noqa: BLE001
-            _LOG.warning(
-                "could not give back the append lease of %s; delete %s if no append is running",
-                self.root,
-                self.path,
-                exc_info=True,
-            )
+        interrupted = None
+        for _ in range(
+            2
+        ):  # an interrupt during the delete does not leave the claim: once more, then re-raise it
+            try:
+                R._unlock(self.spark, R._ledger_table(self.root, LEDGER), self.claim_id)
+                break
+            except Exception:  # noqa: BLE001
+                _LOG.warning(
+                    "could not give back the append lease of %s; delete %s if no append is running",
+                    self.root,
+                    self.path,
+                    exc_info=True,
+                )
+                break
+            except BaseException as e:  # noqa: BLE001 - KeyboardInterrupt, SystemExit
+                interrupted = interrupted or e
+        if interrupted is not None:
+            raise interrupted
 
 
 def acquire(spark, root: str, *, source: str) -> Lease:
     """Take the append lease of the pyramid at ``root``, or raise ``ZarrError`` naming the ledger that holds it."""
     from databricks.labs.gbx.zarr import _register as R
 
+    _check_claimable(root)
     path = os.path.join(root, LEDGER)
 
     def refuse(owner: dict):
@@ -131,16 +198,27 @@ def acquire(spark, root: str, *, source: str) -> Lease:
         "source": source,
         "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
-    _, claim_id = R.claim_in_ledger(
-        spark,
-        root,
-        LEDGER,
-        body,
-        "append",
-        refuse,
-        calls="append to this pyramid",
-    )
-    return Lease(spark, root, claim_id)
+    claim_id = (
+        uuid.uuid4().hex
+    )  # known before the claim lands, so an interrupt can take it back out
+    try:
+        R.claim_in_ledger(
+            spark,
+            root,
+            LEDGER,
+            body,
+            "append",
+            refuse,
+            calls="append to this pyramid",
+            claim_id=claim_id,
+        )
+        return Lease(spark, root, claim_id)
+    except BaseException:
+        # an interrupt (or any error) after the commit would leave a claim no lease holds: delete it by its own id,
+        # which cannot touch another claimer's row. A refusal has taken its row out already; this is then a no-op.
+        with contextlib.suppress(Exception):
+            R._unlock(spark, R._ledger_table(root, LEDGER), claim_id)
+        raise
 
 
 def _b64(raw: bytes) -> str:
@@ -304,19 +382,43 @@ def restore(root: str) -> bool:
     return True
 
 
-def rollback(root: str) -> bool:
-    """The restore of an append that failed: the same as ``restore``, under its own name."""
+def rollback(root: str, write_id: str | None = None) -> bool:
+    """The restore of an append that failed: ``restore``, and only of the journal this append saved. With
+    ``write_id`` (the append's), a journal with another one is left alone and ``False`` is returned: another append
+    started since (its ``recover`` restored this journal and it saved its own), and restoring its journal now would
+    undo its work."""
+    if write_id is not None:
+        doc = _load(root)
+        if doc is None or not isinstance(doc, dict) or doc.get("write_id") != write_id:
+            return False
     return restore(root)
 
 
-def clear(root: str) -> None:
-    """Remove the journal (and any temp file of one that was being written when a driver was killed)."""
+def clear(root: str) -> bool:
+    """Remove the journal (and any temp file of one that was being written when a driver was killed). ``False`` and
+    a ``RuntimeWarning`` naming the journal when it cannot be removed: it then stays, and the next append restores
+    the pyramid from it first (back to the state it saved) and appends again."""
+    left = None
     for name in os.listdir(root) if os.path.isdir(root) else ():
         if name == JOURNAL or (
             name.startswith(f".{JOURNAL}.") and name.endswith(".tmp")
         ):
-            with contextlib.suppress(OSError):
+            try:
                 os.unlink(os.path.join(root, name))
+            except OSError as e:
+                if name == JOURNAL:
+                    left = e
+    if left is None:
+        return True
+    path = os.path.join(root, JOURNAL)
+    message = (
+        f"could not remove the append journal {path} ({left}); the next append to this pyramid restores the pyramid "
+        "from it first, back to the state it saved before the append that wrote it, and then appends again. "
+        f"Remove {path} yourself if no append is running, to keep the pyramid as it is"
+    )
+    _LOG.warning(message)
+    warnings.warn(message, RuntimeWarning, stacklevel=2)
+    return False
 
 
 def recover(root: str) -> bool:

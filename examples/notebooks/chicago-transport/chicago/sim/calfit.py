@@ -58,15 +58,14 @@ def fit(stager, spark, *, inp_dir, out_dir, run_params, cal_means, seed, sites_r
     fit_site = pd.Series(calibrate.is_fit_site(win["site_id"].unique()), index=win["site_id"].unique())
     win_fit, win_ho = win[win["site_id"].map(fit_site)], win[~win["site_id"].map(fit_site)]
     print(f"... TPIMS profile in the window: {win['site_id'].nunique()} truck sites of the resolved inventory, {int(fit_site.sum())} fit the calibration and {int((~fit_site).sum())} are held out")
-    obs_rise = float(calibrate.evening_rise(win_fit, cap).sum())
+    obs_level = calibrate.evening_level(win_fit)
     cands, agents_of = [], {}
     for m, nm in zip(cal_means, names):
         h = hourly(cal_dir, f"{nm}-A3-r00", cap)
         agents_of[m] = h
-        p = h[h["site_id"].isin(win_fit["site_id"])].pivot_table(index="site_id", columns="hour", values="occupied")
-        cands.append({"m": m, "sim_rise": float((p[23] - p[16]).clip(lower=0.0).sum())})
-    best, table = calibrate.pick_cordon(pd.DataFrame(cands), obs_rise)
-    print(f"... evening build-up of occupied places (16:00 to 23:00) at the fitting sites; TPIMS saw {obs_rise:.1f} places fill:")
+        cands.append({"m": m, "sim_level": calibrate.agents_level(win_fit, h[["site_id", "hour", "p_agents"]])})
+    best, table = calibrate.pick_cordon(pd.DataFrame(cands), obs_level, col="sim_level")
+    print(f"... mean share of the stalls full from 16:00 to 23:00 at the fitting sites; TPIMS saw {obs_level:.2f}, the agents alone (no load at the sites) in the runs of each mean:")
     print(table.round(3).to_string(index=False))
     cordon = float(best["m"])
     print(f"... the calibrated mean share of the driving limit already used at the cordon: {cordon:.1f}")
@@ -90,7 +89,7 @@ def fit(stager, spark, *, inp_dir, out_dir, run_params, cal_means, seed, sites_r
         print(held[["r", "mae", "bias"]].round(3).to_string())
     else:
         print("... no site is held out: too few truck sites of the inventory are in the TPIMS profile")
-    return {"cordon_mean": cordon, "bg_share": float(bg), "obs_rise": obs_rise, "fit_sites": int(fit_site.sum()), "held_out_sites": int((~fit_site).sum()), "held_out": held,
+    return {"cordon_mean": cordon, "bg_share": float(bg), "obs_level": obs_level, "fit_sites": int(fit_site.sum()), "held_out_sites": int((~fit_site).sum()), "held_out": held,
             "candidates": table, "cal_runs": [f"{nm}-A3-r00" for nm in names], "cal_means": list(cal_means), "start_h": start_h, "hours": hours, "seed": int(seed),
             "attract_public_min": float(run_params.get("attract_public_min", 0.0)), "notebook": notebook}
 
@@ -101,7 +100,7 @@ def to_row(cal, *, inputs_version, inputs_digest, code_digest, fitted_at=None):
     held = cal.get("held_out")
     return {"fit_id": f"{cal['notebook']}-{at.strftime('%Y%m%dT%H%M%S')}", "fitted_at": at.tz_convert("UTC").tz_localize(None).to_pydatetime(), "notebook": cal["notebook"],
             "inputs_version": inputs_version, "inputs_digest": inputs_digest, "code_digest": code_digest, "start_h": float(cal["start_h"]), "hours": float(cal["hours"]),
-            "cordon_mean": float(cal["cordon_mean"]), "bg_share": float(cal["bg_share"]), "attract_public_min": float(cal["attract_public_min"]), "obs_rise": float(cal["obs_rise"]),
+            "cordon_mean": float(cal["cordon_mean"]), "bg_share": float(cal["bg_share"]), "attract_public_min": float(cal["attract_public_min"]), "obs_level": float(cal["obs_level"]),
             "fit_sites": int(cal["fit_sites"]), "held_out_sites": int(cal["held_out_sites"]), "seed": int(cal["seed"]), "cal_means": json.dumps(cal["cal_means"]),
             "candidates": cal["candidates"].to_json(orient="records"), "held_out": held.reset_index().to_json(orient="records") if held is not None else "[]",
             "cal_runs": json.dumps(cal["cal_runs"])}

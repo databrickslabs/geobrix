@@ -4,7 +4,7 @@ The TPIMS profile of Part 7 covers one stretch of the week (Tuesday 16:00 to Wed
 of their id) fit two numbers; the other half checks them, and its profile enters nothing else:
 
 - the **cordon hours**: the mean share of the driving limit a long-haul truck has used when it enters. Agents alone (no load at
-  the sites) are run for several means; the mean whose evening rests (16:00 to 23:00) fill the stalls that TPIMS saw fill is kept;
+  the sites) are run for several means; the mean whose agents fill, from 16:00 to 23:00, as large a share of the stalls as TPIMS saw is kept;
 - the **share of today's load** the sites still carry: what the observed occupancy has that the agents do not bring.
 """
 import numpy as np
@@ -45,16 +45,20 @@ def predict_held_out(obs, agents, resid):
     return d[["site_id", "hour", "p_sim"]]
 
 
-def evening_rise(win, cap, lo=16, hi=23):
-    """The stalls that fill between hour `lo` and `hi` at each site: the gain in share times its stalls, at least 0."""
-    p = win.pivot_table(index="site_id", columns="hour", values="p_obs")
-    rise = (p[hi] - p[lo]).clip(lower=0.0) * cap.reindex(p.index)
-    return rise.dropna()
+def evening_level(obs, lo=16, hi=23):
+    """The mean share of the stalls TPIMS saw full over the hours `lo` to `hi` at the sites of `obs` (`site_id`, `hour`, `p_obs`)."""
+    return float(obs[obs["hour"].between(lo, hi)]["p_obs"].mean())
 
 
-def pick_cordon(cands, observed_rise):
-    """`(best row, table)`: the candidate whose simulated evening rise is nearest the observed one, in the ratio of the two."""
-    t = cands.assign(ratio=cands["sim_rise"] / max(observed_rise, 1e-9))
+def agents_level(obs, agents, lo=16, hi=23):
+    """The same mean for the agents, at the same site-hours: a site-hour with no agent row is empty of agents."""
+    d = obs[obs["hour"].between(lo, hi)][["site_id", "hour"]].merge(agents, on=["site_id", "hour"], how="left").fillna({"p_agents": 0.0})
+    return float(d["p_agents"].mean())
+
+
+def pick_cordon(cands, observed, col):
+    """`(best row, table)`: the candidate whose simulated `col` is nearest the observed value, in the ratio of the two."""
+    t = cands.assign(ratio=cands[col] / max(observed, 1e-9))
     t["gap"] = np.abs(np.log(np.maximum(t["ratio"], 1e-6)))
     return t.loc[t["gap"].idxmin()], t
 

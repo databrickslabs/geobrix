@@ -733,6 +733,14 @@ def test_ai_search_ensure_reuses_what_exists_and_makes_nothing():
     assert [c[0] for c in client.calls] == ["query"] and not out["endpoint_created"] and not out["index_created"]
 
 
+def test_ai_search_ensure_refuses_an_index_named_like_its_table():
+    """The service answers "must be created via AI Search APIs" for a name that is a table's: say so before any call."""
+    client = FakeClient()
+    with pytest.raises(ValueError, match="same name"):
+        engines.ai_search_ensure(client, "ep", "c.s.poi_serve_vs", source_table="c.s.poi_serve_vs", dim=1024, log=lambda *a: None)
+    assert client.calls == []
+
+
 def test_ai_search_ensure_syncs_a_reused_index_when_asked():
     client = FakeClient(endpoints={"ep"}, indexes={"c.s.idx"})
     engines.ai_search_ensure(client, "ep", "c.s.idx", **ENSURE, resync=True, log=lambda *a: None)

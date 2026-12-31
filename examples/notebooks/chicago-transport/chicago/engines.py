@@ -512,6 +512,8 @@ def ai_search_ensure(client, endpoint, index_name, source_table, dim=1024, resyn
     index is online before it serves, so the last step asks it for one hit until it answers (for at most `ready_wait_s`).
     Returns the index and `{endpoint_created, index_created, endpoint_s, index_s}` (seconds waited for each).
     """
+    if index_name == source_table:
+        raise ValueError(f"the index and its source table have the same name, {index_name}. Fix: name the index differently (AI_SEARCH_INDEX).")
     out = {"endpoint_created": False, "index_created": False, "endpoint_s": 0.0, "index_s": 0.0}
     names = {e["name"] for e in client.list_endpoints().get("endpoints", [])}
     if endpoint not in names:

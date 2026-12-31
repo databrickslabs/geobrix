@@ -626,6 +626,7 @@ class XyzSeriesWriter(DataSourceWriter):
                     "folder",
                     write=self.write_id,
                     note=self.note_id,
+                    export=self.note_id or self.write_id,
                 )  # the write: its publish marks what it waits for under this id
         except BaseException:  # a write that never began leaves no mark
             S.unmark_write(self.root, self.write_id)
@@ -921,7 +922,9 @@ class XyzSeriesWriter(DataSourceWriter):
             touched = dict(r for r in S.pmap(complete, merged.items()) if r is not None)
             from databricks.labs.gbx import progress
 
-            progress.export_phase(self.root, "writing the root")
+            progress.export_phase(
+                self.root, "writing the root", export=self.note_id or self.write_id
+            )
             # always rebuilt: a rerun after a kill between the step markers and the root finds the root missing
             deadline = time.monotonic() + S.CHANGE_WAIT
             while touched:
@@ -1116,7 +1119,9 @@ class XyzSeriesWriter(DataSourceWriter):
     def _end_progress(self) -> None:
         from databricks.labs.gbx import progress
 
-        progress.export_finished(self.root)
+        progress.export_finished(
+            self.root, export=self.note_id or self.write_id, write=self.write_id
+        )
 
     def abort(self, messages: List[Optional[WriterCommitMessage]]) -> None:
         """Remove this write's leftovers from steps that are not complete on the disk; a complete step (this job's own

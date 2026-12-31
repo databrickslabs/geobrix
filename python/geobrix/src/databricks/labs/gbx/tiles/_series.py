@@ -1620,7 +1620,8 @@ def _sweep_dotfiles(
     stale: float,
     rec: Optional[_Record] = None,
 ) -> None:
-    """The marks of the writes that are gone, day-old task count files, and temporary files an hour old (a killed writer's
+    """The marks of the writes that are gone, day-old task count files, export records and notes (an export removes only
+    its own), and temporary files an hour old (a killed writer's
     half-written root file, or record version). ``rec`` is the record as the publish last read it: its temporary
     versions an hour old go, and so do the versions it found unreadable that are cut short (see ``_cut_version``).
     """
@@ -1631,7 +1632,15 @@ def _sweep_dotfiles(
         if n.endswith(_WRITING) and n[1 : -len(_WRITING)] in gone:
             _remove_quietly(path)
         elif (
-            n.startswith((".gbx-progress.", ".gbx-export-waiting.", _CLEARED))
+            n.startswith(
+                (
+                    ".gbx-progress.",
+                    ".gbx-export-waiting.",
+                    ".gbx-export-progress.",
+                    ".gbx-export-note.",
+                    _CLEARED,
+                )
+            )
             or _TMP in n
         ):
             limit = stale if _TMP in n else ORPHAN_AGE

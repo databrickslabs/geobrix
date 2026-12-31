@@ -651,7 +651,8 @@ class PMTilesSeriesWriter(DataSourceWriter):
                     progress.PHASE_ARCHIVES if self.whole else progress.PHASE_GATHERING,
                     write=self.write_id if self.whole else None,
                     note=self.note_id,
-                )
+                    export=self.note_id or self.write_id,
+                )  # one record per export: another export to this root keeps its own
         except BaseException:  # a write that never began leaves no mark
             S.unmark_write(self.root, self.write_id)
             S.end_unfinished(self.root)
@@ -1008,12 +1009,14 @@ class PMTilesSeriesWriter(DataSourceWriter):
     def _phase(self, name: str) -> None:
         from databricks.labs.gbx import progress
 
-        progress.export_phase(self.root, name)
+        progress.export_phase(self.root, name, export=self.note_id or self.write_id)
 
     def _end_progress(self) -> None:
         from databricks.labs.gbx import progress
 
-        progress.export_finished(self.root)
+        progress.export_finished(
+            self.root, export=self.note_id or self.write_id, write=self.write_id
+        )
 
     def _partial(self, token: str, tag: str = "") -> str:
         """This write's temporary name for a step's archive (its own id: a concurrent write of the same step has another;

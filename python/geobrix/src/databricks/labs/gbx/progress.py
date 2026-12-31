@@ -455,7 +455,31 @@ def each(items: Iterable, label: str, expected_each: Optional[str] = None) -> It
 
 # ---- the counts of a series export: the writer records how many steps it will write, a status reads the folder ----
 
-EXPORT_FILE = ".gbx-export-progress.json"  # a dot name: a series listing skips it
+EXPORT_FILE = ".gbx-export-progress.json"  # a dot name: a series listing skips it (an export that names no id)
+EXPORT_PREFIX = ".gbx-export-progress."  # ``.gbx-export-progress.{export id}.json``: one export's record
+
+
+def _export_path(root: str, export: Optional[str]) -> str:
+    """The record of the export ``export`` under ``root``: one file per export, so two exports to one series at once
+    never write or remove each other's. An id that is no write id (hex) names the file of an export with no id.
+    """
+    from databricks.labs.gbx.tiles._series import safe_write
+
+    if export is not None and safe_write(export):
+        return os.path.join(root, f"{EXPORT_PREFIX}{export}.json")
+    return os.path.join(root, EXPORT_FILE)
+
+
+def _export_names(root: str) -> list:
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return []
+    return [
+        n
+        for n in names
+        if n == EXPORT_FILE or (n.startswith(EXPORT_PREFIX) and n.endswith(".json"))
+    ]
 
 
 def export_started(
@@ -465,6 +489,7 @@ def export_started(
     phase: Optional[str] = None,
     write: Optional[str] = None,
     note: Optional[str] = None,
+    export: Optional[str] = None,
 ) -> None:
     """Record, under the series ``root``, that an export of ``total`` steps (``layout`` ``"pmtiles"`` or ``"folder"``)
     began now, and which steps the root held already. The series exporters call this before the write and
@@ -472,24 +497,15 @@ def export_started(
     export begins in (gathering tiles when not given). ``write`` is the id of the write whose tasks count their steps
     (:class:`TaskProgress`); a status reads only the counts that carry it. ``note`` is the id the caller gave the write
     for its notes (:func:`export_note`): the status reads the note file it names, which is not the write's own id.
+    ``export`` names the record (``note``, else ``write``, when not given): another export to the same root at the same
+    time keeps its own record, counts and notes, and this call removes none of them. What a killed export left goes
+    with the series' other leftovers once it is a day old.
     """
     os.makedirs(root, exist_ok=True)
     names = os.listdir(root)
     for n in names:
-        if n.startswith(TASK_PROGRESS):  # the counts of an export that was killed
-            try:
-                os.remove(os.path.join(root, n))
-            except OSError:
-                pass
-        elif n.startswith(
-            WAITING
-        ):  # the mark of a write that was killed while it waited
+        if n.startswith(WAITING):  # the mark of a write that was killed while it waited
             _live_wait(os.path.join(root, n))
-        elif n.startswith(NOTE):  # a note of an earlier export
-            try:
-                os.remove(os.path.join(root, n))
-            except OSError:
-                pass
     held = sorted(n for n in names if not n.startswith("."))
     now = time.time()
     doc = {
@@ -501,7 +517,7 @@ def export_started(
         "write": write,
         "note": note,
     }
-    _write_export(root, doc)
+    _write_export(root, doc, export if export is not None else (note or write))
 
 
 PHASE_GATHERING = "gathering tiles"
@@ -509,21 +525,22 @@ PHASE_ARCHIVES = "writing archives"
 PHASE_ROOT = "writing the root"
 
 
-def _write_export(root: str, doc: dict) -> None:
-    path = os.path.join(root, EXPORT_FILE)
-    with open(path, "w") as fh:
+def _write_export(root: str, doc: dict, export: Optional[str]) -> None:
+    with open(_export_path(root, export), "w") as fh:
         json.dump(doc, fh)
 
 
-def export_phase(root: str, name: str) -> None:
-    """Mark that the export under ``root`` has reached the stage ``name`` (for example ``"writing archives"``). The
-    status line names it, and the record keeps when each stage began. No error when no export is recorded.
+def export_phase(root: str, name: str, export: Optional[str] = None) -> None:
+    """Mark that the export ``export`` under ``root`` has reached the stage ``name`` (for example ``"writing archives"``).
+    The status line names it, and the record keeps when each stage began. No error when no export is recorded.
     """
-    doc = read_export(root)
+    path = _record_path(root, export)
+    doc = _read_record(path)
     if doc is None:
         return
     doc.setdefault("phases", []).append([name, time.time()])
-    _write_export(root, doc)
+    with open(path, "w") as fh:
+        json.dump(doc, fh)
 
 
 WAITING = ".gbx-export-waiting."  # ``.gbx-export-waiting.{write id}.json``: what a write's publish waits for
@@ -655,15 +672,27 @@ def _waiting_for(
     return None
 
 
-def export_finished(root: str) -> None:
-    """Remove the record :func:`export_started` wrote, and the counts of its tasks (no error when they are not there)."""
+def export_finished(
+    root: str, export: Optional[str] = None, write: Optional[str] = None
+) -> None:
+    """Remove the record :func:`export_started` wrote for the export ``export``, and the counts of its write's tasks
+    (``write``, else the one the record names); no error when they are not there. Another export's record and counts
+    stay."""
+    from databricks.labs.gbx.tiles._series import safe_write
+
+    path = _record_path(root, export)
+    if write is None:
+        write = (_read_record(path) or {}).get("write")
     try:
-        os.remove(os.path.join(root, EXPORT_FILE))
+        os.remove(path)
     except FileNotFoundError:
         pass
+    if not safe_write(write):
+        return
+    prefix = f"{TASK_PROGRESS}{write}."
     try:
         for n in os.listdir(root):
-            if n.startswith(TASK_PROGRESS):
+            if n.startswith(prefix):
                 try:
                     os.remove(os.path.join(root, n))
                 except OSError:
@@ -711,12 +740,9 @@ class TaskProgress:
             pass
 
 
-def read_export(root: str) -> Optional[dict]:
-    """The record of a running export under ``root``, or None. The record is a file under the root: its ``write`` and
-    ``note`` become part of file names, so a value that is no write id (hex, as the writers make them) is dropped here,
-    before any path is built, and read as missing."""
+def _read_record(path: str) -> Optional[dict]:
     try:
-        with open(os.path.join(root, EXPORT_FILE)) as fh:
+        with open(path) as fh:
             rec = json.load(fh)
     except (OSError, ValueError):
         return None
@@ -730,9 +756,46 @@ def read_export(root: str) -> Optional[dict]:
     return rec
 
 
-def series_status(root: str, now: Callable[[], float] = time.time) -> Callable[[], str]:
+def _newest(root: str) -> Tuple[str, Optional[dict]]:
+    """``(path, record)`` of the export under ``root`` that began last (``(EXPORT_FILE path, None)`` when there is none)."""
+    best: Optional[Tuple[float, str, dict]] = None
+    for n in _export_names(root):
+        path = os.path.join(root, n)
+        rec = _read_record(path)
+        if rec is None:
+            continue
+        try:
+            started = float(rec.get("started") or 0.0)
+        except (TypeError, ValueError):
+            started = 0.0
+        if best is None or started > best[0]:
+            best = (started, path, rec)
+    if best is None:
+        return os.path.join(root, EXPORT_FILE), None
+    return best[1], best[2]
+
+
+def _record_path(root: str, export: Optional[str]) -> str:
+    """The record file of ``export``; with none, the record of the export that began last."""
+    return _export_path(root, export) if export is not None else _newest(root)[0]
+
+
+def read_export(root: str, export: Optional[str] = None) -> Optional[dict]:
+    """The record of the running export ``export`` under ``root``, or None; with no ``export``, the record of the export
+    that began last. The record is a file under the root: its ``write`` and ``note`` become part of file names, so a
+    value that is no write id (hex, as the writers make them) is dropped here, before any path is built, and read as
+    missing."""
+    if export is not None:
+        return _read_record(_export_path(root, export))
+    return _newest(root)[1]
+
+
+def series_status(
+    root: str, now: Callable[[], float] = time.time, export: Optional[str] = None
+) -> Callable[[], str]:
     """A ``status=`` function for :func:`step` around a series export (``gbx_tiles_to_pmtiles`` or
-    ``gbx_tiles_to_folder``) into ``root``.
+    ``gbx_tiles_to_folder``) into ``root``. When two exports write to ``root`` at once, it follows the one that began
+    last, or the one ``export`` names.
 
     Each call reads the export's record and lists the folder, and returns for example
     ``"1,204 of 8,760 steps written, 3.1 GB, ~14 min to the last step, then the root"``. It counts the steps this export
@@ -752,9 +815,28 @@ def series_status(root: str, now: Callable[[], float] = time.time) -> Callable[[
     bytes are then the mean of the steps measured, times the count (the line says ``about``).
     """
     count = _StepCount(root, now)
+    # with no ``export``, the record found is followed by its path: the root is listed again only while none is found,
+    # and at most every ``WAIT_LIST_EVERY`` seconds (a root of thousands of steps is not listed on every beat)
+    found = {
+        "path": _export_path(root, export) if export is not None else None,
+        "listed": None,
+    }
+
+    def record() -> Optional[dict]:
+        if found["path"] is not None:
+            rec = _read_record(found["path"])
+            if rec is not None or export is not None:
+                return rec
+        clock = now()
+        if found["listed"] is not None and clock - found["listed"] < WAIT_LIST_EVERY:
+            return None
+        found["listed"] = clock
+        path, rec = _newest(root)
+        found["path"] = path if rec is not None else None
+        return rec
 
     def status() -> str:
-        rec = read_export(root)
+        rec = record()
         if rec is None:
             return ""
         text = count.text(rec)
@@ -762,8 +844,9 @@ def series_status(root: str, now: Callable[[], float] = time.time) -> Callable[[
         key = (
             rec.get("note") or write
         )  # the note file is named by the caller's note id; the waiting mark by the write
-        names = [f"{NOTE}{key}.json"] if key else count.wait_names
-        return text + "".join(f". Note: {x}" for x in _read_notes(root, names or []))
+        # an export that names no id reads the notes that name none
+        names = [f"{NOTE}{key or 'write'}.json"]
+        return text + "".join(f". Note: {x}" for x in _read_notes(root, names))
 
     return status
 

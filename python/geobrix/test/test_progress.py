@@ -735,7 +735,7 @@ def test_task_progress_writes_a_count_every_few_seconds_and_at_the_end(tmp_path)
     assert json.loads(path.read_text())["steps"] == {"a": 10}
     tp.close()
     assert json.loads(path.read_text())["steps"] == {"a": 10, "b": 20}
-    P.export_finished(root)
+    P.export_finished(root, write="aa000001")
     assert not path.exists()
 
 
@@ -879,7 +879,8 @@ def test_an_export_that_names_no_write_lists_the_root_now_and_then(
     for _ in range(21):  # a beat every 2 s for 40 s
         status()
         clock[0] += 2
-    assert 1 <= len(listed) <= 3, len(listed)
+    # one listing finds the export's record (it is then read by its path), the others look for waiting marks
+    assert 1 <= len(listed) <= 4, len(listed)
     P.export_waiting(root, P.WAIT_PUBLISH, "w")
     clock[0] += P.WAIT_LIST_EVERY
     assert "waiting" in status()  # a new wait shows within the interval
@@ -910,12 +911,54 @@ def test_a_note_from_the_publish_shows_in_the_status_and_is_read_once(tmp_path, 
 
 
 def test_a_note_of_an_earlier_export_is_not_shown_by_the_next(tmp_path):
+    """The next export's status reads only its own note; the earlier one stays for its own caller (a day-old note is
+    swept with the other leftovers of the series)."""
     import os
 
     root = str(tmp_path)
     P.export_note(root, "old", "aa000000")
-    P.export_started(root, 10, "pmtiles")
-    assert not [n for n in os.listdir(root) if n.startswith(P.NOTE)]
+    P.export_started(root, 10, "pmtiles", P.PHASE_ROOT, write="aa000001")
+    assert "old" not in P.series_status(root, now=lambda: time.time())()
+    assert P.series_status(root, now=lambda: time.time())().startswith("0 of 10")
+    assert os.path.exists(os.path.join(root, f"{P.NOTE}aa000000.json"))
+
+
+def test_two_exports_to_one_root_keep_each_others_status_and_notes(tmp_path):
+    """Two exports publish to one series at once: each start, phase and end touches only its own record, counts and
+    note, and each status line reads its own export."""
+    import os
+
+    root = str(tmp_path)
+    P.export_started(
+        root, 10, "pmtiles", P.PHASE_ARCHIVES, write="aa000001", note="bb000001"
+    )
+    _task_count(root, "aa000001", "a", 4, 4_000)
+    P.export_note(root, "a's note", "bb000001")
+    a = P.series_status(root, now=lambda: time.time(), export="bb000001")
+    assert a().startswith("4 of 10 steps written")
+    P.export_started(
+        root, 20, "pmtiles", P.PHASE_ARCHIVES, write="aa000002", note="bb000002"
+    )
+    _task_count(root, "aa000002", "a", 7, 7_000)
+    b = P.series_status(root, now=lambda: time.time(), export="bb000002")
+    assert b().startswith("7 of 20 steps written")
+    # b's start kept a's counts and its note
+    assert a().startswith("4 of 10 steps written") and a().endswith(". Note: a's note")
+    P.export_phase(root, P.PHASE_ROOT, export="bb000002")
+    assert P.read_export(root, "bb000001")["phases"][-1][0] == P.PHASE_ARCHIVES
+    assert P.read_export(root, "bb000002")["phases"][-1][0] == P.PHASE_ROOT
+    # the newest export is the one a status that names none follows
+    assert P.series_status(root, now=lambda: time.time())().startswith("7 of 20")
+    P.export_finished(root, export="bb000001")
+    assert P.read_export(root, "bb000001") is None and a() == ""
+    assert b().startswith("7 of 20 steps written")
+    assert os.path.exists(os.path.join(root, f"{P.NOTE}bb000001.json"))  # for say_notes
+    assert [n for n in os.listdir(root) if n.startswith(P.TASK_PROGRESS)] == [
+        f"{P.TASK_PROGRESS}aa000002.a.json"
+    ]
+    P.export_finished(root, export="bb000002")
+    assert P.read_export(root) is None
+    assert not [n for n in os.listdir(root) if n.startswith(P.TASK_PROGRESS)]
 
 
 def test_the_status_shows_the_note_named_by_the_exports_note_id_not_its_write_id(

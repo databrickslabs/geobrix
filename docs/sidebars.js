@@ -40,7 +40,11 @@ const sidebars = {
           type: 'category',
           label: '0.6.2',
           collapsed: false,
-          items: ['release-notes/0-6-2/new', 'release-notes/0-6-2/changes'],
+          items: [
+            'release-notes/0-6-2/new',
+            'release-notes/0-6-2/changes',
+            'release-notes/0-6-2/breaking',
+          ],
         },
         {
           type: 'category',

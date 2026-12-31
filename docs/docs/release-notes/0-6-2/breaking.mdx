@@ -1,0 +1,19 @@
+---
+title: Breaking changes in 0.6.2
+sidebar_label: Breaking
+description: The vector tile time properties that 0.6.2 writes as numbers, with what to do for a client that filtered on the old text.
+---
+
+# Breaking changes in 0.6.2
+
+Each entry says what is different in 0.6.2 and what to do. [New in 0.6.2](./new.mdx) lists the new capabilities, and [Changes](./changes.mdx) lists the behavior a user notices.
+
+## Vector tiles {#vector}
+
+### Time properties are epoch milliseconds {#epoch-millis}
+
+- **[`gbx_st_asmvt`](../../api/vectorx-functions.mdx#st_asmvt) and [`gbx_st_asmvt_pyramid`](../../api/vectorx-functions.mdx#st_asmvt_pyramid) write DATE and TIMESTAMP properties as epoch milliseconds.**
+  - Before, they wrote text. A client that filtered or showed the old text now reads a number.
+  - To migrate, change a filter on the text to a filter on a number of epoch milliseconds. Convert the number in the client when you show a date.
+  - Tiles you wrote before 0.6.2 keep their text. Write them again to get numbers, or keep the old filter for those archives.
+  - `gbx_st_asmvt_array` and the Unity Catalog pyramid take JSON text and write a time as the JSON holds it. To get epoch milliseconds there, pass `unix_millis(t)` for that field.

@@ -84,8 +84,9 @@ def _reduce_at(
     return out
 
 
-# RUST-REVISIT: NO CANDIDATE (numpy). One vectorised bincount / reduceat per batch, no per-row Python; the chunk
-# reads own the time (register row "Bilinear weights and gather", MEASURED against a no-op floor).
+# RUST-REVISIT: TRACK (low). The numpy fold (one flat bincount per field, reduceat for min/max) is about a third of
+# a local sample (MEASURED against a no-op read floor; the register row "Bilinear weights, the weighted-cell fold and
+# gather" records the numbers and the script that re-runs them). Rust can win only on that share.
 def partials(
     values: np.ndarray, w: Weighted, n_keys: int, fields: tuple[str, ...] = STATE
 ) -> dict[str, np.ndarray]:
@@ -141,6 +142,12 @@ def merge(parts: list[Mapping[str, np.ndarray]]) -> dict[str, np.ndarray]:
             "merge needs at least one state. Fix: pass the states of the parts to merge."
         )
     fields = [k for k in STATE if k in parts[0]]
+    for p in parts[1:]:
+        if [k for k in STATE if k in p] != fields:
+            raise ValueError(
+                f"merge got states with different fields ({fields} and {[k for k in STATE if k in p]}). "
+                "Fix: fold every part with the same fields."
+            )
     out = {k: np.array(parts[0][k], dtype=np.float64) for k in fields}
     for p in parts[1:]:
         for k in fields:
@@ -265,7 +272,7 @@ def sample_weighted(
     """Read the cells of ``w`` and fold each read batch to partial state.
 
     The rows go through ``_sample._sample_points`` (which groups them by ``w.uid``, opens each chunk once and gathers
-    from a dense box when the cells are dense). It yields ``(keys, steps, state)`` per batch: ``keys`` the distinct
+    from a dense box when the cells are dense, and cuts its batches between keys, never inside one). It yields ``(keys, steps, state)`` per batch: ``keys`` the distinct
     ``w.key`` values of the batch (sorted), ``steps`` the columns of ``cfg.steps`` it read (a time slab, or all),
     and ``state[variable]`` the ``partials`` of that variable, ``(len(keys), len(steps))`` per field. A key whose
     cells lie in several batches (several chunks) appears in several yields: ``merge`` them (a driver scatters
@@ -284,7 +291,7 @@ def sample_weighted(
         )
     uid = np.asarray(w.uid, dtype=np.int64)
     skip = len(cfg.dim_columns)  # the variable columns follow the dimension columns
-    for idx, extra in _sample_points(cfg, units, uid, w.row, w.col, engine):
+    for idx, extra in _sample_points(cfg, units, uid, w.row, w.col, engine, keys=key):
         first = int(uid[idx[0]])
         here, start = (cfg, 0) if first < 0 else (cfg.slab(first), 0)
         if first >= 0 and cfg.slabs:
@@ -304,6 +311,7 @@ def sample_weighted(
                 _values_of(extra.column(skip + j), rows.size, here.n_steps),
                 part,
                 local_keys.size,
+                fields,
             )
             for j, name in enumerate(cfg.variables)
         }

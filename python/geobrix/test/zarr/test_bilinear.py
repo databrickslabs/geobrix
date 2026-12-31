@@ -583,7 +583,9 @@ def test_large_point_path_agrees_with_the_driver_path(
         gbx_zarr_sample(spark_delta, _pts(spark_delta, xy), src, method="bilinear")
     )
     assert small == large
-    assert len(calls) == 3  # a pass to plan, a pass to map the cells, the read
+    assert (
+        len(calls) == 4
+    )  # a pass to plan, a pass to map the cells, the read of points inside a chunk, of those across
 
 
 def test_tasks_agree_with_the_driver_and_a_point_split_over_chunks_merges(
@@ -607,7 +609,9 @@ def test_tasks_agree_with_the_driver_and_a_point_split_over_chunks_merges(
     tasks = _rows_of(
         gbx_zarr_sample(spark_delta, _pts(spark_delta, seams), src, method="bilinear")
     )
-    assert len(calls) == 2  # the cells of the points, the read
+    assert (
+        len(calls) == 3
+    )  # the cells of the points, the read of points inside a chunk, of those across
     assert first == tasks
     assert len(first) == 2 * len(seams)
     ref = scipy_interp.RegularGridInterpolator(
@@ -639,3 +643,385 @@ def test_time_slabs_through_tasks_agree_with_the_driver(
     )
     assert seen == [3]  # a slab of one hour, of two and of one: three units a chunk
     assert got == want and len(got) == 20 * 4
+
+
+# --- fix round 1: what is folded, what is merged, how a point is keyed ---------------------
+
+
+def _plan(src):
+    """``(source, cfg)`` of a bilinear sample of the plain store ``src``, as ``gbx_zarr_sample`` plans it."""
+    from databricks.labs.gbx.zarr import _read
+
+    s = _read._open_source(None, str(src), "path", None, None)
+    names = _read._choose_variables(None, s)
+    sel, isel, valid = _read._cube_selection(s, names, None, None, "table", True, None)
+    return s, _sample._check_bilinear(
+        s, _sample._plan_sample(s, names, sel, None, None, isel=isel, valid=valid)
+    )
+
+
+def _seam_and_inner_points(a_lat, a_lon, n_inner=30):
+    """Points on the seams of the era5 box's chunks (40 rows x 50 columns) and points well inside one."""
+    seams = [
+        ((a_lon[49] + a_lon[50]) / 2, (a_lat[39] + a_lat[40]) / 2),
+        (a_lon[49] + 0.01, a_lat[20]),
+        (a_lon[70], (a_lat[39] + a_lat[40]) / 2 + 0.01),
+        (a_lon[50] - 0.02, a_lat[60] + 0.02),
+    ]
+    rng = np.random.default_rng(12)
+    inner = list(
+        zip(
+            rng.uniform(a_lon[12], a_lon[36], n_inner),
+            rng.uniform(a_lat[28], a_lat[12], n_inner),
+        )
+    )
+    return seams, inner
+
+
+def test_the_fold_runs_only_the_fields_a_mean_needs(spark_delta, tmp_path, monkeypatch):
+    """The driver route folds ``sum_wv`` and ``sum_w``: min and max cost most of the fold and a mean never reads them."""
+    src = H.era5_box_store(tmp_path / "s.zarr", hours=2, nan_box=False)
+    seen = []
+    real = W.partials
+    monkeypatch.setattr(W, "partials", lambda *a, **k: seen.append(tuple(a[3]) if len(a) > 3 else k.get("fields", "default")) or real(*a, **k))  # fmt: skip
+    rows = gbx_zarr_sample(spark_delta, _pts(spark_delta, [(-90.13, 29.97), (-80.0, 20.5)]), str(src), method="bilinear").collect()  # fmt: skip
+    assert len(rows) == 4 and seen
+    assert set(seen) == {W.MEAN_STATE}
+
+
+def test_sample_weighted_yields_the_fields_asked_for_and_all_by_default(tmp_path):
+    src = H.era5_box_store(tmp_path / "s.zarr", hours=2, nan_box=False)
+    s, cfg = _plan(src)
+    a, lat, lon = _field(src)
+    w = cfg.grid.bilinear(_wkt([(-90.13, 29.97), (-80.0, 20.5)]), None)
+    units = _sample._units(s, cfg, np.unique(w.uid[w.uid >= 0]))
+    lean = list(W.sample_weighted(cfg, w, 2, units, "auto", W.MEAN_STATE))
+    full = list(W.sample_weighted(cfg, w, 2, units, "auto"))
+    assert lean and all(
+        tuple(st["mean_sea_level_pressure"]) == W.MEAN_STATE for _, _, st in lean
+    )
+    assert all(tuple(st["mean_sea_level_pressure"]) == W.STATE for _, _, st in full)
+
+
+def test_the_task_ships_two_state_columns_a_variable(tmp_path):
+    src = H.global_0_360_store(tmp_path / "g.zarr", variables=("t", "u"))
+    _, cfg = _plan(src)
+    names = _sample._state_names(cfg)
+    assert [(v, f) for v, f, _ in names] == [
+        (v, f) for v in ("t", "u") for f in W.MEAN_STATE
+    ]
+
+
+def test_batch_budget_counts_the_folds_working_memory(tmp_path):
+    src = H.era5_box_store(tmp_path / "s.zarr", hours=1)
+    from databricks.labs.gbx.zarr import _read
+
+    s = _read._open_source(None, str(src), "path", None, None)
+    names = _read._choose_variables(None, s)
+    sel, isel, valid = _read._cube_selection(s, names, None, None, "table", True, None)
+    nearest = _sample._plan_sample(s, names, sel, None, None, isel=isel, valid=valid)
+    bilinear = _sample._check_bilinear(s, nearest)
+    assert bilinear.batch_cells < nearest.batch_cells
+    assert bilinear.batch_cells == nearest.batch_cells * _sample._CELL_BYTES // (_sample._CELL_BYTES + _sample._FOLD_BYTES)  # fmt: skip
+
+
+def test_only_points_whose_cells_span_chunks_enter_the_merge(
+    spark_delta, tmp_path, monkeypatch
+):
+    src = str(H.era5_box_store(tmp_path / "s.zarr", hours=3, nan_box=False))
+    a, lat, lon = _field(src)
+    seams, inner = _seam_and_inner_points(lat, lon)
+    xy = seams + inner
+    _, cfg = _plan(src)
+    w = cfg.grid.bilinear(_wkt(xy), None)
+    spans = np.array([len(set(u)) > 1 for u in w.uid.reshape(-1, 4)])
+    assert spans[: len(seams)].all() and not spans[len(seams) :].any()
+    want = _rows_of(
+        gbx_zarr_sample(spark_delta, _pts(spark_delta, xy), src, method="bilinear")
+    )
+    monkeypatch.setattr(_sample, "_DRIVER_BYTES", -1)
+    entered = []
+    real = _sample._merge_seam
+
+    def spy(states, *a, **k):
+        entered.append(
+            (
+                states.count(),
+                states.select(_sample._KEY, _sample._KEY2).distinct().count(),
+                states.columns,
+            )
+        )
+        return real(states, *a, **k)
+
+    monkeypatch.setattr(_sample, "_merge_seam", spy)
+    got = _rows_of(
+        gbx_zarr_sample(spark_delta, _pts(spark_delta, xy), src, method="bilinear")
+    )
+    assert got == want and len(got) == 3 * len(xy)
+    ((rows, keys, columns),) = entered
+    assert keys == len(seams)  # the merge saw the seam points only
+    assert (
+        len(seams) * 3 <= rows <= 4 * len(seams) * 3
+    )  # a piece of each seam point in each chunk it touches, a step each
+    assert (
+        sum(c.startswith("__gbx_p") for c in columns) == 2
+    )  # sum_wv and sum_w of the one variable
+
+
+@pytest.mark.parametrize("limit", [None, 10], ids=["tasks", "large"])
+def test_the_tasks_agree_with_the_driver_for_outside_masked_and_seam_points(
+    spark_delta, tmp_path, monkeypatch, limit
+):
+    src = str(H.era5_box_store(tmp_path / "s.zarr", hours=2, nan_box=True))
+    a, lat, lon = _field(src)
+    seams, inner = _seam_and_inner_points(lat, lon, n_inner=12)
+    xy = seams + inner + [
+        (-120.0, 20.0), (-90.0, 50.0), ((lon[9] + lon[10]) / 2, (lat[10] + lat[11]) / 2),
+        ((lon[3] + lon[4]) / 2, (lat[3] + lat[4]) / 2), (lon[0] - 0.1, lat[0]),
+    ]  # fmt: skip
+    want = _rows_of(
+        gbx_zarr_sample(spark_delta, _pts(spark_delta, xy), src, method="bilinear")
+    )
+    monkeypatch.setattr(_sample, "_DRIVER_BYTES", -1)
+    if limit:
+        monkeypatch.setattr(_sample, "_POINT_LIMIT", limit)
+    got = _rows_of(
+        gbx_zarr_sample(spark_delta, _pts(spark_delta, xy), src, method="bilinear")
+    )
+    assert got == want and len(got) == 2 * len(xy)
+    assert (
+        sum(v is None for _, _, v in got) >= 2 * 4
+    )  # outside and all-masked points are NULL
+
+
+def test_a_read_batch_never_splits_a_points_cells(tmp_path):
+    """A point finished in its task needs all its cells in one batch: cuts fall between keys, however small a batch is."""
+    src = H.era5_box_store(tmp_path / "s.zarr", hours=2, nan_box=False)
+    s, cfg = _plan(src)
+    a, lat, lon = _field(src)
+    _, inner = _seam_and_inner_points(lat, lon, n_inner=40)
+    w = cfg.grid.bilinear(_wkt(inner + [(-120.0, 20.0)] * 3), None)
+    units = _sample._units(s, cfg, np.unique(w.uid[w.uid >= 0]))
+    for cells in (1, 5, 9):
+        small = dataclasses_replace(cfg, batch_cells=cells)
+        emitted = [
+            keys.tolist()
+            for keys, _, _ in W.sample_weighted(small, w, None, units, "auto")
+        ]
+        flat = [k for batch in emitted for k in batch]
+        assert len(flat) == len(set(flat)) == 43  # each point is yielded once, whole
+        assert (
+            max(len(b) for b in emitted) >= 1 and len(emitted) > 3
+        )  # and the batches really were small
+
+
+def dataclasses_replace(obj, **kw):
+    import dataclasses
+
+    return dataclasses.replace(obj, **kw)
+
+
+def test_merge_of_states_with_different_fields_is_refused_with_a_fix():
+    w = W.Weighted(
+        np.array([0]),
+        np.zeros(1, "i4"),
+        np.zeros(1, "i4"),
+        np.array([1.0]),
+        np.zeros(1, "i8"),
+    )
+    full, lean = W.partials(np.array([[1.0]]), w, 1), W.partials(
+        np.array([[1.0]]), w, 1, W.MEAN_STATE
+    )
+    for parts in ([full, lean], [lean, full]):
+        with pytest.raises(ValueError, match=r"different fields.*Fix: "):
+            W.merge(parts)
+
+
+# --- a point is keyed by what it holds ------------------------------------------------------
+
+
+def _big(spark, xy, extra=()):
+    rows = [(i, f"POINT ({x} {y})") for i, (x, y) in enumerate(xy)]
+    return spark.createDataFrame([*rows, *extra], "id INT, geom STRING")
+
+
+def _tally(df):
+    from collections import Counter
+
+    return Counter(
+        (r["id"], r["time"], r["mean_sea_level_pressure"]) for r in df.collect()
+    )
+
+
+@pytest.mark.parametrize("route", ["tasks", "large"])
+def test_identical_input_rows_each_get_their_rows(
+    spark_delta, tmp_path, monkeypatch, route
+):
+    src = str(H.era5_box_store(tmp_path / "s.zarr", hours=2, nan_box=False))
+    a, lat, lon = _field(src)
+    seams, inner = _seam_and_inner_points(lat, lon, n_inner=14)
+    xy = seams + inner
+    dup = [(2, f"POINT ({xy[2][0]} {xy[2][1]})")] * 2 + [
+        (6, f"POINT ({xy[6][0]} {xy[6][1]})")
+    ] * 3  # seam and inner
+    df = _big(spark_delta, xy, dup)
+    want = _tally(
+        gbx_zarr_sample(spark_delta, df, src, method="bilinear")
+    )  # the driver route
+    monkeypatch.setattr(_sample, "_DRIVER_BYTES", -1)
+    if route == "large":
+        monkeypatch.setattr(_sample, "_POINT_LIMIT", 10)
+    got = _tally(gbx_zarr_sample(spark_delta, df, src, method="bilinear"))
+    assert got == want
+    assert sum(got.values()) == (len(xy) + len(dup)) * 2  # every copy has its rows
+    assert sum(n for (i, _, _), n in got.items() if i == 2) == 3 * 2 and sum(n for (i, _, _), n in got.items() if i == 6) == 4 * 2  # fmt: skip
+
+
+def test_a_shuffled_re_read_of_the_same_points_gives_the_same_rows(
+    spark_delta, tmp_path, monkeypatch
+):
+    src = str(H.era5_box_store(tmp_path / "s.zarr", hours=2, nan_box=False))
+    a, lat, lon = _field(src)
+    seams, inner = _seam_and_inner_points(lat, lon, n_inner=30)
+    xy = seams + inner
+    monkeypatch.setattr(_sample, "_POINT_LIMIT", 10)
+    monkeypatch.setattr(_sample, "_DRIVER_BYTES", -1)
+    ordered = _big(spark_delta, xy)
+    from pyspark.sql import functions as F
+
+    shuffled = ordered.orderBy(F.rand(7)).repartition(
+        5
+    )  # another order, other partitions, the same rows
+    assert _tally(
+        gbx_zarr_sample(spark_delta, ordered, src, method="bilinear")
+    ) == _tally(gbx_zarr_sample(spark_delta, shuffled, src, method="bilinear"))
+
+
+def test_a_key_column_replaces_the_content_hash(spark_delta, tmp_path, monkeypatch):
+    src = str(H.era5_box_store(tmp_path / "s.zarr", hours=2, nan_box=False))
+    a, lat, lon = _field(src)
+    seams, inner = _seam_and_inner_points(lat, lon, n_inner=20)
+    df = _big(spark_delta, seams + inner)
+    want = _tally(gbx_zarr_sample(spark_delta, df, src, method="bilinear"))
+    monkeypatch.setattr(_sample, "_DRIVER_BYTES", -1)
+    monkeypatch.setattr(_sample, "_POINT_LIMIT", 10)
+    assert (
+        _tally(gbx_zarr_sample(spark_delta, df, src, method="bilinear", key_col="id"))
+        == want
+    )
+    twice = _big(
+        spark_delta, seams + inner, [(3, "POINT (-90.0 30.0)")]
+    )  # id 3 again, another place
+    with pytest.raises(ValueError, match=r"key_col 'id' is not unique.*Fix: "):
+        gbx_zarr_sample(spark_delta, twice, src, method="bilinear", key_col="id")
+    monkeypatch.setattr(_sample, "_POINT_LIMIT", 100_000)
+    with pytest.raises(ValueError, match=r"key_col 'id' is not unique.*Fix: "):
+        gbx_zarr_sample(spark_delta, twice, src, method="bilinear", key_col="id")
+
+
+def test_key_col_is_checked_and_belongs_to_bilinear(spark_delta, tmp_path):
+    src = str(H.era5_box_store(tmp_path / "s.zarr", hours=1))
+    pts = _pts(spark_delta, [(-90.0, 30.0)])
+    with pytest.raises(ValueError, match=r"key_col 'nope'.*Fix: "):
+        gbx_zarr_sample(spark_delta, pts, src, method="bilinear", key_col="nope")
+    with pytest.raises(ValueError, match=r"key_col.*method='bilinear'.*Fix: "):
+        gbx_zarr_sample(spark_delta, pts, src, key_col="id")
+
+
+def test_reserved_column_names_are_refused_with_the_prefix_named(spark_delta, tmp_path):
+    src = str(H.era5_box_store(tmp_path / "s.zarr", hours=1))
+    pts = _pts(spark_delta, [(-90.0, 30.0)]).withColumnRenamed("id", "__gbx_k")
+    for method in ("nearest", "bilinear"):
+        with pytest.raises(ValueError, match=r"__gbx_k.*reserved.*__gbx_.*Fix: "):
+            gbx_zarr_sample(spark_delta, pts, src, method=method)
+
+
+# --- a longitude axis that falls goes round like one that rises -------------------------------
+
+
+def test_a_descending_global_longitude_wraps_as_the_pyramid_does():
+    lat = 89.5 - np.arange(180.0)
+    up = 0.5 + np.arange(360.0)
+    field = _smooth(lat, up)
+    down_field = field[:, ::-1]
+    down = up[::-1]
+    from databricks.labs.gbx.zarr import _tms
+
+    assert _tms.goes_round(
+        up, 1.0
+    )  # the rule the pyramid applies, to the stored axis read west to east
+    g_up, g_down = _grid(lat, up, chunks=(60, 90)), _grid(lat, down, chunks=(60, 90))
+    rng = np.random.default_rng(15)
+    xs = np.concatenate(
+        [[0.0, 359.999, 360.2, -0.3, 0.2, 719.9], rng.uniform(-400, 800, 200)]
+    )
+    ys = rng.uniform(-80, 80, xs.size)
+    np.testing.assert_allclose(
+        _mean_at(g_down, down_field, _wkt(zip(xs, ys))),
+        _mean_at(g_up, field, _wkt(zip(xs, ys))),
+        rtol=RTOL,
+    )
+    # nearest: the same cell (by label) on both
+    for gx, f in ((g_up, field), (g_down, down_field)):
+        _, r, c = gx.map(_wkt(zip(xs, ys)), None)
+        if gx is g_up:
+            ref = f[r, c]
+        else:
+            np.testing.assert_array_equal(f[r, c], ref)
+    # a regional descending axis stays a regional one
+    reg = _grid(lat, np.arange(100.0, 120.0)[::-1], chunks=(60, 20))
+    assert np.isnan(
+        _mean_at(
+            reg, _smooth(lat, np.arange(100.0, 120.0))[:, ::-1], _wkt([(130.0, 0.5)])
+        )
+    ).all()
+
+
+# --- grid_crs end to end ----------------------------------------------------------------------
+
+
+def _projected_no_mapping(path):
+    import zarr
+
+    g = zarr.open_group(str(path), mode="w", zarr_format=3)
+    ys = 5_000_000.0 - 1000.0 * np.arange(30)
+    xs = 400_000.0 + 1000.0 * np.arange(30)
+    for name, vals in (("y", ys), ("x", xs)):
+        a = g.create_array(
+            name, shape=(30,), chunks=(30,), dtype="f8", dimension_names=(name,)
+        )
+        a[:] = vals
+    v = g.create_array(
+        "v",
+        shape=(30, 30),
+        chunks=(15, 15),
+        dtype="f8",
+        dimension_names=("y", "x"),
+        fill_value=float("nan"),
+    )
+    field = 100.0 + 0.5 * np.arange(30)[:, None] + 0.25 * np.arange(30)[None, :] ** 1.5
+    v[:] = field
+    return path, ys, xs, field
+
+
+def test_grid_crs_end_to_end_for_bilinear(spark_delta, tmp_path):
+    from pyproj import Transformer
+
+    store, ys, xs, field = _projected_no_mapping(tmp_path / "p.zarr")
+    rng = np.random.default_rng(3)
+    px, py = rng.uniform(xs[0] + 50, xs[-1] - 50, 12), rng.uniform(
+        ys[-1] + 50, ys[0] - 50, 12
+    )
+    lon, lat = Transformer.from_crs(32633, 4326, always_xy=True).transform(px, py)
+    pts = _pts(spark_delta, list(zip(lon, lat)))
+    with pytest.raises(
+        ZarrUnsupported, match="Fix:"
+    ):  # no grid_mapping and no grid_crs
+        gbx_zarr_sample(spark_delta, pts, str(store), method="bilinear", crs=4326)
+    got = {r["id"]: r["v"] for r in gbx_zarr_sample(spark_delta, pts, str(store), method="bilinear", crs=4326, grid_crs="EPSG:32633").collect()}  # fmt: skip
+    ref = scipy_interp.RegularGridInterpolator(
+        (ys[::-1], xs), field[::-1], method="linear"
+    )
+    np.testing.assert_allclose(
+        [got[i] for i in range(12)], ref(np.column_stack([py, px])), rtol=1e-9
+    )

@@ -105,6 +105,9 @@ _SPREAD = (
     64  # unmapped points are spread over this many pseudo-chunks, so none is skewed
 )
 _CELL_BYTES = 64  # working bytes per sampled cell: indices, values and Arrow columns
+# working bytes per cell of the bilinear fold above the read (the float64 values, a mask and the two folded fields),
+# MEASURED with tracemalloc at 1e6 cells: 22.1 B for ``MEAN_STATE`` and 34.5 B for all six fields
+_FOLD_BYTES = 24
 # A unit whose points need at least this share of the cells of the box around them reads the
 # box once and gathers (see _unit_boxes). MEASURED on the ERA5 cube on Serverless (one 90 x 90
 # chunk, 744 steps): the box was faster from 12% of the cells up (2x there, 4x at 25%), the
@@ -112,12 +115,15 @@ _CELL_BYTES = 64  # working bytes per sampled cell: indices, values and Arrow co
 _DENSE = 0.1
 _BOX_SHARE = 2  # a dense unit's boxes hold at most this fraction of the decoded budget
 _UID, _ROW, _COL = "__gbx_uid", "__gbx_r", "__gbx_c"
-_KEY, _WGT, _STEP = (
+_KEY, _KEY2, _WGT, _STEP, _SOLO = (
     "__gbx_k",
+    "__gbx_k2",
     "__gbx_w",
     "__gbx_s",
-)  # bilinear: the point, a cell's weight, a step
-_INTERNAL = (_UID, _ROW, _COL, _KEY, _WGT, _STEP)
+    "__gbx_solo",
+)  # bilinear: the point's two key halves, a cell's weight, a step, whether all a point's cells share a chunk
+_INTERNAL = (_UID, _ROW, _COL, _KEY, _KEY2, _WGT, _STEP, _SOLO)
+_RESERVED = "__gbx_"  # the prefix of every column the sample adds to its own stages
 _METHODS = ("nearest", "bilinear")
 _NUMERIC = (
     "byte",
@@ -143,6 +149,9 @@ class _AxisMap:
     origin: (
         float | None
     )  # the first label of a global longitude axis (it wraps), else None
+    flipped: bool = (
+        False  # a wrapping axis stored east to west: its cells are found on the labels reversed
+    )
 
     def nearest(self, v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """``(index, ok)``: the nearest cell of each coordinate, and whether it is inside the
@@ -154,12 +163,14 @@ class _AxisMap:
         v = np.where(finite, v, 0.0)
         n = self.labels.size
         if self.origin is not None:
+            lab = self.labels[::-1] if self.flipped else self.labels
             v = self.origin + (v - self.origin) % _PERIOD
-            at = np.searchsorted(self.labels, v)
+            at = np.searchsorted(lab, v)
             left, right = (at - 1) % n, at % n
-            d_left = _circular(v - self.labels[left])
-            d_right = _circular(self.labels[right] - v)
-            return np.where(d_right < d_left, right, left), finite
+            d_left = _circular(v - lab[left])
+            d_right = _circular(lab[right] - v)
+            index = np.where(d_right < d_left, right, left)
+            return (n - 1 - index if self.flipped else index), finite
         if n == 1:
             return np.zeros(v.shape, np.int64), finite & (v == self.labels[0])
         ascending = self.labels[0] <= self.labels[-1]
@@ -189,15 +200,15 @@ class _AxisMap:
         v = np.where(finite, v, 0.0)
         n = self.labels.size
         if self.origin is not None:
+            lab = self.labels[::-1] if self.flipped else self.labels
             v = self.origin + (v - self.origin) % _PERIOD
-            a = np.clip(np.searchsorted(self.labels, v, side="right") - 1, 0, n - 1)
+            a = np.clip(np.searchsorted(lab, v, side="right") - 1, 0, n - 1)
             b = (a + 1) % n
-            next_label = np.append(self.labels, self.labels[0] + _PERIOD)[a + 1]
-            span = next_label - self.labels[a]
-            t = np.divide(
-                v - self.labels[a], span, out=np.zeros(v.shape), where=span > 0
-            )
+            span = np.append(lab, lab[0] + _PERIOD)[a + 1] - lab[a]
+            t = np.divide(v - lab[a], span, out=np.zeros(v.shape), where=span > 0)
             ok = finite
+            if self.flipped:  # back to positions in the stored order
+                a, b = n - 1 - a, n - 1 - b
         elif n == 1:
             a = b = np.zeros(v.shape, np.int64)
             t, ok = np.zeros(v.shape), finite & (v == self.labels[0])
@@ -245,7 +256,16 @@ def _axis_map(array: str, dim: str, coord: np.ndarray, attrs: dict | None) -> _A
             fix="sample a store whose latitude/longitude (or y/x) labels are monotonic",
         )
     period = axis.period
-    return _AxisMap(num, None if period is None else period[0])
+    if period is not None:
+        return _AxisMap(num, period[0])
+    if axis.lon_like and axis.direction == -1 and num.size > 1 and axis.kind in "fi":
+        # an axis stored east to west that goes round the circle wraps as the pyramid's does (``_tms.goes_round``)
+        from databricks.labs.gbx.zarr._tms import goes_round
+
+        step = abs(float(np.median(np.diff(num))))
+        if -360.0 <= float(num[-1]) <= 360.0 and goes_round(num[::-1], step):
+            return _AxisMap(num, float(num[-1]), True)
+    return _AxisMap(num, None)
 
 
 def _parse(values) -> np.ndarray:
@@ -355,9 +375,11 @@ class _Grid:
             [(1 - ty) * (1 - tx), (1 - ty) * tx, ty * (1 - tx), ty * tx], axis=1
         ).ravel()
         uid = (row // self.chunks[0]) * self.n_chunks_x + (col // self.chunks[1])
-        uid = np.where(ok, uid, -1 - np.arange(uid.size) % _SPREAD).astype(np.int64)
+        key = np.repeat(np.arange(len(x), dtype=np.int64), 4)
+        # a point with no cell has the one pseudo-chunk on all four rows, so it is finished with its own rows
+        uid = np.where(ok, uid, -1 - key % _SPREAD).astype(np.int64)
         return Weighted(
-            key=np.repeat(np.arange(len(x), dtype=np.int64), 4),
+            key=key,
             row=np.where(ok, row, 0).astype(np.int32),
             col=np.where(ok, col, 0).astype(np.int32),
             weight=np.where(ok, weight, 0.0),
@@ -807,6 +829,27 @@ def _unsampled(cfg: _SampleConfig, n_points: int) -> pa.RecordBatch:
     return pa.RecordBatch.from_arrays(columns, schema=cfg.extra_schema)
 
 
+def _cuts(keys: np.ndarray | None, size: int, per: int) -> Iterator[tuple[int, int]]:
+    """``(lo, hi)`` slices of ``size`` rows, about ``per`` rows each. With ``keys`` (the key of each row, the rows of
+    a key adjacent) a slice never ends inside a key, so a key lies whole in one batch (a key longer than ``per``
+    makes a longer one). Without, plain steps of ``per``."""
+    if keys is None or size == 0:
+        for lo in range(0, size, per):
+            yield lo, min(lo + per, size)
+        return
+    edges = np.append(np.flatnonzero(keys[1:] != keys[:-1]) + 1, size)
+    lo = 0
+    while lo < size:
+        i = int(np.searchsorted(edges, lo + per, side="right")) - 1
+        hi = (
+            int(edges[i])
+            if i >= 0 and edges[i] > lo
+            else int(edges[np.searchsorted(edges, lo, side="right")])
+        )
+        yield lo, hi
+        lo = hi
+
+
 def _sample_points(
     cfg: _SampleConfig,
     units: Mapping[int, str],
@@ -814,19 +857,23 @@ def _sample_points(
     row: np.ndarray,
     col: np.ndarray,
     engine: str,
+    keys: np.ndarray | None = None,
 ) -> Iterator[tuple[np.ndarray, pa.RecordBatch]]:
     """``(point, columns)`` pairs: ``point`` indexes the arguments, once per output row, and
     ``columns`` are those rows' dimension and variable columns (``cfg.extra_schema``).
 
     A point's rows are consecutive and in step order; points of one chunk come together and
-    the chunk is opened once. A batch holds at most ``cfg.batch_cells`` cells.
+    the chunk is opened once. A batch holds at most ``cfg.batch_cells`` cells. ``keys`` (since 0.6.2; one
+    per argument row, the rows of a key adjacent among those of a chunk) keeps a key whole in one batch:
+    the weighted core finishes a key in its task only when all its cells arrive together.
     """
     uid = np.asarray(uid, dtype=np.int64)
     row, col = np.asarray(row, dtype=np.int64), np.asarray(col, dtype=np.int64)
+    keys = None if keys is None else np.asarray(keys)
     lost = np.flatnonzero(uid < 0)
     per_lost = max(1, cfg.batch_cells // max(1, cfg.n_steps * len(cfg.variables)))
-    for lo in range(0, lost.size, per_lost):
-        part = lost[lo : lo + per_lost]
+    for lo, hi in _cuts(None if keys is None else keys[lost], lost.size, per_lost):
+        part = lost[lo:hi]
         yield np.repeat(part, cfg.n_steps), _unsampled(cfg, part.size)
     have = np.flatnonzero(uid >= 0)
     if not have.size:
@@ -854,8 +901,10 @@ def _sample_points(
                 for name in here.variables:
                     reader.array(name)  # open before the threads start
                 dense = _unit_boxes(here, reader, pool, row[group], col[group])
-                for lo in range(0, group.size, per_batch):
-                    part = group[lo : lo + per_batch]
+                for lo, hi in _cuts(
+                    None if keys is None else keys[group], group.size, per_batch
+                ):
+                    part = group[lo:hi]
                     yield np.repeat(part, here.n_steps), _sampled(
                         here, reader, pool, row[part], col[part], dense
                     )
@@ -972,9 +1021,9 @@ def _through_spark(df, cfg, units, schema):
 
 
 def _check_bilinear(src, cfg: _SampleConfig) -> _SampleConfig:
-    """``cfg`` for a bilinear sample: every variable's column is ``DOUBLE``. A variable with CF ``flag_values``
-    (categories) or a column that is not a number is refused: blending them is meaningless.
-    """
+    """``cfg`` for a bilinear sample: every variable's column is ``DOUBLE``, and a batch is smaller by the fold's
+    working memory. A variable with CF ``flag_values`` (categories) or a column that is not a number is refused:
+    blending them is meaningless."""
     for name, kind in cfg.var_columns:
         if "flag_values" in (src.arrays[name].attrs or {}):
             raise ZarrUnsupported(
@@ -987,7 +1036,11 @@ def _check_bilinear(src, cfg: _SampleConfig) -> _SampleConfig:
                 fix="use method='nearest', or leave it out of variables",
             )
     return dataclasses.replace(
-        cfg, var_columns=tuple((name, "double") for name, _ in cfg.var_columns)
+        cfg,
+        var_columns=tuple((name, "double") for name, _ in cfg.var_columns),
+        batch_cells=max(
+            1, cfg.batch_cells * _CELL_BYTES // (_CELL_BYTES + _FOLD_BYTES)
+        ),
     )
 
 
@@ -999,30 +1052,36 @@ def _cell_fields():
         (_UID, T.LongType()),
         (_ROW, T.IntegerType()),
         (_COL, T.IntegerType()),
+        (_SOLO, T.BooleanType()),
     ]
 
 
 def _weights_task(cfg: _SampleConfig, geom_col: str):
     """The ``mapInArrow`` function that turns each point into its four weighted cells: the point's columns four
-    times (``_KEY``, when it has one, is the point's number), then ``_WGT``, ``_UID``, ``_ROW`` and ``_COL``.
-    """
+    times (``_KEY`` and ``_KEY2``, when it has them, identify the point), then ``_WGT``, ``_UID``, ``_ROW``, ``_COL``
+    and ``_SOLO`` (all four cells of the point lie in one chunk, or it has none: the task that reads it can finish
+    it)."""
     grid, crs = cfg.grid, cfg.crs
 
     def run(batches):
         for batch in batches:
             w = grid.bilinear(batch.column(geom_col).to_pylist(), crs)
             taken = batch.take(pa.array(w.key))
+            uids = w.uid.reshape(-1, 4)
+            solo = np.repeat((uids == uids[:, :1]).all(axis=1), 4)
             columns = [
                 pa.array(w.weight),
                 pa.array(w.uid),
                 pa.array(w.row),
                 pa.array(w.col),
+                pa.array(solo),
             ]
             fields = [
                 (_WGT, pa.float64()),
                 (_UID, pa.int64()),
                 (_ROW, pa.int32()),
                 (_COL, pa.int32()),
+                (_SOLO, pa.bool_()),
             ]
             yield pa.RecordBatch.from_arrays(
                 [*taken.columns, *columns],
@@ -1033,45 +1092,125 @@ def _weights_task(cfg: _SampleConfig, geom_col: str):
 
 
 def _state_names(cfg: _SampleConfig) -> list[tuple[str, str, str]]:
-    """``(variable, field, column)`` of every partial-state column a variable has."""
-    from databricks.labs.gbx.zarr._weighted import STATE
+    """``(variable, field, column)`` of every partial-state column a seam point ships: the fields a mean needs."""
+    from databricks.labs.gbx.zarr._weighted import MEAN_STATE
 
     return [
         (name, f, f"__gbx_p{j}_{f}")
         for j, name in enumerate(cfg.variables)
-        for f in STATE
+        for f in MEAN_STATE
     ]
 
 
-def _bilinear_task(cfg: _SampleConfig, units: dict[int, str]):
-    """The ``mapInArrow`` function that reads the weighted cells of a partition (sorted by unit) and emits the
-    partial state per ``(point, step)``: the point's columns, ``_KEY``, ``_STEP``, the dimension columns of the
-    step, then the state columns. A point whose cells lie in several units has a row from each: ``groupBy``
-    merges them."""
-    from databricks.labs.gbx.zarr._weighted import MEAN_STATE, Weighted, sample_weighted
+def _dense_keys(batch):
+    """``(points, first, ids)`` of a batch of weighted cells: the distinct ``(_KEY, _KEY2)`` pairs, the first row of
+    each, and each row's number among them (the dense key the weighted core takes)."""
+    pair = np.column_stack(
+        [
+            batch.column(_KEY).to_numpy(zero_copy_only=False),
+            batch.column(_KEY2).to_numpy(zero_copy_only=False),
+        ]
+    )
+    points, first, ids = np.unique(pair, axis=0, return_index=True, return_inverse=True)
+    return points, first, np.asarray(ids).reshape(-1).astype(np.int64)
+
+
+def _cells_of(batch, ids):
+    from databricks.labs.gbx.zarr._weighted import Weighted
+
+    def col(n):
+        return batch.column(n).to_numpy(zero_copy_only=False)
+
+    return Weighted(ids, col(_ROW), col(_COL), col(_WGT), col(_UID))
+
+
+def _carry_of(batch):
+    return batch.select([n for n in batch.schema.names if n not in _INTERNAL])
+
+
+def _stitched(batches):
+    """``batches`` (rows sorted by ``_UID``, ``_KEY``, ``_KEY2``) re-cut so that no point's rows are split: the
+    trailing point of a batch waits for the next one. A point is finished from all its rows at once.
+    """
+    held = None
+    for batch in batches:
+        if held is not None:
+            batch = pa.concat_batches([held, batch])
+            held = None
+        if not batch.num_rows:
+            continue
+        last = [batch.column(n)[-1] for n in (_UID, _KEY, _KEY2)]
+        same = np.ones(batch.num_rows, bool)
+        for n, v in zip((_UID, _KEY, _KEY2), last):
+            same &= batch.column(n).to_numpy(zero_copy_only=False) == v.as_py()
+        other = np.flatnonzero(~same)
+        cut = int(other[-1]) + 1 if other.size else 0
+        held = batch.slice(cut)
+        if cut:
+            yield batch.slice(0, cut)
+    if held is not None and held.num_rows:
+        yield held
+
+
+def _solo_task(cfg: _SampleConfig, units: dict[int, str]):
+    """The ``mapInArrow`` function for points whose cells lie in one chunk (or none): it reads their cells and
+    returns the finished rows (the point's columns, the dimension columns of the step, the blended values), so
+    nothing about them is shuffled again."""
+    from databricks.labs.gbx.zarr._weighted import MEAN_STATE, finish, sample_weighted
+
+    def run(batches):
+        dims = _dimension_columns(cfg, 1)  # one row per selected step
+        for batch in _stitched(batches):
+            carry = _carry_of(batch)
+            _, first, ids = _dense_keys(batch)
+            for keys, steps, state in sample_weighted(
+                cfg, _cells_of(batch, ids), None, units, "zarr", MEAN_STATE
+            ):
+                n = steps.size
+                taken = carry.take(pa.array(np.repeat(first[keys], n)))
+                step = np.tile(steps, keys.size)
+                values = []
+                for v, (_, kind) in zip(cfg.variables, cfg.var_columns):
+                    mean = finish(state[v], "mean").reshape(-1)
+                    values.append(_arrow_column(mean, kind, np.isnan(mean)))
+                yield pa.RecordBatch.from_arrays(
+                    [*taken.columns, *(d.take(pa.array(step)) for d in dims), *values],
+                    schema=pa.schema(
+                        [
+                            *taken.schema,
+                            *((n_, _TABLE_ARROW[k]) for n_, k in cfg.dim_columns),
+                            *((n_, _TABLE_ARROW[k]) for n_, k in cfg.var_columns),
+                        ]
+                    ),
+                )
+
+    return run
+
+
+def _seam_task(cfg: _SampleConfig, units: dict[int, str]):
+    """The ``mapInArrow`` function for points whose cells lie in several chunks: it reads the cells of its unit and
+    emits the partial state per ``(point, step)``: the point's columns, ``_KEY``, ``_KEY2``, ``_STEP``, the
+    dimension columns of the step, then the state columns. A point has a row from each unit it touches;
+    ``groupBy`` merges them."""
+    from databricks.labs.gbx.zarr._weighted import MEAN_STATE, sample_weighted
 
     names = _state_names(cfg)
 
     def run(batches):
-        dims = _dimension_columns(cfg, 1)  # one row per selected step
+        dims = _dimension_columns(cfg, 1)
         for batch in batches:
-            carry = batch.select([n for n in batch.schema.names if n not in _INTERNAL])
-
-            def col(n):
-                return batch.column(n).to_numpy(zero_copy_only=False)
-
-            w = Weighted(col(_KEY), col(_ROW), col(_COL), col(_WGT), col(_UID))
-            points, first = np.unique(w.key, return_index=True)
+            carry = _carry_of(batch)
+            points, first, ids = _dense_keys(batch)
             for keys, steps, state in sample_weighted(
-                cfg, w, None, units, "zarr", MEAN_STATE
+                cfg, _cells_of(batch, ids), None, units, "zarr", MEAN_STATE
             ):
                 n = steps.size
-                at = np.repeat(first[np.searchsorted(points, keys)], n)
+                taken = carry.take(pa.array(np.repeat(first[keys], n)))
                 step = np.tile(steps, keys.size)
-                taken = carry.take(pa.array(at))
                 columns = [
                     *taken.columns,
-                    pa.array(np.repeat(keys, n)),
+                    pa.array(np.repeat(points[keys, 0], n)),
+                    pa.array(np.repeat(points[keys, 1], n)),
                     pa.array(step.astype(np.int32)),
                     *(d.take(pa.array(step)) for d in dims),
                     *(pa.array(state[v][f].reshape(-1)) for v, f, _ in names),
@@ -1082,6 +1221,7 @@ def _bilinear_task(cfg: _SampleConfig, units: dict[int, str]):
                         [
                             *taken.schema,
                             (_KEY, pa.int64()),
+                            (_KEY2, pa.int64()),
                             (_STEP, pa.int32()),
                             *((n_, _TABLE_ARROW[k]) for n_, k in cfg.dim_columns),
                             *((c, pa.float64()) for _, _, c in names),
@@ -1092,62 +1232,79 @@ def _bilinear_task(cfg: _SampleConfig, units: dict[int, str]):
     return run
 
 
+def _q(name: str):
+    from pyspark.sql import functions as F
+
+    return F.col("`" + name.replace("`", "``") + "`")
+
+
+def _merge_seam(states, cfg: _SampleConfig, carry, schema):
+    """The seam points' partial states (``_seam_task``'s rows) summed per ``(point, step)``, then ``mean`` is
+    ``sum_wv / sum_w``: NULL where no neighbour had data. Only points whose cells lie in several chunks get here.
+    """
+    from pyspark.sql import functions as F
+
+    by = {(v, f): c for v, f, c in _state_names(cfg)}
+    keep = [f.name for f in carry] + [n for n, _ in cfg.dim_columns]
+    agg = [F.first(_q(n)).alias(n) for n in keep]
+    for v in cfg.variables:
+        agg += [F.sum(_q(by[v, f])).alias(by[v, f]) for f in ("sum_wv", "sum_w")]
+    merged = states.groupBy(_KEY, _KEY2, _STEP).agg(*agg)
+    values = [
+        F.when(_q(by[v, "sum_w"]) > 0, _q(by[v, "sum_wv"]) / _q(by[v, "sum_w"]))
+        .cast("double")
+        .alias(out)
+        for v, (out, _) in zip(cfg.variables, cfg.var_columns)
+    ]
+    return merged.select(*[_q(n) for n in keep], *values).select(
+        *[_q(f.name) for f in schema.fields]
+    )
+
+
 def _bilinear_through_spark(df, cfg: _SampleConfig, units: dict[int, str], schema):
-    """``df`` (the weighted cells of the points: their columns, ``_KEY``, ``_WGT``, ``_UID``, ``_ROW``, ``_COL``)
-    read in tasks, a unit's cells together (the partitioning and sort of ``_through_spark``), then one row per
-    point and step: the partial states of a point that lies in several units are summed by ``groupBy`` and its
-    ``mean`` is ``sum_wv / sum_w`` (NULL where no neighbour had data)."""
+    """``df`` (the weighted cells of the points: their columns, ``_KEY``, ``_KEY2``, ``_WGT``, ``_UID``, ``_ROW``,
+    ``_COL``, ``_SOLO``) read in tasks, a unit's cells together (the partitioning of ``_through_spark``, sorted by
+    unit then point). A point whose cells lie in one chunk (nearly all of them) is finished in its task. A point
+    across chunks sends its partial states to one ``groupBy`` (spec 3.5.2), and the two results are one frame.
+    """
     from pyspark.sql import functions as F
     from pyspark.sql import types as T
 
-    names = _state_names(cfg)
     carry = [f for f in df.schema.fields if f.name not in _INTERNAL]
+    parts = max(1, min(len(units), _MAX_PARTITIONS))
+    df = _fan_out(df, cfg.n_slabs)
+
+    def read(cells, task, out_schema):
+        closure, _ = bounded_closure(
+            cells.sparkSession,
+            cfg.read.access,
+            lambda a: task(
+                dataclasses.replace(cfg, read=dataclasses.replace(cfg.read, access=a)),
+                units,
+            ),
+        )
+        return (
+            cells.repartition(parts, _UID)
+            .sortWithinPartitions(_UID, _KEY, _KEY2)
+            .mapInArrow(closure, out_schema)
+        )
+
+    solo = read(df.where(F.col(_SOLO)), _solo_task, schema)
+    names = _state_names(cfg)
     state_schema = T.StructType(
         [
             *carry,
             T.StructField(_KEY, T.LongType()),
+            T.StructField(_KEY2, T.LongType()),
             T.StructField(_STEP, T.IntegerType()),
             *(T.StructField(n, _spark_type(k), True) for n, k in cfg.dim_columns),
             *(T.StructField(c, T.DoubleType()) for _, _, c in names),
         ]
     )
-    parts = max(1, min(len(units), _MAX_PARTITIONS))
-    df = _fan_out(df, cfg.n_slabs)
-    task, _ = bounded_closure(
-        df.sparkSession,
-        cfg.read.access,
-        lambda a: _bilinear_task(
-            dataclasses.replace(cfg, read=dataclasses.replace(cfg.read, access=a)),
-            units,
-        ),
+    seam = _merge_seam(
+        read(df.where(~F.col(_SOLO)), _seam_task, state_schema), cfg, carry, schema
     )
-    states = (
-        df.repartition(parts, _UID)
-        .sortWithinPartitions(_UID)
-        .mapInArrow(task, state_schema)
-    )
-
-    def q(name: str):
-        return F.col("`" + name.replace("`", "``") + "`")
-
-    by = {(v, f): c for v, f, c in names}
-    keep = [f.name for f in carry] + [n for n, _ in cfg.dim_columns]
-    agg = [F.first(q(n)).alias(n) for n in keep]
-    for v in cfg.variables:
-        agg += [
-            F.sum(q(by[v, "sum_wv"])).alias(by[v, "sum_wv"]),
-            F.sum(q(by[v, "sum_w"])).alias(by[v, "sum_w"]),
-        ]
-    merged = states.groupBy(_KEY, _STEP).agg(*agg)
-    values = [
-        F.when(q(by[v, "sum_w"]) > 0, q(by[v, "sum_wv"]) / q(by[v, "sum_w"]))
-        .cast("double")
-        .alias(out)
-        for v, (out, _) in zip(cfg.variables, cfg.var_columns)
-    ]
-    return merged.select(*[q(n) for n in keep], *values).select(
-        *[q(f.name) for f in schema.fields]
-    )
+    return solo.unionByName(seam)
 
 
 def _bilinear_on_driver(spark, rows, cfg, units, w, schema):
@@ -1172,11 +1329,14 @@ def _bilinear_on_driver(spark, rows, cfg, units, w, schema):
         values = mean.astype(object)
         values[np.isnan(mean)] = None  # no neighbour had data: NULL
         columns.append(values)
-    dims = pa.RecordBatch.from_arrays(
-        _dimension_columns(cfg, 1),
-        schema=pa.schema([(n, _TABLE_ARROW[k]) for n, k in cfg.dim_columns]),
-    ).to_pylist()
-    dim_values = [tuple(d.values()) for d in dims]
+    if cfg.dim_columns:
+        dims = pa.RecordBatch.from_arrays(
+            _dimension_columns(cfg, 1),
+            schema=pa.schema([(n, _TABLE_ARROW[k]) for n, k in cfg.dim_columns]),
+        ).to_pylist()
+        dim_values = [tuple(d.values()) for d in dims]
+    else:  # a store with no other dimension: one step, no dimension column
+        dim_values = [()] * cfg.n_steps
     out = []
     for i, row in enumerate(rows):
         for s in range(cfg.n_steps):
@@ -1184,7 +1344,59 @@ def _bilinear_on_driver(spark, rows, cfg, units, w, schema):
     return spark.createDataFrame(out, schema)
 
 
-def _sample_bilinear(spark, points_df, geom_col, src, cfg, schema):
+def _check_key_col(points_df, rows, key_col) -> None:
+    """Refuse a ``key_col`` that two points share: it would merge their cells."""
+    from pyspark.sql import functions as F
+
+    if rows is not None:
+        values = [r[key_col] for r in rows]
+        dup = len(set(map(repr, values))) != len(values)
+    else:
+        dup = bool(
+            points_df.groupBy(_q(key_col))
+            .count()
+            .where(F.col("count") > 1)
+            .limit(1)
+            .collect()
+        )
+    if dup:
+        raise ValueError(
+            f"key_col {key_col!r} is not unique, so points that share a value would be merged. "
+            "Fix: pass a column that holds a different value in every row, or drop key_col to key points by their content."
+        )
+
+
+def _keyed(points_df, key_col):
+    """``points_df`` with the point's key in ``_KEY`` and ``_KEY2``: two xxhash64 of the row's content (128 bits, so
+    a collision among 1e9 points is not a concern), the second also over the row's rank among identical rows, so
+    copies of one row are different points and each gets its own output rows. Identical rows are interchangeable,
+    so which copy has which rank cannot change a result. A ``key_col`` replaces the content (its values are
+    unique: ``_check_key_col``). Nothing depends on the order or partitioning of ``points_df``: a recomputed
+    task, a re-read or a shuffle of the same rows gives the same keys."""
+    from pyspark.sql import Window
+    from pyspark.sql import functions as F
+    from pyspark.sql import types as T
+
+    if key_col is not None:
+        content = [_q(key_col)]
+    else:
+        content = [
+            (
+                F.to_json(_q(f.name))
+                if isinstance(f.dataType, (T.MapType,))
+                else _q(f.name)
+            )
+            for f in points_df.schema.fields
+        ]
+    out = points_df.withColumn(_KEY, F.xxhash64(F.lit(1), *content))
+    out = out.withColumn(_KEY2, F.xxhash64(F.lit(2), *content))
+    if key_col is None:
+        rank = F.row_number().over(Window.partitionBy(_KEY, _KEY2).orderBy(F.lit(0)))
+        out = out.withColumn(_KEY2, F.xxhash64(F.col(_KEY2), rank))
+    return out
+
+
+def _sample_bilinear(spark, points_df, geom_col, src, cfg, schema, key_col=None):
     """``gbx_zarr_sample(method="bilinear")`` for ``cfg``: the same three routes as ``nearest`` (driver, tasks with
     the driver's mapping, tasks with executors' mapping), over the four weighted cells of each point.
     """
@@ -1192,14 +1404,24 @@ def _sample_bilinear(spark, points_df, geom_col, src, cfg, schema):
     from pyspark.sql import types as T
 
     rows = points_df.limit(_POINT_LIMIT + 1).collect()
-    keyed = T.StructType([*points_df.schema.fields, T.StructField(_KEY, T.LongType())])
+    large = len(rows) > _POINT_LIMIT
+    if key_col is not None:
+        _check_key_col(points_df, None if large else rows, key_col)
+    keyed = T.StructType(
+        [
+            *points_df.schema.fields,
+            T.StructField(_KEY, T.LongType()),
+            T.StructField(_KEY2, T.LongType()),
+        ]
+    )
     cells = T.StructType(
         [*keyed.fields, *(T.StructField(n, t) for n, t in _cell_fields())]
     )
     add_cells = _weights_task(cfg, geom_col)
-    if len(rows) > _POINT_LIMIT:
-        # more points than the driver collects: executors map them, a first pass over the geometry column
-        # alone plans the chunks, and the points are numbered (the id must be the same in both passes)
+    if large:
+        # more points than the driver collects: executors map them and a first pass over the geometry column
+        # alone plans the chunks. A point's key is a hash of its row, so a recomputed or reordered ``points_df``
+        # keys every point as before
         geoms = points_df.select(geom_col)
         geom_cells = T.StructType(
             [*geoms.schema.fields, *(T.StructField(n, t) for n, t in _cell_fields())]
@@ -1215,9 +1437,11 @@ def _sample_bilinear(spark, points_df, geom_col, src, cfg, schema):
         _, slabs = _split_steps(cfg, len(chunks), _task_slots(spark), _budget_bytes())
         cfg = dataclasses.replace(cfg, slabs=slabs)
         units = _units(src, cfg, chunks)
-        numbered = points_df.withColumn(_KEY, F.monotonically_increasing_id())
         return _bilinear_through_spark(
-            numbered.mapInArrow(add_cells, cells), cfg, units, schema
+            _keyed(points_df, key_col).mapInArrow(add_cells, cells),
+            cfg,
+            units,
+            schema,
         )
     w = cfg.grid.bilinear([r[geom_col] for r in rows], cfg.crs)
     chunks = np.unique(w.uid[w.uid >= 0])
@@ -1227,7 +1451,7 @@ def _sample_bilinear(spark, points_df, geom_col, src, cfg, schema):
         return _bilinear_on_driver(spark, rows, cfg, units, w, schema)
     cfg = dataclasses.replace(cfg, slabs=slabs)
     units = _units(src, cfg, chunks)
-    numbered = spark.createDataFrame([(*r, i) for i, r in enumerate(rows)], keyed)
+    numbered = spark.createDataFrame([(*r, i, 0) for i, r in enumerate(rows)], keyed)
     return _bilinear_through_spark(
         numbered.mapInArrow(add_cells, cells), cfg, units, schema
     )
@@ -1251,6 +1475,7 @@ def gbx_zarr_sample(
     resolution=None,
     grid_crs=None,
     valid_time=False,
+    key_col: str | None = None,
 ):
     """Sample a Zarr store at the points of a DataFrame.
 
@@ -1290,6 +1515,13 @@ def gbx_zarr_sample(
     ``NULL``. Every numeric variable comes out ``DOUBLE``. A variable with CF ``flag_values`` (categories) raises
     ``ZarrUnsupported``: sample it with ``"nearest"``. Any other ``method`` raises ``ValueError``.
     Written as a Delta table, the sample is the time-series table that SQL reads.
+
+    ``key_col`` (since 0.6.2, ``method="bilinear"`` only) names a column that holds a different value in every
+    row. Above 100,000 points a bilinear sample keys each point by a hash of its whole row, so a recomputed,
+    re-read or reordered ``points_df`` gives the same result, and copies of one row each get their rows; with
+    ``key_col`` the key is that column instead (cheaper on wide rows), and a column with a repeated value raises
+    ``ValueError``. The names ``__gbx_*`` are reserved: a ``points_df`` column that starts with them raises
+    ``ValueError``.
     ``access`` is ``"auto"``, ``"fuse"`` or ``"direct"``, as in ``gbx_zarr_read`` (direct
     storage access with Unity Catalog credentials where they can be had). A plain-path store
     is read through its path (FUSE only), so ``"direct"`` raises for it: register the store
@@ -1314,6 +1546,11 @@ def gbx_zarr_sample(
             f"method={method!r} is not a sampling method. "
             "Fix: pass method='nearest' or method='bilinear'."
         )
+    if key_col is not None and method != "bilinear":
+        raise ValueError(
+            "key_col is used by method='bilinear' only (it keys a point's four cells). "
+            "Fix: drop key_col, or pass method='bilinear'."
+        )
     check_access(access)
     if access == "direct" and classify_source(source) == "path":
         raise plain_direct_error(source)  # a plain store has no files to reach directly
@@ -1323,6 +1560,11 @@ def gbx_zarr_sample(
         raise ValueError(
             f"points_df has no column {geom_col!r} (it has {points_df.columns}). "
             "Fix: pass geom_col=<the geometry column>."
+        )
+    if key_col is not None and key_col not in points_df.columns:
+        raise ValueError(
+            f"key_col {key_col!r} is not a column of points_df (it has {points_df.columns}). "
+            "Fix: pass key_col=<a column with a different value in every row>, or drop it."
         )
     from pyspark.sql import types as T
 
@@ -1370,11 +1612,11 @@ def gbx_zarr_sample(
         read=dataclasses.replace(cfg.read, access=source_access(spark, src, access)),
     )
     clash = sorted({n for n, _ in cfg.columns} & {*points_df.columns, *_INTERNAL})
-    used = sorted(set(points_df.columns) & set(_INTERNAL))
+    used = sorted(c for c in points_df.columns if c.startswith(_RESERVED))
     if used:
         raise ValueError(
-            f"points_df has column(s) {used}, which the sample uses internally. "
-            "Fix: rename them in points_df."
+            f"points_df has column(s) {used}, whose names are reserved: the sample uses the prefix "
+            f"{_RESERVED!r} for its own columns. Fix: rename them in points_df."
         )
     if clash:
         raise ValueError(
@@ -1386,7 +1628,7 @@ def gbx_zarr_sample(
         return spark.createDataFrame([], schema)
 
     if method == "bilinear":
-        return _sample_bilinear(spark, points_df, geom_col, src, cfg, schema)
+        return _sample_bilinear(spark, points_df, geom_col, src, cfg, schema, key_col)
     rows = points_df.limit(_POINT_LIMIT + 1).collect()
     if len(rows) > _POINT_LIMIT:
         return _sample_large(spark, points_df, geom_col, src, cfg, schema)

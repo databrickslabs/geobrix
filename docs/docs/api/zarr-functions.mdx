@@ -163,6 +163,7 @@ dimensions, so one point's time series is its rows. Row order is not defined.
 | `variables` | `str` or `list[str]` | Default: every gridded variable, which must share a grid. |
 | `sel` | `dict` | Selects the dimensions the points do not choose (time, level), by label. |
 | `method` | `str` | `"nearest"` (default): the cell the point lies in, in the variable's own type. `"bilinear"` (since 0.6.2): the four cell centres around the point, weighted by distance in the store's CRS, as `DOUBLE`. A global longitude wraps across its seam. A point within half a cell beyond the outermost centres takes the edge cell. A neighbour with no data is dropped and the other weights are renormalised, so the value is `NULL` only when none has data. A variable with CF `flag_values` is refused: use `"nearest"`. |
+| `key_col` | `str` | Since 0.6.2, for `method="bilinear"`. A column with a different value in every row. Above 100,000 points a bilinear sample keys each point by a hash of its whole row, so a re-read or reordered `points_df` gives the same rows, and copies of one row each get their own. With `key_col` the key is that column instead, and a repeated value raises `ValueError`. Columns whose names start with `__gbx_` are reserved. |
 | `version_as_of`, `timestamp_as_of`, `access`, `use_zarr_fill_value_as_mask` | | As in [`gbx_zarr_read`](#gbx_zarr_read). |
 
 Three cases give `NULL`. First, a point is outside the grid (more than half a cell beyond its first or last cell).
@@ -184,6 +185,8 @@ Second, a geometry is missing or empty. Third, a cell equals the fill value.
 | `ValueError` | `sel` selects latitude or longitude | `select only the other dimensions (time, level) with sel` |
 | `ValueError` | `crs` cannot be read | `use an EPSG or ESRI code, a CRS string or WKT` |
 | `ValueError` | `method` is not `"nearest"` or `"bilinear"` | `pass method='nearest' or method='bilinear'` |
+| `ValueError` | `key_col` is not a column, is not unique, or `method` is `"nearest"` | `pass a column with a different value in every row, or drop key_col` |
+| `ValueError` | `points_df` has a column that starts with `__gbx_` | `rename them in points_df` |
 | `ZarrUnsupported` | `method="bilinear"` and a variable has CF `flag_values`, or is not a number | `use method='nearest' for categorical variables` |
 | `ZarrUnsupported` | The array has no latitude and longitude (or `y` and `x`) dimensions | `name the dimensions latitude/longitude or y/x` |
 | `ZarrUnsupported` | The coordinates neither rise nor fall | `sample a store whose latitude/longitude (or y/x) labels are monotonic` |

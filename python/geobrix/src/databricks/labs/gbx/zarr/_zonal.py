@@ -74,11 +74,12 @@ _NEED_FIELDS = {
     "coverage": ("sum_w", "sum_w_all"),
 }
 _SUM_F = "sum_fv"  # the sum of f * v: the state ``sum`` needs besides ``sum_w`` (which says where there is no data)
-_BW, _BF, _NC = (
+_BW, _BF, _NC, _OW = (
     "__gbx_bw",
     "__gbx_bf",
     "__gbx_nc",
-)  # box width, the box's ``f`` values, cells the zone touches
+    "__gbx_ow",
+)  # box width, the box's ``f`` values, cells the zone touches, the zone's weight outside the grid
 
 
 def _fields_of(stats) -> tuple[str, ...]:
@@ -132,7 +133,10 @@ class _Edges:
         return np.concatenate(found), np.concatenate(shifts)
 
 
-def _axis_edges(axis: _sample._AxisMap, width: float) -> _Edges:
+def _axis_edges(axis: _sample._AxisMap, width: float, latitude: bool = False) -> _Edges:
+    """The cells of ``axis`` as intervals. A ``latitude`` axis of a geographic grid is cut at the poles (a row centred
+    on a pole is half a cell), here once, so the cell's share of the zone and its area weight see the same edges.
+    """
     labels = np.asarray(axis.labels, dtype=np.float64)
     n = labels.size
     ascending = n < 2 or labels[0] <= labels[-1]
@@ -148,6 +152,8 @@ def _axis_edges(axis: _sample._AxisMap, width: float) -> _Edges:
             first = num[0] - (num[1] - num[0]) / 2
             last = num[-1] + (num[-1] - num[-2]) / 2
         e = np.concatenate([[first], mid, [last]])
+    if latitude:
+        e = np.clip(e, -90.0, 90.0)
     order = np.arange(n) if ascending else np.arange(n)[::-1]
     lo, hi = np.empty(n), np.empty(n)
     lo[order], hi[order] = e[:-1], e[1:]
@@ -174,7 +180,10 @@ def _grid_edges(grid: _sample._Grid) -> tuple[_Edges, _Edges]:
             "the grid has one cell, so its cells have no size to weigh a zone by",
             fix="use a store with at least two coordinates along one of its axes",
         )
-    return _axis_edges(grid.y, sy or sx), _axis_edges(grid.x, sx or sy)
+    return (
+        _axis_edges(grid.y, sy or sx, _geographic(grid.crs)),
+        _axis_edges(grid.x, sx or sy),
+    )
 
 
 @functools.lru_cache(maxsize=32)
@@ -191,8 +200,7 @@ def cell_areas(grid: _sample._Grid, rows) -> np.ndarray:
     if not _geographic(grid.crs):
         return np.ones(rows.shape, dtype=np.float64)
     ey, ex = _grid_edges(grid)
-    south = np.radians(np.clip(ey.lo[rows], -90.0, 90.0))
-    north = np.radians(np.clip(ey.hi[rows], -90.0, 90.0))
+    south, north = np.radians(ey.lo[rows]), np.radians(ey.hi[rows])
     dlon = np.radians(float(np.median(ex.hi_s - ex.lo_s)))
     return _EARTH_RADIUS_M**2 * dlon * (np.sin(north) - np.sin(south))
 
@@ -227,9 +235,56 @@ def _move_zones(forward, back, zones: np.ndarray, quarter: float) -> np.ndarray:
     return shapely.transform(dense, move)
 
 
-def _zone_geoms(grid: _sample._Grid, values, crs) -> np.ndarray:
-    """The zones of ``values`` as shapely geometries in the grid's CRS (``None`` for a missing, empty or unmovable
-    one). A zone that is not a POLYGON or MULTIPOLYGON raises ``ValueError``."""
+def _unwrap_ring(c: np.ndarray) -> np.ndarray:
+    """The ring ``c`` (``(n, 2)`` lon/lat) with its longitudes made continuous: a step of more than 180 degrees between
+    two vertices is the ring crossing the antimeridian, and is carried across by 360. A ring that does not close
+    afterwards goes round a pole, and stays as it is."""
+    dx = np.diff(c[:, 0])
+    shift = np.concatenate(
+        [
+            [0.0],
+            np.cumsum(np.where(dx > 180.0, -360.0, np.where(dx < -180.0, 360.0, 0.0))),
+        ]
+    )
+    if shift[-1] != 0.0:
+        return c
+    out = c.copy()
+    out[:, 0] += shift
+    return out
+
+
+def _unwrap_zone(zone):
+    """``zone`` (POLYGON or MULTIPOLYGON of longitude and latitude) as one piece of the plane where it crosses the
+    antimeridian: each ring continuous (``_unwrap_ring``), the holes and parts carried to within 180 degrees of the
+    first exterior ring, so a zone at 179.2 to 180.8 is 1.6 degrees wide rather than 358.4.
+    """
+    import shapely
+
+    polys, ref = [], None
+    for poly in shapely.get_parts(zone):
+        ext = _unwrap_ring(np.asarray(poly.exterior.coords))
+        ref = float(ext[:, 0].mean()) if ref is None else ref
+        k = 360.0 * round((float(ext[:, 0].mean()) - ref) / 360.0)
+        holes = []
+        for r in poly.interiors:
+            h = _unwrap_ring(np.asarray(r.coords))
+            h[:, 0] -= 360.0 * round(
+                (float(h[:, 0].mean()) - float(ext[:, 0].mean())) / 360.0
+            )
+            holes.append(h)
+        ext[:, 0] -= k
+        for h in holes:
+            h[:, 0] -= k
+        polys.append(shapely.Polygon(ext, holes))
+    return polys[0] if len(polys) == 1 else shapely.MultiPolygon(polys)
+
+
+def _zone_geoms(grid: _sample._Grid, values, crs) -> tuple[np.ndarray, np.ndarray]:
+    """``(geoms, bad)``: the zones of ``values`` as shapely geometries in the grid's CRS (``None`` for a missing, empty
+    or unmovable one) and which of them are unmovable: a vertex that has no place in the grid's CRS (``bad``). On a
+    grid whose longitude wraps, a zone that crosses the antimeridian is made one continuous piece first (an edge of
+    more than 180 degrees of longitude is taken the short way round). A zone that is not a POLYGON or MULTIPOLYGON
+    raises ``ValueError``."""
     import shapely
 
     from databricks.labs.gbx.core.crs import crs_equal, get_transformer
@@ -258,29 +313,38 @@ def _zone_geoms(grid: _sample._Grid, values, crs) -> np.ndarray:
         geoms[here] = _move_zones(
             get_transformer(src, dst), get_transformer(dst, src), geoms[here], quarter
         )
+    bad = np.zeros(len(geoms), dtype=bool)
     live = np.flatnonzero(present)
     if live.size:
-        gone = ~np.isfinite(shapely.bounds(geoms[live])).all(axis=1)
+        coords, owner = shapely.get_coordinates(geoms[live], return_index=True)
+        gone = np.zeros(live.size, dtype=bool)
+        gone[np.unique(owner[~np.isfinite(coords).all(axis=1)])] = True
+        bad[live[gone]] = True
         geoms[live[gone]] = None
         live = live[~gone]
+        if live.size and grid.x.origin is not None:
+            b = shapely.bounds(geoms[live])
+            for k in live[(b[:, 2] - b[:, 0]) > 180.0]:
+                geoms[k] = _unwrap_zone(geoms[k])
         broken = live[~shapely.is_valid(geoms[live])]
         if broken.size:
             geoms[broken] = shapely.make_valid(geoms[broken])
-    return geoms
+    return geoms, bad
 
 
 # RUST-REVISIT: coverage fraction. GEOS (C) is 44-79% of the weighing locally; a scanline coverage kernel is
 # arithmetic and could win on zones of over 10k cells. TRACK (the register row "Zonal coverage fractions").
-def _zone_cells(grid: _sample._Grid, zones: np.ndarray):
-    """``(key, row, col, f)`` of every cell each zone touches: ``key`` the zone's position, ``f`` the share of the
-    cell inside the zone (above ``_MIN_F``). One vectorised ``shapely.intersection`` a zone for the cells it cuts;
-    the cells it contains are whole.
+def _zone_cell_blocks(grid: _sample._Grid, zones: np.ndarray):
+    """Yield ``(key, row, col, f)`` blocks: every cell each zone touches, a band of grid rows of one zone at a time, so
+    a zone of millions of cells is never weighed in one allocation (a band holds at most what ``_BOX_BYTES`` a cell
+    of a quarter of the memory budget allows, and one row if that is more than the budget). ``key`` is the zone's
+    position, ``f`` the share of the cell inside the zone (above ``_MIN_F``). One vectorised ``shapely.intersection``
+    a band for the cells it cuts; the cells the zone contains are whole.
     """
     import shapely
 
     ey, ex = _grid_edges(grid)
     cap = max(1024, _read._budget_bytes() // (_BOX_BYTES * 4))
-    keys, rows, cols, fs = [], [], [], []
     for i, zone in enumerate(zones):
         if zone is None:
             continue
@@ -307,20 +371,80 @@ def _zone_cells(grid: _sample._Grid, zones: np.ndarray):
                     shapely.area(shapely.intersection(flat[edge], zone)) / area[edge]
                 )
             keep = np.flatnonzero(f > _MIN_F)
+            if not keep.size:
+                continue
             r, c = np.divmod(keep, ci.size)
-            rows.append(ri[sl][r])
-            cols.append(ci[c])
-            fs.append(np.minimum(f[keep], 1.0))
-            keys.append(np.full(keep.size, i, dtype=np.int64))
-    if not keys:
+            yield (
+                np.full(keep.size, i, dtype=np.int64),
+                ri[sl][r].astype(np.int64),
+                ci[c].astype(np.int64),
+                np.minimum(f[keep], 1.0),
+            )
+
+
+def _zone_cells(grid: _sample._Grid, zones: np.ndarray):
+    """``(key, row, col, f)`` of every cell each zone touches, all blocks of ``_zone_cell_blocks`` in one."""
+    blocks = list(_zone_cell_blocks(grid, zones))
+    if not blocks:
         z = np.zeros(0, dtype=np.int64)
         return z, z.copy(), z.copy(), np.zeros(0)
-    return (
-        np.concatenate(keys),
-        np.concatenate(rows).astype(np.int64),
-        np.concatenate(cols).astype(np.int64),
-        np.concatenate(fs),
+    return tuple(np.concatenate(part) for part in zip(*blocks))
+
+
+def _ring_area(ring) -> float:
+    """The area on the unit sphere of a ring of longitude and latitude (degrees) whose edges are straight in the lon/lat
+    plane, under the area model of a cell, ``dlon * (sin n - sin s)``. By Green's theorem the area is the sum over the
+    edges of ``dlon`` times the mean of ``sin(lat)`` along the edge, which is exact for a straight edge.
+    """
+    c = np.asarray(ring.coords)
+    lam, phi = np.radians(c[:, 0]), np.radians(np.clip(c[:, 1], -90.0, 90.0))
+    dp = np.diff(phi)
+    mean_sin = np.sin((phi[1:] + phi[:-1]) / 2) * np.sinc(dp / (2 * math.pi))
+    return abs(float(np.sum(np.diff(lam) * mean_sin)))
+
+
+def _sphere_area(geom) -> float:
+    """The area in m2 of a lon/lat polygon (or several) under the cell-area model of ``cell_areas``."""
+    import shapely
+
+    total = 0.0
+    for part in shapely.get_parts(geom):
+        if part.geom_type == "Polygon" and not part.is_empty:
+            total += _ring_area(part.exterior) - sum(
+                _ring_area(r) for r in part.interiors
+            )
+    return total * _EARTH_RADIUS_M**2
+
+
+def _outside_weights(grid: _sample._Grid, zones: np.ndarray) -> np.ndarray:
+    """Per zone, the weight of the part of it outside the grid's cells, in the units the cell weights are in: m2 on
+    the sphere for a geographic grid, cells for a projected one (where a cell weighs 1). It makes ``coverage`` the
+    share of the whole zone, not only of the part that lies in the grid. A grid whose longitude wraps has no edge in
+    x."""
+    import shapely
+
+    out = np.zeros(len(zones))
+    live = np.flatnonzero([z is not None for z in zones])
+    if not live.size:
+        return out
+    ey, ex = _grid_edges(grid)
+    y0, y1 = float(ey.lo_s[0]), float(ey.hi_s[-1])
+    x0, x1 = (
+        (-1e9, 1e9)
+        if ex.period is not None
+        else (float(ex.lo_s[0]), float(ex.hi_s[-1]))
     )
+    b = shapely.bounds(zones[live])
+    over = live[(b[:, 0] < x0) | (b[:, 1] < y0) | (b[:, 2] > x1) | (b[:, 3] > y1)]
+    if not over.size:
+        return out
+    rest = shapely.difference(zones[over], shapely.box(x0, y0, x1, y1))
+    if _geographic(grid.crs):
+        out[over] = [_sphere_area(g) for g in rest]
+    else:
+        cell = float(np.median(ey.hi_s - ey.lo_s) * np.median(ex.hi_s - ex.lo_s))
+        out[over] = shapely.area(rest) / cell
+    return out
 
 
 def _chunk_of(grid: _sample._Grid, row, col) -> np.ndarray:
@@ -335,21 +459,30 @@ def zone_weights(
     """``(Weighted, f)`` of the zones ``geoms`` (WKB, EWKB, WKT or EWKT; an embedded SRID wins over ``crs``): a row for
     each cell a zone touches (``key`` the zone's position in ``geoms``), its ``weight`` ``f * A_c`` (``A_c`` from
     ``cell_areas``) and ``f`` alone, the share of the cell inside the zone, as the second result (what ``sum`` weighs
-    by). A zone with no cell (missing, empty, outside the grid) has one row that reads nothing: a negative ``uid`` and
-    weight 0. Rows come grouped by zone. since: 0.6.2."""
-    zones = _zone_geoms(grid, geoms, crs)
+    by). A row that reads no cell (a negative ``uid``, ``f`` 0) carries the weight of the part of the zone outside the
+    grid, and a zone with no cell and no area outside (missing, empty) has one such row of weight 0. Rows come grouped
+    by zone. since: 0.6.2."""
+    zones, _ = _zone_geoms(grid, geoms, crs)
     key, row, col, f = _zone_cells(grid, zones)
     n = len(zones)
-    lost = np.flatnonzero(np.bincount(key, minlength=n) == 0)
+    out = _outside_weights(grid, zones)
+    lost = np.flatnonzero((np.bincount(key, minlength=n) == 0) | (out > 0))
     uid = np.concatenate([_chunk_of(grid, row, col), -1 - lost % _sample._SPREAD])
+    weight = np.concatenate([f * cell_areas(grid, row), out[lost]])
     key = np.concatenate([key, lost])
     row, col = np.concatenate([row, np.zeros(lost.size, np.int64)]), np.concatenate(
         [col, np.zeros(lost.size, np.int64)]
     )
     f = np.concatenate([f, np.zeros(lost.size)])
     order = np.argsort(key, kind="stable")
-    key, row, col, f, uid = key[order], row[order], col[order], f[order], uid[order]
-    weight = np.where(uid >= 0, f * cell_areas(grid, row), 0.0)
+    key, row, col, f, uid, weight = (
+        key[order],
+        row[order],
+        col[order],
+        f[order],
+        uid[order],
+        weight[order],
+    )
     return (
         _weighted.Weighted(
             key.astype(np.int64),
@@ -382,7 +515,12 @@ class _Pieces:
     fv: np.ndarray  # the f values of all pieces, end to end
     mult: np.ndarray
     at: np.ndarray | None
-    cells: np.ndarray  # (n_zones,)
+    cells: (
+        np.ndarray
+    )  # (n_zones,): -1 for a zone whose vertices cannot be moved to the grid's CRS
+    out: (
+        np.ndarray
+    )  # per piece: the weight of the zone's part outside the grid, on the first piece of each zone
 
     def expand(self, grid):
         return _expand(
@@ -396,6 +534,7 @@ class _Pieces:
             self.fv,
             self.mult,
             self.at,
+            self.out,
         )
 
     def solo(self) -> np.ndarray:
@@ -424,76 +563,101 @@ def _ragged_take(
     return fv[idx], n
 
 
-def _make_pieces(
-    grid, key, row, col, f, n: int, dense: float, block_min: int
-) -> _Pieces:
-    """The pieces of the cells ``(key, row, col, f)`` of ``n`` zones, in zone order. A zone's cells of one chunk are a
-    box when they are at least ``block_min`` and fill ``dense`` of it (``inf``: never), else a piece a cell.
-    """
+_PART_KEYS = ("key", "uid", "r0", "c0", "w", "lens", "fv")
+
+
+def _piece_parts(grid, key, row, col, f, dense: float, block_min: int):
+    """The pieces of one block of cells ``(key, row, col, f)`` as a dict of arrays (``_PART_KEYS``), a zone's cells of
+    one chunk a box when they are at least ``block_min`` and fill ``dense`` of it (``inf``: never), else a piece a
+    cell."""
     uid = _chunk_of(grid, row, col)
     order = np.lexsort((uid, key))
     key, row, col, f, uid = key[order], row[order], col[order], f[order], uid[order]
-    cells = np.bincount(key, minlength=n).astype(np.int64)
-    parts = {"key": [], "uid": [], "r0": [], "c0": [], "w": [], "lens": [], "fv": []}
-    if key.size:
-        edge = np.flatnonzero(
-            np.concatenate([[True], (key[1:] != key[:-1]) | (uid[1:] != uid[:-1])])
+    parts = {k: [] for k in _PART_KEYS}
+    edge = np.flatnonzero(
+        np.concatenate([[True], (key[1:] != key[:-1]) | (uid[1:] != uid[:-1])])
+    )
+    count = np.diff(np.append(edge, key.size))
+    rmin, rmax = np.minimum.reduceat(row, edge), np.maximum.reduceat(row, edge)
+    cmin, cmax = np.minimum.reduceat(col, edge), np.maximum.reduceat(col, edge)
+    height, width = rmax - rmin + 1, cmax - cmin + 1
+    boxed = (count >= block_min) & (count >= dense * height * width)
+    cell_boxed = np.repeat(boxed, count)
+    lone = np.flatnonzero(~cell_boxed)
+    parts["key"].append(key[lone])
+    parts["uid"].append(uid[lone])
+    parts["r0"].append(row[lone])
+    parts["c0"].append(col[lone])
+    parts["w"].append(np.ones(lone.size, np.int64))
+    parts["lens"].append(np.ones(lone.size, np.int64))
+    parts["fv"].append(f[lone])
+    if boxed.any():
+        g = np.flatnonzero(boxed)
+        size = height[g] * width[g]
+        off = np.cumsum(size) - size
+        where = np.full(count.size, -1, np.int64)
+        where[g] = np.arange(g.size)
+        gid = np.repeat(where, count)[cell_boxed]
+        box = np.zeros(int(size.sum()))
+        at = (
+            off[gid]
+            + (row[cell_boxed] - rmin[g][gid]) * width[g][gid]
+            + (col[cell_boxed] - cmin[g][gid])
         )
-        count = np.diff(np.append(edge, key.size))
-        rmin, rmax = np.minimum.reduceat(row, edge), np.maximum.reduceat(row, edge)
-        cmin, cmax = np.minimum.reduceat(col, edge), np.maximum.reduceat(col, edge)
-        height, width = rmax - rmin + 1, cmax - cmin + 1
-        boxed = (count >= block_min) & (count >= dense * height * width)
-        cell_boxed = np.repeat(boxed, count)
-        lone = np.flatnonzero(~cell_boxed)
-        parts["key"].append(key[lone])
-        parts["uid"].append(uid[lone])
-        parts["r0"].append(row[lone])
-        parts["c0"].append(col[lone])
-        parts["w"].append(np.ones(lone.size, np.int64))
-        parts["lens"].append(np.ones(lone.size, np.int64))
-        parts["fv"].append(f[lone])
-        if boxed.any():
-            g = np.flatnonzero(boxed)
-            size = height[g] * width[g]
-            off = np.cumsum(size) - size
-            where = np.full(count.size, -1, np.int64)
-            where[g] = np.arange(g.size)
-            gid = np.repeat(where, count)[cell_boxed]
-            box = np.zeros(int(size.sum()))
-            at = (
-                off[gid]
-                + (row[cell_boxed] - rmin[g][gid]) * width[g][gid]
-                + (col[cell_boxed] - cmin[g][gid])
-            )
-            box[at] = f[cell_boxed]
-            parts["key"].append(key[edge][g])
-            parts["uid"].append(uid[edge][g])
-            parts["r0"].append(rmin[g])
-            parts["c0"].append(cmin[g])
-            parts["w"].append(width[g])
-            parts["lens"].append(size)
-            parts["fv"].append(box)
+        box[at] = f[cell_boxed]
+        parts["key"].append(key[edge][g])
+        parts["uid"].append(uid[edge][g])
+        parts["r0"].append(rmin[g])
+        parts["c0"].append(cmin[g])
+        parts["w"].append(width[g])
+        parts["lens"].append(size)
+        parts["fv"].append(box)
+    return parts
+
+
+def _make_pieces(
+    grid, blocks, n: int, dense: float, block_min: int, out=None, bad=None
+) -> _Pieces:
+    """The pieces of the cells of ``n`` zones, in zone order: ``blocks`` an iterable of ``(key, row, col, f)`` (a
+    block is turned to pieces on its own, so a zone's cells never exist all at once; its cells in two blocks of one
+    chunk make two pieces, which merge as pieces of two chunks). A zone with no cell is one piece that reads nothing.
+    ``out``: each zone's weight outside the grid (carried on its first piece); ``bad``: the zones that cannot be moved
+    (``cells`` -1)."""
+    cells = np.zeros(n, np.int64)
+    got = {k: [] for k in _PART_KEYS}
+    for key, row, col, f in blocks:
+        if not key.size:
+            continue
+        cells += np.bincount(key, minlength=n)
+        for k, v in _piece_parts(grid, key, row, col, f, dense, block_min).items():
+            got[k].extend(v)
     lost = np.flatnonzero(
         cells == 0
     )  # a zone with no cell: one piece that reads nothing
     zero = np.zeros(lost.size, np.int64)
-    parts["key"].append(lost)
-    parts["uid"].append(-1 - lost % _sample._SPREAD)
-    parts["r0"].append(zero)
-    parts["c0"].append(zero)
-    parts["w"].append(zero + 1)
-    parts["lens"].append(zero + 1)
-    parts["fv"].append(np.zeros(lost.size))
+    got["key"].append(lost)
+    got["uid"].append(-1 - lost % _sample._SPREAD)
+    got["r0"].append(zero)
+    got["c0"].append(zero)
+    got["w"].append(zero + 1)
+    got["lens"].append(zero + 1)
+    got["fv"].append(np.zeros(lost.size))
     cat = {
         k: np.concatenate(v).astype(np.float64 if k == "fv" else np.int64)
-        for k, v in parts.items()
+        for k, v in got.items()
     }
     order = np.lexsort((cat["uid"], cat["key"]))
     fv, lens = _ragged_take(cat["fv"], cat["lens"], order)
+    key = cat["key"][order]
+    first = np.flatnonzero(np.concatenate([[True], key[1:] != key[:-1]]))
+    weight = np.zeros(key.size)
+    if out is not None:
+        weight[first] = np.asarray(out)[key[first]]
+    if bad is not None:
+        cells[np.asarray(bad)] = -1
     return _Pieces(
-        cat["key"][order], cat["uid"][order], cat["r0"][order], cat["c0"][order], cat["w"][order],
-        lens, fv, np.ones(order.size), None, cells,
+        key, cat["uid"][order], cat["r0"][order], cat["c0"][order], cat["w"][order],
+        lens, fv, np.ones(order.size), None, cells, weight,
     )  # fmt: skip
 
 
@@ -529,15 +693,26 @@ def _replicate(cfg, base: _Pieces, rows, n: int) -> _Pieces:
     return _Pieces(
         key, uid.astype(np.int64), np.where(gone, 0, base.r0[src]), np.where(gone, 0, base.c0[src]),
         np.where(gone, 1, base.w[src]), lens, fv, np.where(gone, 0.0, weight[group]), at, base.cells,
+        np.where(fake[group], 0.0, base.out[src] * weight[group]),
     )  # fmt: skip
 
 
-def _zone_pieces(cfg, zones: np.ndarray, wanted, dense: float, block_min: int):
-    """``(pieces, labels)`` of the zones (``wanted``: the label columns of ``at_cols``, else ``None``; ``labels``: the
-    label each zone shows for each at dimension, one Arrow array each, else ``None``).
+def _zone_pieces(
+    cfg, zones: np.ndarray, wanted, dense: float, block_min: int, bad=None
+):
+    """``(pieces, labels)`` of the zones (``wanted``: the label columns of ``at_cols``, else ``None``; ``bad``: which
+    zones cannot be moved to the grid; ``labels``: the label each zone shows for each at dimension, one Arrow array
+    each, else ``None``).
     """
-    key, row, col, f = _zone_cells(cfg.grid, zones)
-    base = _make_pieces(cfg.grid, key, row, col, f, len(zones), dense, block_min)
+    base = _make_pieces(
+        cfg.grid,
+        _zone_cell_blocks(cfg.grid, zones),
+        len(zones),
+        dense,
+        block_min,
+        _outside_weights(cfg.grid, zones),
+        bad,
+    )
     if cfg.at is None:
         return base, None
     rows = _sample._at_rows(cfg, wanted)
@@ -546,10 +721,11 @@ def _zone_pieces(cfg, zones: np.ndarray, wanted, dense: float, block_min: int):
     )
 
 
-def _expand(grid, key, uid, r0, c0, w, lens, fv, mult, at):
+def _expand(grid, key, uid, r0, c0, w, lens, fv, mult, at, out):
     """``(Weighted, f)`` per cell of pieces: ``f`` as the pieces carry it times ``mult``, the weight that times the
     cell's area. A cell of a box that the zone does not touch (``f`` 0) is dropped; a piece that reads nothing stays.
-    """
+    A piece with ``out`` above 0 adds a row that reads nothing and weighs ``out``: the zone's part outside the grid,
+    which has no data."""
     n = int(np.sum(lens))
     piece = np.repeat(np.arange(lens.size), lens)
     j = np.arange(n) - np.repeat(np.cumsum(lens) - lens, lens)
@@ -561,17 +737,25 @@ def _expand(grid, key, uid, r0, c0, w, lens, fv, mult, at):
     live = u >= 0
     fm = np.where(live, f * mult[piece], 0.0)
     weight = np.where(live, fm * cell_areas(grid, row), 0.0)
+    keys = np.asarray(key)[piece].astype(np.int64)
+    ats = None if at is None else np.asarray(at)[piece]
+    more = np.flatnonzero(np.asarray(out) > 0)
+    if more.size:
+        mk = np.asarray(key)[more].astype(np.int64)
+        keys = np.concatenate([keys, mk])
+        row = np.concatenate([row, np.zeros(more.size, row.dtype)])
+        col = np.concatenate([col, np.zeros(more.size, col.dtype)])
+        weight = np.concatenate([weight, np.asarray(out)[more]])
+        u = np.concatenate([u, -1 - mk % _sample._SPREAD])
+        fm = np.concatenate([fm, np.zeros(more.size)])
+        if ats is not None:
+            ats = np.concatenate([ats, np.asarray(at)[more]])
     return (
         _weighted.Weighted(
-            np.asarray(key)[piece].astype(np.int64),
-            row.astype(np.int32),
-            col.astype(np.int32),
-            weight,
-            u.astype(np.int64),
-            None if at is None else np.asarray(at)[piece],
+            keys, row.astype(np.int32), col.astype(np.int32), weight, u.astype(np.int64), ats
         ),
         fm,
-    )
+    )  # fmt: skip
 
 
 # --- which chunks a zone reaches (the plan) ------------------------------------------------------
@@ -740,6 +924,7 @@ def _piece_fields(cfg):
         (_sample._WGT, T.DoubleType()),
         (_sample._SOLO, T.BooleanType()),
         (_NC, T.LongType()),
+        (_OW, T.DoubleType()),
         *((_sample._at_a(j), T.LongType()) for j in range(len(at))),
         *((_sample._at_o(j), _spark_type(d.out_kind)) for j, d in enumerate(at)),
     ]
@@ -751,13 +936,17 @@ def _pieces_task(cfg, geom_col: str, dense: float, block_min: int, cap: int):
 
     def run(batches):
         for whole in batches:
-            every = _zone_geoms(cfg.grid, whole.column(geom_col).to_pylist(), cfg.crs)
+            every, gone = _zone_geoms(
+                cfg.grid, whole.column(geom_col).to_pylist(), cfg.crs
+            )
             for lo, hi in _groups(_bounds_sizes(cfg.grid, every), cap):
-                yield from piece_batches(whole.slice(lo, hi - lo), every[lo:hi])
+                yield from piece_batches(
+                    whole.slice(lo, hi - lo), every[lo:hi], gone[lo:hi]
+                )
 
-    def piece_batches(batch, zones):
+    def piece_batches(batch, zones, gone):
         wanted = _sample._at_wanted_of(cfg, batch.column)
-        p, labels = _zone_pieces(cfg, zones, wanted, dense, block_min)
+        p, labels = _zone_pieces(cfg, zones, wanted, dense, block_min, gone)
         kk = pa.array(p.key)
         offsets = np.concatenate([[0], np.cumsum(p.lens)]).astype(np.int32)
         columns = [
@@ -771,6 +960,7 @@ def _pieces_task(cfg, geom_col: str, dense: float, block_min: int, cap: int):
             pa.array(p.mult),
             pa.array(p.solo()),
             pa.array(p.cells[p.key]),
+            pa.array(p.out),
         ]
         fields = [
             (_sample._KEY, pa.int64()),
@@ -783,6 +973,7 @@ def _pieces_task(cfg, geom_col: str, dense: float, block_min: int, cap: int):
             (_sample._WGT, pa.float64()),
             (_sample._SOLO, pa.bool_()),
             (_NC, pa.int64()),
+            (_OW, pa.float64()),
         ]
         if labels is not None:
             for j in range(len(labels)):
@@ -801,7 +992,9 @@ def _uids_task(cfg, geom_col: str):
 
     def run(batches):
         for batch in batches:
-            zones = _zone_geoms(cfg.grid, batch.column(geom_col).to_pylist(), cfg.crs)
+            zones, _ = _zone_geoms(
+                cfg.grid, batch.column(geom_col).to_pylist(), cfg.crs
+            )
             uid, est = _uid_rows(cfg, zones, _sample._at_wanted_of(cfg, batch.column))
             yield pa.RecordBatch.from_arrays(
                 [pa.array(uid.astype(np.int64)), pa.array(est.astype(np.int64))],
@@ -827,7 +1020,7 @@ def _batch_cells(cfg, batch, ids):
     )
     return _expand(
         cfg.grid, ids, col(_sample._UID), col(_sample._ROW), col(_sample._COL), col(_BW),
-        lens, bf.flatten().to_numpy(zero_copy_only=False), col(_sample._WGT), at,
+        lens, bf.flatten().to_numpy(zero_copy_only=False), col(_sample._WGT), at, col(_OW),
     )  # fmt: skip
 
 
@@ -1177,14 +1370,17 @@ def _on_driver(spark, rows, cfg, units, pieces, labels, stats, schema, n_zone_co
     out = []
     for i, row in enumerate(rows):
         at = tuple(a[i] for a in at_values)
+        unmoved = (
+            pieces.cells[i] < 0
+        )  # the zone has no place in the grid: its cells and statistics are NULL
         for s in range(cfg.n_steps):
             out.append(
                 (
                     *row[:n_zone_cols],
                     *dim_values[s],
                     *at,
-                    int(pieces.cells[i]),
-                    *(c[i, s] for c in columns),
+                    None if unmoved else int(pieces.cells[i]),
+                    *((None if unmoved else c[i, s]) for c in columns),
                 )
             )
     return spark.createDataFrame(out, schema)
@@ -1226,7 +1422,9 @@ def gbx_zarr_zonal_stats(
     The result has every column of ``zones_df``, a column for each dimension that ``sel`` leaves in (one row for each
     zone and selected step: a time series per zone), ``cells BIGINT`` (the cells the zone touches), then
     ``<variable>_<stat>`` for each variable and stat in ``stats``: ``DOUBLE``, and ``count`` ``BIGINT``. ``NULL`` where
-    the zone has no data. A zone that is missing, empty or outside the grid has ``cells`` 0 and no data.
+    the zone has no data. A zone that is missing, empty or outside the grid has ``cells`` 0 and no data. A zone with a
+    vertex that cannot be moved to the grid's CRS has ``cells`` ``NULL`` and every statistic ``NULL`` (``count`` too):
+    its place on the grid is unknown, which is not the same as being off it.
 
     For a cell ``c``, ``f`` is the share of its area inside the zone, from the intersection of the cell box and the
     polygon in the grid's CRS, and ``w = f * A`` where ``A`` is the cell's area on the sphere for a geographic grid
@@ -1237,8 +1435,14 @@ def gbx_zarr_zonal_stats(
     - ``min``, ``max``: over the touched cells with data;
     - ``sum``: ``sum(f v)``, for a quantity per cell such as a count (a whole cell adds its whole value);
     - ``count``: the touched cells with data;
-    - ``coverage``: ``sum(w)`` over the cells with data over ``sum(w)`` over all touched cells: the share of the zone's
-      area, inside the grid, that has data. A zone half over a masked cell reads 0.5.
+    - ``coverage``: the share of the zone's whole area that lies over cells with data, so a zone half off the edge of
+      a regional store, or half over a masked cell, reads 0.5, and a zone wholly off the grid reads 0.0. It uses the
+      weights' own area model, so a zone inside the grid with data everywhere reads 1.0. Filter ``coverage > 0.8`` to
+      keep the zones the store describes.
+
+    A zone that crosses the antimeridian is read as one zone on a grid whose longitude wraps: an edge of more than 180
+    degrees of longitude is taken the short way round. The weights' planar share ``f`` against the cell's spherical area
+    ``A`` is the model of the weights: a cell cut by the zone is weighed by the share of its box in the grid's CRS.
 
     A zone much smaller than a cell (a 40 ha field in a 4 km cell) touches one or a few cells, and its mean is those
     cells' weighted value: honest at that resolution, not a value at the field. A grid axis of one cell takes the cell
@@ -1249,11 +1453,11 @@ def gbx_zarr_zonal_stats(
     ``version_col`` names a ``BIGINT`` column, added last, that holds the snapshot version the zones read (``NULL`` for a
     plain-path store). Refusals are a ``ValueError`` that ends in ``Fix:`` (an argument) or a ``ZarrError`` (the store).
 
-    Above 100,000 zones ``zones_df`` is read more than once, so it must be deterministic, and every zone's result is
-    exactly that of the zone read alone however its cells lie in chunks (the statistics are finished from merged state;
-    sums differ from a one-pass sum by rounding only). Up to 100,000 zones are collected and, when they are small and
-    cover few chunks, read on the driver with no Spark job. Otherwise Spark reads each chunk once for all its zones;
-    the cells a zone fills densely in a chunk travel as one array rather than a row each.
+    Up to 100,000 zones are collected and, when they are small and cover few chunks, read on the driver with no Spark
+    job. Otherwise Spark reads each chunk once for all its zones, and the cells a zone fills densely in a chunk travel
+    as one array rather than a row each. When zones go through Spark, ``zones_df`` is read more than once, so it must
+    be deterministic. A zone's result is exactly that of the zone read alone, however its cells lie in chunks: the
+    statistics are finished from merged state, and sums differ from a one-pass sum by rounding only.
 
     Warehouse: this builds files-derived data, so it runs in a notebook or a job, not on a SQL warehouse. Write the
     result with ``df.write.saveAsTable(...)``: the zone-by-step table (a field-day table, say) is what a warehouse
@@ -1364,7 +1568,7 @@ def _zonal_stats(spark, zones_df, geom_col, src, cfg, stats, schema):
     large = len(rows) > limit
     slots = _task_slots(spark)
     if not large:
-        zones = _zone_geoms(cfg.grid, [r[geom_col] for r in rows], cfg.crs)
+        zones, gone = _zone_geoms(cfg.grid, [r[geom_col] for r in rows], cfg.crs)
         wanted = _sample._at_wanted_of(cfg, lambda n: [r[n] for r in rows])
         uid, est = _uid_rows(cfg, zones, wanted)
         chunks = np.unique(uid[uid >= 0])
@@ -1377,7 +1581,9 @@ def _zonal_stats(spark, zones_df, geom_col, src, cfg, stats, schema):
             and int(_bounds_sizes(cfg.grid, zones).sum()) <= _DRIVER_CELLS
         ):
             units = _sample._units(src, cfg, chunks)
-            pieces, labels = _zone_pieces(cfg, zones, wanted, math.inf, _BLOCK_MIN)
+            pieces, labels = _zone_pieces(
+                cfg, zones, wanted, math.inf, _BLOCK_MIN, gone
+            )
             return _on_driver(
                 spark,
                 rows,
@@ -1392,22 +1598,23 @@ def _zonal_stats(spark, zones_df, geom_col, src, cfg, stats, schema):
         n_est = int(est.sum())
     else:
         wanted = [_sample._at_t(j) for j in range(len(cfg.at.dims) if cfg.at else 0)]
-        found = (
-            work.select(geom_col, *wanted)
-            .mapInArrow(
-                _uids_task(cfg, geom_col),
-                T.StructType(
-                    [
-                        T.StructField(_sample._UID, T.LongType()),
-                        T.StructField(_NC, T.LongType()),
-                    ]
-                ),
+        with _sample._refusals_as_value_errors():
+            found = (
+                work.select(geom_col, *wanted)
+                .mapInArrow(
+                    _uids_task(cfg, geom_col),
+                    T.StructType(
+                        [
+                            T.StructField(_sample._UID, T.LongType()),
+                            T.StructField(_NC, T.LongType()),
+                        ]
+                    ),
+                )
+                .where(F.col(_sample._UID) >= 0)
+                .groupBy(_sample._UID)
+                .agg(F.sum(_NC).alias("n"))
+                .collect()
             )
-            .where(F.col(_sample._UID) >= 0)
-            .groupBy(_sample._UID)
-            .agg(F.sum(_NC).alias("n"))
-            .collect()
-        )
         chunks = sorted(r[_sample._UID] for r in found)
         total, slabs = _sample._split_steps(
             cfg, len(chunks), slots, _read._budget_bytes()
@@ -1442,6 +1649,19 @@ def _zonal_stats(spark, zones_df, geom_col, src, cfg, stats, schema):
         [_sample._KEY, _sample._KEY2],
     )
     copy = "__gbx_copy"
+    unmoved = (
+        _sample._q("cells") < 0
+    )  # the zone has no place in the grid: NULL cells and statistics
+    nulled = {n for n, _ in _out_names(cfg, stats)} | {"cells"}
     return joined.withColumn(
         copy, F.explode(F.sequence(F.lit(1), F.col(_sample._N).cast("int")))
-    ).select(*[_sample._q(f.name) for f in schema.fields])
+    ).select(
+        *[
+            (
+                F.when(~unmoved, _sample._q(f.name)).alias(f.name)
+                if f.name in nulled
+                else _sample._q(f.name)
+            )
+            for f in schema.fields
+        ]
+    )

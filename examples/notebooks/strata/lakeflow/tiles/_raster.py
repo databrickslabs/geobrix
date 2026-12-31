@@ -362,21 +362,21 @@ def write_raster_tileset(spark, frame, table, tileset, tile_type, metadata=None)
 
 
 # The scale tier's tile tables, one view row set each: table -> (tile type, encoding, time column). The timelapse table holds one
-# tileset (`naip_lease_a`) for every NAIP year, keyed by `year`; the view names each year's slice `<tileset>_<year>`, the name of its archive.
+# tileset (`naip_lease_a`) for every NAIP vintage, keyed by the DATE `vintage` (the first of January); the view names each slice `<tileset>_<year>`.
 # The staging tables of those writers (`scale_tiles_naip_p<k>`, `scale_tiles_png_*_render`) are not tile tables and are never listed.
 SCALE_TABLES = {
     "scale_tiles_mvt": ("mvt", None, None),
     "scale_tiles_png": ("png", None, None),
     "scale_tiles_terrain": ("png", TERRAIN_ENCODING, None),
     "scale_tiles_naip": ("webp", None, None),
-    "scale_tiles_timelapse": ("webp", None, "year"),
+    "scale_tiles_timelapse": ("webp", None, "vintage"),
 }
 # Every tile table the view `tiles` reads, in order: a table that does not exist yet is left out.
 VIEW_TABLES = (*TABLE_OF_TYPE.values(), TERRAIN_TABLE, *SCALE_TABLES)
 
 
 def view_part(catalog, schema, table):
-    """One `SELECT` of the view `tiles`: the table's rows with their `tile_type`, `encoding`, and (a time-keyed table) the year in the tileset name."""
+    """One `SELECT` of the view `tiles`: the table's rows with their `tile_type`, `encoding`, and (a table keyed by a DATE) the year of the date in the tileset name."""
     if table == TERRAIN_TABLE:
         kind, enc, time_col = "png", TERRAIN_ENCODING, None
     elif table in SCALE_TABLES:
@@ -384,7 +384,7 @@ def view_part(catalog, schema, table):
     else:
         kind, enc, time_col = next(k for k, v in TABLE_OF_TYPE.items() if v == table), None, None
     enc_sql = f"'{enc}'" if enc else "CAST(NULL AS STRING)"
-    tileset = f"concat(tileset, '_', CAST({time_col} AS STRING)) AS tileset" if time_col else "tileset"
+    tileset = f"concat(tileset, '_', CAST(year({time_col}) AS STRING)) AS tileset" if time_col else "tileset"
     return f"SELECT {tileset}, tile_id, z, x, y, tile, '{kind}' AS tile_type, {enc_sql} AS encoding FROM `{catalog}`.`{schema}`.{table}"
 
 

@@ -314,6 +314,17 @@ A `FILE MANAGED` column is the Databricks option that keeps files in sync with t
 
 Use a `FILE MANAGED` column for a table of whole files that you want governed with the table, such as source rasters. See the [File writer](./file).
 
+## From one archive per year to a series {#from-per-year}
+
+Many maps keep one archive for each year, such as `imagery_2022.pmtiles`, and a list of those names in the app. A series replaces the list with one root. To move over:
+
+1. Write every year into one tile table. Make the time column a DATE with `make_date(year, 1, 1)`, and keep the tileset column.
+2. Export once with `time="all"` instead of one call for each year. The period is inferred, so two-year steps give `P2Y`. The tokens stay the years.
+3. Read `series.json` in the app and list `time.tokens`. Build each URL from the root's `pmtiles` template.
+4. Leave the old archives in place until every client reads the root. Then remove them.
+
+The step archives sit in a folder named for the series, so they do not clash with the old files. A year that is missing gives a root with a gap, and the period is then `null`.
+
 ## Limits and refusals {#limits}
 
 Every refusal ends with a `Fix:` sentence.

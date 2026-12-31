@@ -219,9 +219,15 @@ export const TEXAS_NOTE = "Texas has little federal land; state and university t
 export const EMIT_RAMP: [number, [number, number, number], number][] = [[0, [254, 224, 139], 0], [100, [254, 224, 139], 150], [300, [253, 141, 60], 200], [900, [215, 48, 39], 225], [2400, [165, 0, 38], 240], [5000, [103, 0, 13], 255]];
 export const EMIT_UNIT = "ppm·m";
 
-/** The NAIP flights over Lease A: one tile archive for each (`naip_lease_a_<year>`), every two years; the bands step draws the first and the last. */
-export const FLIGHT_YEARS: readonly number[] = [2012, 2014, 2016, 2018, 2020, 2022, 2024];
-export const flightTileset = (year: number): string => `naip_lease_a_${year}`;
+/** The tile series of the NAIP flights over Lease A: a folder of one archive for each flight and a `series.json` root (`tiles/naip_lease_a/`). */
+export const FLIGHT_SERIES = "naip_lease_a";
+/**
+ * The flights of the series, every two years; the bands step draws the first and the last. The page starts with these seven and replaces them with the steps of
+ * the series root once it has read it (`loadFlightYears`, which calls `applyFlightYears`); the array is changed in place, so every reader sees the same years.
+ */
+export const FLIGHT_YEARS: number[] = [2012, 2014, 2016, 2018, 2020, 2022, 2024];
+/** The tileset of one flight: the series and its token (the year), the name the tile routes, the engines and the catalog know (`naip_lease_a_2018` is the step `naip_lease_a/2018`). */
+export const flightTileset = (year: number): string => `${FLIGHT_SERIES}_${year}`;
 /** The layer id of the true-colour picture of a flight in the bands switch. */
 export const rgbLayer = (year: number): string => `rgb_${year}`;
 /** The map zoom the local relief starts at: its archive starts at level 14 (`lrm`, `lrm_naip`), and a 256 px raster source draws a level from half a zoom before it (MapLibre rounds the zoom of a raster source). */
@@ -309,6 +315,11 @@ const rampOf = (table: [number, [number, number, number]][], at: number[], unit:
   label,
 });
 
+const flightDef = (y: number): LayerDef => ({ id: rgbLayer(y), tileset: flightTileset(y), kind: "raster", order: 0.2, optional: true });
+const flightLabel = (y: number): string => `True colour, ${y}`;
+const flightLegend = (y: number): RasterLegend => ({ kind: "image", label: `Red, green and blue bands of the ${y} NAIP flight` });
+const flightTip = (y: number): string => `True colour, ${y}\nThe red, green and blue bands of the ${y} NAIP flight over Lease A`;
+
 export const LAYER_DEFS: Record<string, LayerDef> = {
   // The elevation as terrain-RGB tiles: the map lifts the ground with them (setTerrain), and the layers drape over it.
   terrain: { id: "terrain", tileset: "terrain", kind: "dem", order: -1 },
@@ -334,7 +345,7 @@ export const LAYER_DEFS: Record<string, LayerDef> = {
   lrm_naip: { id: "lrm_naip", tileset: "lrm_naip", kind: "raster", order: 0.3, optional: true },
   relief_basin: { id: "relief_basin", tileset: "relief_basin", kind: "raster", order: 1.15, optional: true },
   // The bands switch's true colour: the photo of each flight, so the choice follows the year buttons.
-  ...Object.fromEntries(FLIGHT_YEARS.map((y) => [rgbLayer(y), { id: rgbLayer(y), tileset: flightTileset(y), kind: "raster" as const, order: 0.2, optional: true }])),
+  ...Object.fromEntries(FLIGHT_YEARS.map((y) => [rgbLayer(y), flightDef(y)])),
   naip2012: { id: "naip2012", tileset: "naip_2012", kind: "compare", order: 0.5 },
   slope: { id: "slope", tileset: "slope", kind: "raster", order: 1 },
   // The change over the two counties of AOI-S (Loving and Ward): the same polygons as the lease's, z10 to z16. Below z10 there are no tiles, so a data layer
@@ -402,7 +413,7 @@ export const LAYER_LABELS: Record<string, string> = {
   lrm: "Local relief",
   lrm_naip: "Local relief over imagery",
   relief_basin: "Shaded relief of the basin",
-  ...Object.fromEntries(FLIGHT_YEARS.map((y) => [rgbLayer(y), `True colour, ${y}`])),
+  ...Object.fromEntries(FLIGHT_YEARS.map((y) => [rgbLayer(y), flightLabel(y)])),
   terrain: "3D terrain",
   relief: "Shaded relief",
   imagery: "Imagery",
@@ -475,7 +486,7 @@ export const RASTER_LEGEND: Record<string, RasterLegend> = {
   lrm: rampOf(LRM_STOPS, [-1.5, -0.3, 0, 0.3, 1.5], "m above or below the 30 m average"),
   lrm_naip: rampOf(LRM_STOPS, [-1.5, -0.3, 0, 0.3, 1.5], "m above or below the 30 m average"),
   relief_basin: rampOf(HYPSO_STOPS, [600, 900, 1500, 2000, 2700], "m above sea level"),
-  ...Object.fromEntries(FLIGHT_YEARS.map((y) => [rgbLayer(y), { kind: "image" as const, label: `Red, green and blue bands of the ${y} NAIP flight` }])),
+  ...Object.fromEntries(FLIGHT_YEARS.map((y) => [rgbLayer(y), flightLegend(y)])),
   slope: { kind: "class", classes: [{ color: SLOPE_COLOR, label: "Grade of 10% or more" }, { color: CLEAR, label: "Under 10%" }] },
   slope_aoi_s: { kind: "class", classes: [{ color: SLOPE_COLOR, label: "Grade of 10% or more" }, { color: CLEAR, label: "Under 10%" }] },
   viewshed: { kind: "class", classes: [{ color: VIEWSHED_COLOR, label: "Visible from the pad" }, { color: CLEAR, label: "Not visible" }] },
@@ -522,7 +533,7 @@ export const LAYER_TIPS: Record<string, string> = {
   cir_2024: "False-colour infrared, 2024\nNAIP near-infrared as red: healthy vegetation is red",
   ndvi_2012: "NDVI, 2012\nThe greenness of the ground from the red and near-infrared bands of NAIP",
   ndvi_2024: "NDVI, 2024\nThe greenness of the ground from the red and near-infrared bands of NAIP",
-  ...Object.fromEntries(FLIGHT_YEARS.map((y) => [rgbLayer(y), `True colour, ${y}\nThe red, green and blue bands of the ${y} NAIP flight over Lease A`])),
+  ...Object.fromEntries(FLIGHT_YEARS.map((y) => [rgbLayer(y), flightTip(y)])),
   lrm: "Local relief\nThe 1 m elevation less its 30 m average: pads, roads and berms, shaded",
   lrm_naip: "Local relief over imagery\nThe local relief colour over the 2024 NAIP picture, shaded",
   relief_basin: "Shaded relief of the basin\nThe 10 m elevation, shaded and coloured by height",
@@ -744,3 +755,24 @@ export function styleLayers(def: LayerDef, theme: MapTheme = "dark"): Record<str
   }
 }
 
+/**
+ * Makes the layers of the true-colour flights those of `years` (the steps of the series root): the layer, its label, its legend entry and its tip of a year that is
+ * not in the list go, and one of each is made for every year in it. The tables are changed in place.
+ */
+export function applyFlightYears(years: readonly number[]): void {
+  const keep = [...new Set(years)].sort((a, b) => a - b);
+  const all = new Set([...FLIGHT_YEARS, ...keep]);
+  for (const y of all) {
+    delete LAYER_DEFS[rgbLayer(y)];
+    delete LAYER_LABELS[rgbLayer(y)];
+    delete RASTER_LEGEND[rgbLayer(y)];
+    delete LAYER_TIPS[rgbLayer(y)];
+  }
+  for (const y of keep) {
+    LAYER_DEFS[rgbLayer(y)] = flightDef(y);
+    LAYER_LABELS[rgbLayer(y)] = flightLabel(y);
+    RASTER_LEGEND[rgbLayer(y)] = flightLegend(y);
+    LAYER_TIPS[rgbLayer(y)] = flightTip(y);
+  }
+  FLIGHT_YEARS.splice(0, FLIGHT_YEARS.length, ...keep);
+}

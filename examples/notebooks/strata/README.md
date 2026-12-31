@@ -59,3 +59,5 @@ Python helpers: `genie.agent.ask`, `genie.space.apply_space`, `genie.space.build
 - [`examples/apps/strata`](../../apps/strata/README.md) is the app that presents it.
 
 See [`lakeflow/README.md`](lakeflow/README.md) to deploy and run it, and the [Strata App page](https://databrickslabs.github.io/geobrix/docs/examples/strata-app) of the docs to present it.
+
+The NAIP timelapse over Lease A is one tile series. The job writes every flight into the tile table `scale_tiles_timelapse`, keyed by the DATE `vintage`. One call to `gbx_tiles_to_pmtiles(..., time="all")` then exports `tiles/naip_lease_a/<year>.pmtiles` and `series.json`. The vintages are two years apart, so the writer infers the period `P2Y`, and the tokens are the years. The app reads the root and no longer needs a list of archive names.

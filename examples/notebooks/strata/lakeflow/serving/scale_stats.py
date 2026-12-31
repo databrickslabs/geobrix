@@ -439,8 +439,8 @@ def suspect_copies(stats, min_rows=10_000):
 
 
 def tile_sets(spark, fq, stats):
-    """`{tileset: (tile table, tiles)}` read from the tile tables of the stats rows (`tiles_*`, `scale_tiles_*`). A time-keyed table (a `year` column) names
-    each slice `<tileset>_<year>`, as its archive is named. A table that cannot be read gives none, and its archives count."""
+    """`{tileset: (tile table, tiles)}` read from the tile tables of the stats rows (`tiles_*`, `scale_tiles_*`). A table keyed by a DATE (a `vintage` column) or a
+    year names each slice `<tileset>_<year>`, as the view names it. A table that cannot be read gives none, and its archives count."""
     out = {}
     for r in stats:
         name = r["object"]
@@ -450,9 +450,11 @@ def tile_sets(spark, fq, stats):
             cols = spark.table(f"{fq}.`{name}`").columns
             if "tileset" not in cols:
                 continue
-            keys = ["tileset", "year"] if "year" in cols else ["tileset"]
-            for g in spark.sql(f"SELECT {', '.join(keys)}, count(*) AS n FROM {fq}.`{name}` GROUP BY {', '.join(keys)}").collect():
-                out[f"{g['tileset']}_{g['year']}" if len(keys) == 2 else g["tileset"]] = (name, int(g["n"]))
+            by_year = "year(vintage)" if "vintage" in cols else "year" if "year" in cols else None
+            keys = ["tileset", f"{by_year} AS year"] if by_year else ["tileset"]
+            groups = ["tileset", by_year] if by_year else ["tileset"]
+            for g in spark.sql(f"SELECT {', '.join(keys)}, count(*) AS n FROM {fq}.`{name}` GROUP BY {', '.join(groups)}").collect():
+                out[f"{g['tileset']}_{g['year']}" if by_year else g["tileset"]] = (name, int(g["n"]))
         except Exception as exc:  # noqa: BLE001 - the archives of an unread table count instead
             say(f"TILESETS {name}: not read ({type(exc).__name__}: {str(exc)[:120]}); its archives count")
     return out

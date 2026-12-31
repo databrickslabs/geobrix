@@ -17,6 +17,7 @@ import { App } from "./App";
 import { acts, explainers } from "./data";
 import { applyRoadmap, loadRoadmap } from "./private/roadmap";
 import { installRecordedFetch } from "./recording";
+import { loadFlightYears } from "./map/flightSeries";
 
 // The private content is asked for with the browser's own fetch: it is never part of a recording, so a recording has no answer for it.
 const plainFetch = window.fetch.bind(window);
@@ -25,7 +26,8 @@ const plainFetch = window.fetch.bind(window);
 installRecordedFetch();
 
 // The optional private roadmap adds a step before the first render (the script is read once, at the start); without it nothing is added.
-void loadRoadmap(plainFetch).then((file) => {
+// The flights of the timelapse are the steps of the series root, read once with the roadmap; without a root the page keeps the flights it starts with.
+void Promise.all([loadRoadmap(plainFetch), loadFlightYears(plainFetch)]).then(([file]) => {
   applyRoadmap(acts, explainers, file);
   createRoot(document.getElementById("root")!).render(
     <React.StrictMode>

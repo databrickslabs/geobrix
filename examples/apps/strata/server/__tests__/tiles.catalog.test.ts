@@ -35,12 +35,22 @@ describe("the catalog the engines read from", () => {
     }
   });
 
-  test("a time-keyed table is read by its year: the view's name for a slice is the tileset and the year", () => {
+  test("a time-keyed table is read by its DATE: the view's name for a slice is the tileset and the year, the series step is its token", () => {
     const years = [...targets].filter(([, t]) => t.timeCol);
     expect(years.map(([n]) => n)).toEqual([2012, 2014, 2016, 2018, 2020, 2022, 2024].map((y) => `naip_lease_a_${y}`));
-    for (const [name, t] of years) expect(`${t.tileset}_${t.time}`).toBe(name);
-    expect(new Set(years.map(([, t]) => t.timeCol))).toEqual(new Set(["year"]));
-    expect(RASTER_PY).toContain('"scale_tiles_timelapse": ("webp", None, "year")');
+    for (const [name, t] of years) {
+      expect(`${t.tileset}_${t.token}`).toBe(name);
+      expect(t.time).toBe(`${t.token}-01-01`);
+    }
+    expect(new Set(years.map(([, t]) => t.timeCol))).toEqual(new Set(["vintage"]));
+    expect(RASTER_PY).toContain('"scale_tiles_timelapse": ("webp", None, "vintage")');
+  });
+
+  test("a slice's time is a whole number or an ISO date; a date that is none, or a token that is no token, leaves the tileset out", () => {
+    const ok = { type: "webp", table: "t", tileset: "s", time_col: "vintage" };
+    const t = tileTargets({ tilesets: { a: { ...ok, time: "2018-01-01", token: "2018" }, b: { ...ok, time: 2018 }, c: { ...ok, time: "2018-13-45x" }, d: { ...ok, time: "2018-01-01", token: "../x" } } });
+    expect([...t.keys()]).toEqual(["a", "b"]);
+    expect(t.get("a")).toMatchObject({ timeCol: "vintage", time: "2018-01-01", token: "2018" });
   });
 
   test("a row that is not usable is left out, so that tileset reads through the view; a missing file is null", () => {
@@ -75,12 +85,12 @@ describe("a tile read from its base table", () => {
     for (const r of [one, many]) expect(r.statement).not.toContain("tile_type");
   });
 
-  test("a year of the timelapse is the table's tileset with its year as a parameter", () => {
+  test("a year of the timelapse is the table's tileset with its DATE as a parameter", () => {
     const e = new StatementEngine(cfg());
     const r = e.batchRequest("naip_lease_a_2018", [5n]) as Req;
-    expect(r.statement).toBe("SELECT tile_id, tile FROM cat.strata.scale_tiles_timelapse WHERE tileset = :tileset AND year = :time AND tile_id IN (:t0)");
-    expect(r.parameters).toEqual([{ name: "tileset", value: "naip_lease_a", type: "STRING" }, { name: "time", value: "2018", type: "INT" }, { name: "t0", value: "5", type: "BIGINT" }]);
-    expect((e.presenceRequest("naip_lease_a_2018") as Req).statement).toContain("AND year = :time LIMIT 1");
+    expect(r.statement).toBe("SELECT tile_id, tile FROM cat.strata.scale_tiles_timelapse WHERE tileset = :tileset AND vintage = :time AND tile_id IN (:t0)");
+    expect(r.parameters).toEqual([{ name: "tileset", value: "naip_lease_a", type: "STRING" }, { name: "time", value: "2018-01-01", type: "DATE" }, { name: "t0", value: "5", type: "BIGINT" }]);
+    expect((e.presenceRequest("naip_lease_a_2018") as Req).statement).toContain("AND vintage = :time LIMIT 1");
   });
 
   test("a tileset the catalog does not name is read through the view, with its type column, as before", () => {
@@ -143,8 +153,8 @@ describe("tiles read from Lakebase", () => {
     expect(st.text).toBe("SELECT tile_id, tile FROM public.tiles_png_sync WHERE tileset = $1 AND tile_id = ANY($2::bigint[])");
     expect(st.values).toEqual(["slope", ["3", (2n ** 60n).toString()]]);
     const year = reader().statement("naip_lease_a_2018", [5n]);
-    expect(year.text).toBe("SELECT tile_id, tile FROM public.scale_tiles_timelapse_sync WHERE tileset = $1 AND year = $2 AND tile_id = ANY($3::bigint[])");
-    expect(year.values).toEqual(["naip_lease_a", 2018, ["5"]]);
+    expect(year.text).toBe("SELECT tile_id, tile FROM public.scale_tiles_timelapse_sync WHERE tileset = $1 AND vintage = $2 AND tile_id = ANY($3::bigint[])");
+    expect(year.values).toEqual(["naip_lease_a", "2018-01-01", ["5"]]);
     expect(() => reader().statement("not_in_the_catalog", [1n])).toThrow("no table is known");
   });
 

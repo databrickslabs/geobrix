@@ -1692,7 +1692,7 @@ def test_the_tile_tables_the_workspace_has_are_synced_in_a_pipeline_of_their_own
     created = [x for x in w.postgres.log if x.startswith("create_synced")]
     assert len(created) == 4 and "new=True" in created[0] and all("existing=pipe-1" in x for x in created[1:])
     assert "src=cat.sch.tiles_mvt pk=['tileset', 'tile_id']" in created[0]
-    assert "src=cat.sch.scale_tiles_timelapse pk=['tileset', 'year', 'tile_id']" in created[3]
+    assert "src=cat.sch.scale_tiles_timelapse pk=['tileset', 'vintage', 'tile_id']" in created[3]
     assert w.updates == ["pipe-1"]
     # the tables the workspace lacks are skipped, and the log says which and why
     skipped = [m for m in logs if "skipped" in m]
@@ -1726,7 +1726,7 @@ def test_every_tile_table_of_the_catalog_is_synced_and_nothing_else():
     assert {m["source"] for m in S.LAKEBASE_TILE_SOURCES.values()} == {c["table"] for c in catalog.values()}
     for name, m in S.LAKEBASE_TILE_SOURCES.items():
         assert name == f"{m['source']}_sync" and m["keys"][0] == "tileset" and m["keys"][-1] == "tile_id"
-    assert [m["keys"] for n, m in S.LAKEBASE_TILE_SOURCES.items() if "year" in m["keys"]] == [["tileset", "year", "tile_id"]]
+    assert [m["keys"] for n, m in S.LAKEBASE_TILE_SOURCES.items() if "vintage" in m["keys"]] == [["tileset", "vintage", "tile_id"]]
     assert set(S.LAKEBASE_TILE_SOURCES) <= set(S.PG_READ_IF_PRESENT)
 
 

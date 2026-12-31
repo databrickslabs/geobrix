@@ -722,7 +722,7 @@ def test_the_tilesets_come_from_the_tile_tables_and_a_time_keyed_table_names_eac
         def __init__(self, cols):
             self.columns = cols
 
-    cols = {"tiles_png": ["tile_id", "tileset"], "scale_tiles_timelapse": ["tile_id", "tileset", "year"], "tiles_other": ["a"]}
+    cols = {"tiles_png": ["tile_id", "tileset"], "scale_tiles_timelapse": ["tile_id", "tileset", "vintage"], "tiles_other": ["a"]}
     groups = {"tiles_png": [{"tileset": "slope", "n": 7}], "scale_tiles_timelapse": [{"tileset": "naip_lease_a", "year": 2012, "n": 5}, {"tileset": "naip_lease_a", "year": 2014, "n": 5}]}
 
     class Sp:

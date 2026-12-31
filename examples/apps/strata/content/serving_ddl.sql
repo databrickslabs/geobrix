@@ -28,7 +28,7 @@ SELECT tileset, tile_id, z, x, y, tile, 'png' AS tile_type, 'terrain-rgb' AS enc
 UNION ALL
 SELECT tileset, tile_id, z, x, y, tile, 'webp' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.scale_tiles_naip
 UNION ALL
-SELECT concat(tileset, '_', CAST(year AS STRING)) AS tileset, tile_id, z, x, y, tile, 'webp' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.scale_tiles_timelapse;
+SELECT concat(tileset, '_', CAST(year(vintage) AS STRING)) AS tileset, tile_id, z, x, y, tile, 'webp' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.scale_tiles_timelapse;
 -- strata:end
 
 -- strata:snippet [table-tiles_mvt]
@@ -390,13 +390,13 @@ CREATE TABLE IF NOT EXISTS public.annotation (id serial PRIMARY KEY, aoi_id int 
 --   naip.pmtiles  97,206,924 bytes
 --   naip_2012.pmtiles  28,053,970 bytes
 --   naip_aoi_s.pmtiles  2,595,828,731 bytes
---   naip_lease_a_2012.pmtiles  7,502,125 bytes
---   naip_lease_a_2014.pmtiles  6,371,541 bytes
---   naip_lease_a_2016.pmtiles  5,145,890 bytes
---   naip_lease_a_2018.pmtiles  7,492,231 bytes
---   naip_lease_a_2020.pmtiles  5,958,931 bytes
---   naip_lease_a_2022.pmtiles  5,959,340 bytes
---   naip_lease_a_2024.pmtiles  4,839,578 bytes
+--   naip_lease_a/2012.pmtiles  8,422,196 bytes
+--   naip_lease_a/2014.pmtiles  7,226,249 bytes
+--   naip_lease_a/2016.pmtiles  5,832,489 bytes
+--   naip_lease_a/2018.pmtiles  8,572,672 bytes
+--   naip_lease_a/2020.pmtiles  6,970,226 bytes
+--   naip_lease_a/2022.pmtiles  6,837,521 bytes
+--   naip_lease_a/2024.pmtiles  5,766,867 bytes
 --   ndvi_2012.pmtiles  6,978,330 bytes
 --   ndvi_2024.pmtiles  5,847,568 bytes
 --   relief.pmtiles  4,437,733 bytes

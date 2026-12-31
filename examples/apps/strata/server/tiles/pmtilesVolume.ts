@@ -3,6 +3,7 @@ import path from "node:path";
 import { PMTiles, TileType as PmTileType, type RangeResponse, type Source } from "pmtiles";
 import { ArchiveMissing, CachedSource, etagOf, Limiter, type ArchiveVersion, type VersionedSource } from "./rangeCache.js";
 export { ArchiveMissing };
+import type { TileTarget } from "./catalog.js";
 import type { TilesetInfo, TileType, TileVolume } from "./types.js";
 import { appCaches } from "../cache/registry.js";
 
@@ -112,7 +113,15 @@ const TYPE_NAMES: Record<number, TileType | undefined> = {
   [PmTileType.Avif]: "avif",
 };
 
-/** A folder of `<tileset>.pmtiles` archives, one source per tileset. */
+/** The path of a tileset's archive in the tiles folder: a step of a tile series is `<series>/<token>.pmtiles`, any other tileset `<tileset>.pmtiles`. */
+export function stepPath(target: TileTarget | undefined, tileset: string): string {
+  return target?.timeCol && target.token ? `${target.tileset}/${target.token}.pmtiles` : `${tileset}.pmtiles`;
+}
+
+const SERIES = /^[a-z0-9_]+$/;
+const TOKEN = /^[0-9]+(?:T[0-9.]+Z?)?$/;
+
+/** A folder of `<tileset>.pmtiles` archives, one source per tileset, and the tile series in it (`<series>/series.json` and `<series>/<token>.pmtiles`). */
 export class PmtilesVolume implements TileVolume {
   private archives = new Map<string, { at: number; archive: PMTiles }>();
   private infos = new Map<string, { at: number; info: Promise<TilesetInfo | null> }>();
@@ -135,7 +144,7 @@ export class PmtilesVolume implements TileVolume {
   /** Drops the kept ranges of every archive. Returns how many ranges were kept. */
   clearRanges(): number {
     let n = 0;
-    for (const s of this.sources.values()) n += s.clear();
+    for (const s of [...this.sources.values(), ...this.seriesSources.values()]) n += s.clear();
     return n;
   }
 
@@ -145,14 +154,15 @@ export class PmtilesVolume implements TileVolume {
    */
   dropTiles(): number {
     let n = 0;
-    for (const s of this.sources.values()) n += s.dropTiles();
+    for (const s of [...this.sources.values(), ...this.seriesSources.values()]) n += s.dropTiles();
     return n;
   }
 
   /** Drops the read handle of each archive; the next read makes a new one. */
   clearSources(): number {
-    const n = this.sources.size;
+    const n = this.sources.size + this.seriesSources.size;
     this.sources.clear();
+    this.seriesSources.clear();
     return n;
   }
 
@@ -170,18 +180,46 @@ export class PmtilesVolume implements TileVolume {
     return n;
   }
 
-  /** Archives in a local folder. */
-  static fromDir(dir: string): PmtilesVolume {
-    return new PmtilesVolume((t) => new FileSource(path.join(dir, `${t}.pmtiles`)));
+  /**
+   * Archives in a local folder. `pathOf` says where a tileset's archive is below the folder (default `<tileset>.pmtiles`); the steps of a tile series are
+   * `<series>/<token>.pmtiles` (see `stepPath`).
+   */
+  static fromDir(dir: string, pathOf: (tileset: string) => string = (t) => `${t}.pmtiles`): PmtilesVolume {
+    const at = (rel: string) => new FileSource(path.join(dir, rel));
+    const v = new PmtilesVolume((t) => at(pathOf(t)));
+    v.at = at;
+    return v;
   }
 
   /** Archives in a Volume folder, read through the Files API. */
-  static fromVolume(cfg: FilesApiConfig, volumeDir: string): PmtilesVolume {
+  static fromVolume(cfg: FilesApiConfig, volumeDir: string, pathOf: (tileset: string) => string = (t) => `${t}.pmtiles`): PmtilesVolume {
     const dir = volumeDir.replace(/\/$/, "");
-    return new PmtilesVolume((t) => new FilesApiSource(cfg, `${dir}/${t}.pmtiles`));
+    const at = (rel: string) => new FilesApiSource(cfg, `${dir}/${rel}`);
+    const v = new PmtilesVolume((t) => at(pathOf(t)));
+    v.at = at;
+    return v;
   }
 
   private sources = new Map<string, CachedSource>();
+  private seriesSources = new Map<string, CachedSource>();
+  /** The source of a file below the tiles folder, when the volume has a folder (a series is read from it). */
+  private at?: (rel: string) => Source;
+
+  /**
+   * A file of a tile series: its root (`series.json`) or one step (`<token>.pmtiles`), kept like the archives are. The names are checked here: a series is a plain
+   * lower-case name, a token digits (with `T`, `.` and `Z` for a finer unit), the file one of the two.
+   */
+  seriesFile(series: string, file: string): CachedSource | null {
+    if (!this.at || !SERIES.test(series)) return null;
+    const m = /^(.+)\.pmtiles$/.exec(file);
+    if (file !== "series.json" && !(m && TOKEN.test(m[1]))) return null;
+    const key = `${series}/${file}`;
+    const held = this.seriesSources.get(key);
+    if (held) return held;
+    const cached = new CachedSource(this.at(key) as VersionedSource, { ttlMs: this.ttlMs, now: this.now });
+    this.seriesSources.set(key, cached);
+    return cached;
+  }
 
   /**
    * The source of an archive, for the range route and for the archive handle alike: one for each tileset, kept, with its ranges and its version, so the Volume is read

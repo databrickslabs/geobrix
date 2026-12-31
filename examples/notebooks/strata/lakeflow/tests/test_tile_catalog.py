@@ -50,13 +50,13 @@ def test_every_task_that_writes_a_tile_archive_rebuilds_the_tiles_view():
 
 
 def test_a_time_keyed_entry_names_the_slice_the_view_names():
-    """The app reads the timelapse's table by tileset and year; the view names each slice `<tileset>_<year>`: the two must say the same name."""
+    """The app reads the timelapse's table by tileset and DATE; the view names each slice `<tileset>_<year>`: the two must say the same name."""
     from tiles import _raster as T
 
     keyed = {n: c for n, c in CATALOG.items() if "time_col" in c}
     assert len(keyed) == 7
     for name, c in keyed.items():
-        assert f"{c['tileset']}_{c['time']}" == name
+        assert f"{c['tileset']}_{c['token']}" == name and c["time"] == f"{c['token']}-01-01"
         assert c["time_col"] == T.SCALE_TABLES[c["table"]][2]
     assert {c["table"] for n, c in CATALOG.items() if T.SCALE_TABLES.get(c["table"], (0, 0, None))[2]} == {c["table"] for c in keyed.values()}
 

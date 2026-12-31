@@ -176,6 +176,8 @@ Under the data layers the map shows a keyless Esri raster basemap: World Light G
 - The app sets no Content-Security-Policy of its own, and neither does AppKit. If your workspace or proxy enforces one, allow `https://services.arcgisonline.com` in `img-src` and `connect-src`, and nothing else.
 - If the provider cannot be reached (an offline room, a blocked network), the first tile that fails raises one console warning, the map shows the plain stage background, and the data layers keep working. The provider is left alone for 30 s, then the next tile tries again.
 
+**The NAIP timelapse is one tile series.** The Lakeflow job writes the flights of Lease A as `tiles/naip_lease_a/<year>.pmtiles`, with `series.json` as the root. At start the page reads the root once from `/api/pmtiles/naip_lease_a/series.json`. The root lists the flights, and the page draws one true-colour layer for each. Without a root, the page keeps the seven flights it starts with. The tile routes still name a flight `naip_lease_a_<year>`: the server maps that name to the step archive through `config/tile_catalog.json`. An engine reads the flight from the table `scale_tiles_timelapse` by its DATE column `vintage`. The per-year archives from earlier runs stay on the Volume and are not read.
+
 ## Telemetry, engines, Lakebase and the agent
 
 - **Replay.** `POST /api/replay/start`, `/stop` and `GET /status` push recorded gauge readings into Delta through Zerobus. One replay runs per process. The dots on the map follow the live readings.

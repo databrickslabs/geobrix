@@ -464,12 +464,14 @@ def export_started(
     layout: str,
     phase: Optional[str] = None,
     write: Optional[str] = None,
+    note: Optional[str] = None,
 ) -> None:
     """Record, under the series ``root``, that an export of ``total`` steps (``layout`` ``"pmtiles"`` or ``"folder"``)
     began now, and which steps the root held already. The series exporters call this before the write and
     :func:`export_finished` after it; :func:`export_phase` marks the stages in between. ``phase`` names the stage the
     export begins in (gathering tiles when not given). ``write`` is the id of the write whose tasks count their steps
-    (:class:`TaskProgress`); a status reads only the counts that carry it.
+    (:class:`TaskProgress`); a status reads only the counts that carry it. ``note`` is the id the caller gave the write
+    for its notes (:func:`export_note`): the status reads the note file it names, which is not the write's own id.
     """
     os.makedirs(root, exist_ok=True)
     names = os.listdir(root)
@@ -497,6 +499,7 @@ def export_started(
         "held": held,
         "phases": [[phase or PHASE_GATHERING, now]],
         "write": write,
+        "note": note,
     }
     _write_export(root, doc)
 
@@ -746,7 +749,10 @@ def series_status(root: str, now: Callable[[], float] = time.time) -> Callable[[
             return ""
         text = count.text(rec)
         write = rec.get("write")
-        names = [f"{NOTE}{write}.json"] if write else count.wait_names
+        key = (
+            rec.get("note") or write
+        )  # the note file is named by the caller's note id; the waiting mark by the write
+        names = [f"{NOTE}{key}.json"] if key else count.wait_names
         return text + "".join(f". Note: {x}" for x in _read_notes(root, names or []))
 
     return status

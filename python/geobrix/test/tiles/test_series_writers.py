@@ -2758,7 +2758,7 @@ def test_a_clear_by_the_client_is_handed_to_the_writer_by_its_id_only(tmp_path):
     S.clear_root(str(other), hand_off=True)
     g = _whole(other)
     g.commit([g.write(iter(steps([7])))])
-    _pm_over(other, clearedwith="deadbeef" * 4)  # not the id in the marker
+    _pm_over(other, clearedwith="deadbeef" * 4)  # not the id of the file in the root
     assert _on_disk(other) == []
 
 

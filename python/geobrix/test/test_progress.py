@@ -914,3 +914,18 @@ def test_a_note_of_an_earlier_export_is_not_shown_by_the_next(tmp_path):
     P.export_note(root, "old", "w0")
     P.export_started(root, 10, "pmtiles")
     assert not [n for n in os.listdir(root) if n.startswith(P.NOTE)]
+
+
+def test_the_status_shows_the_note_named_by_the_exports_note_id_not_its_write_id(
+    tmp_path,
+):
+    """The write's own id names its counts and waiting mark; the caller's note id names the note file, and the export
+    record carries both, so the live status line reads the right file (the two ids differ).
+    """
+    root = str(tmp_path)
+    P.export_started(root, 10, "pmtiles", P.PHASE_ROOT, write="w1", note="n1")
+    _task_count(root, "w1", "a", 10, 10_000)
+    P.export_note(root, "the window retain=2 lost to retain=3", "n1")
+    P.export_note(root, "another export's note", "n2")
+    status = P.series_status(root, now=lambda: time.time())
+    assert status().endswith(". Note: the window retain=2 lost to retain=3")

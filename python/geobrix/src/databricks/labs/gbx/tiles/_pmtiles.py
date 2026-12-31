@@ -295,7 +295,7 @@ def _clear_old_steps(
     spark, path: str, layout: str, opts: Dict[str, Any], kind: str
 ) -> Optional[str]:
     """Clear the series an overwrite replaces, on the cluster, when it has many steps (see ``_PARALLEL_CLEAR_MIN``);
-    returns the id of its clear (recorded in the root's marker; the writer is handed it), or None when it left the clear
+    returns the id of its clear (a file named by it is left in the root; the writer is handed the id), or None when it left the clear
     to the writer (a small series). It removes only what the record named when it looked, plus old orphans
     (``S.clear_root``), so a step another machine publishes meanwhile stays, and it keeps the marker until the writer
     begins, so a kill in between leaves a root a rerun accepts. The options the writer checks first are checked here

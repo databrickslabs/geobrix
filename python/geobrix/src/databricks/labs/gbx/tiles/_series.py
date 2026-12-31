@@ -1962,12 +1962,6 @@ def _remove_entries(root: str, names: List[str]) -> int:
     return gone
 
 
-def _remove_root_docs(root: str) -> None:
-    """Remove the root documents and, last, the marker (a kill in between leaves a root that is still a series)."""
-    for n in sorted(_OWN_FILES - {MARKER}) + [MARKER]:
-        _remove_quietly(os.path.join(root, n))
-
-
 def clear_root(
     root: str,
     remove: Any = None,

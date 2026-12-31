@@ -593,7 +593,11 @@ class XyzSeriesWriter(DataSourceWriter):
                 from databricks.labs.gbx import progress
 
                 progress.export_started(
-                    self.root, int(total), "folder", write=self.write_id
+                    self.root,
+                    int(total),
+                    "folder",
+                    write=self.write_id,
+                    note=self.note_id,
                 )  # the write: its publish marks what it waits for under this id
         except BaseException:  # a write that never began leaves no mark
             S.unmark_write(self.root, self.write_id)

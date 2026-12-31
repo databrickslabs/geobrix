@@ -650,6 +650,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
                     "pmtiles",
                     progress.PHASE_ARCHIVES if self.whole else progress.PHASE_GATHERING,
                     write=self.write_id if self.whole else None,
+                    note=self.note_id,
                 )
         except BaseException:  # a write that never began leaves no mark
             S.unmark_write(self.root, self.write_id)

@@ -4021,6 +4021,25 @@ REGISTRY: Dict[str, FnSpec] = {
         udtf=True,
         sources=_PYVX_MVT_LIGHT,
     ),
+    # st_asgeojson_pyramid is the GeoJSON twin of st_asmvt_pyramid: one geometry -> one
+    # (z,x,y,bytes) row per tile, benched through the same geometry-input UDTF-LATERAL path.
+    # args order mirrors the UDTF eval signature (geom, attrs, min_z, max_z, buffer); the
+    # leading `attrs: None` renders as the SQL NULL literal after d.geom.
+    "st_asgeojson_pyramid": FnSpec(
+        "st_asgeojson_pyramid",
+        "gbx_st_asgeojson_pyramid",
+        "vector",
+        ("spark-path",),
+        {"attrs": None, "min_z": 0, "max_z": 5, "buffer": 4},
+        col_fn=_lateral_only,  # a table function: SQL LATERAL, never a scalar Column
+        core_fn=lambda ds, a: None,
+        core=False,
+        fingerprint=False,
+        input_kind="geometry",
+        geometry_set="srid_4326",
+        udtf=True,
+        sources=_PYVX_MVT_LIGHT + (_PYVX + "_geojson.py",),
+    ),
     # --- CRS Functions (Light-Only) ---
     "st_crs": FnSpec(
         "st_crs",
@@ -4418,6 +4437,7 @@ _NO_BENCH_DISPATCH = frozenset(
         "custom_cellfill",
         "st_asmvt",
         "st_asmvt_pyramid",
+        "st_asgeojson_pyramid",
         "st_legacyaswkb",
         "st_triangulate",
         "st_interpolateelevationgeom",

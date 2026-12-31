@@ -654,9 +654,9 @@ def test_ai_search_query_returns_nothing_for_an_empty_result():
 
 
 def test_ai_search_reranks_with_the_reranker_of_the_installed_package():
-    """The reranker is imported where the package that is installed (databricks-vectorsearch) keeps it."""
-    pytest.importorskip("databricks.vector_search.reranker")
-    from databricks.vector_search.reranker import DatabricksReranker
+    """The reranker is imported where the package that is installed (databricks-ai-search) keeps it."""
+    pytest.importorskip("databricks.ai_search.reranker")
+    from databricks.ai_search.reranker import DatabricksReranker
 
     idx = FakeIndex()
     engines.ai_search_query(idx, "shell fuel", [0.1], ["89a"], k=5, rerank_columns=["search_text"])
@@ -690,7 +690,18 @@ class FakeClient:
         self.calls.append(("create_endpoint", name, endpoint_type))
         self.endpoints.add(name)
 
+    deleted_pending = {}
+    deleted_gone = ()
+
     def get_index(self, endpoint_name=None, index_name=None):
+        if index_name in self.deleted_pending:
+            if self.deleted_pending[index_name] > 0:
+                self.deleted_pending[index_name] -= 1
+                self.calls.append(("get_index", index_name))
+            else:
+                self.indexes.discard(index_name)
+                self.deleted_gone = tuple(self.deleted_gone) + (index_name,)
+                del self.deleted_pending[index_name]
         if index_name not in self.indexes:
             raise NotFound(f"[RESOURCE_DOES_NOT_EXIST] {index_name} does not exist")
         client = self
@@ -703,7 +714,7 @@ class FakeClient:
                 client.calls.append(("sync", index_name))
 
             def wait_until_ready(self_inner, **kw):
-                client.calls.append(("wait", index_name))
+                client.calls.append(("wait", index_name, kw))
 
             def similarity_search(self_inner, **kw):
                 client.calls.append(("query", kw["num_results"]))
@@ -717,6 +728,17 @@ class FakeClient:
     def create_delta_sync_index_and_wait(self, **kw):
         self.calls.append(("create_index", kw))
         self.indexes.add(kw["index_name"])
+
+    lingering = 0   # get_index calls that still find an index after its deletion was asked for
+
+    def delete_index(self, endpoint_name=None, index_name=None):
+        self.calls.append(("delete_index", index_name))
+        self.deleted_pending = {index_name: self.lingering}
+
+    def delete_endpoint(self, name):
+        self.calls.append(("delete_endpoint", name))
+        assert not self.indexes, "the endpoint still has an index"
+        self.endpoints.discard(name)
 
 
 ENSURE = dict(source_table="c.s.poi_serve_vs", dim=1024)
@@ -752,6 +774,7 @@ def test_ai_search_ensure_syncs_a_reused_index_when_asked():
     client = FakeClient(endpoints={"ep"}, indexes={"c.s.idx"})
     engines.ai_search_ensure(client, "ep", "c.s.idx", **ENSURE, resync=True, log=lambda *a: None)
     assert [c[0] for c in client.calls] == ["sync", "wait", "query"]
+    assert client.calls[1][2] == {"wait_for_updates": True}   # the default returns before the sync is done
 
 
 def test_ai_search_ensure_waits_until_the_index_answers_a_query():
@@ -776,6 +799,35 @@ def test_ai_search_ensure_does_not_swallow_other_errors():
 
     with pytest.raises(PermissionError):
         engines.ai_search_ensure(Broken(endpoints={"ep"}), "ep", "c.s.idx", **ENSURE, log=lambda *a: None)
+
+
+def test_ai_search_delete_removes_only_what_the_notebook_made_and_waits_for_the_index():
+    client = FakeClient(endpoints={"ep"}, indexes={"c.s.idx"})
+    client.lingering = 2
+    done = engines.ai_search_delete(client, "ep", "c.s.idx", {"index", "endpoint"}, log=lambda *a: None, sleep=lambda s: None)
+    kinds = [c[0] for c in client.calls]
+    assert done == ["index", "endpoint"] and kinds.index("delete_index") < kinds.index("delete_endpoint")
+    assert kinds.count("get_index") >= 2   # it looked again while the index was still there
+
+
+def test_ai_search_delete_leaves_an_endpoint_the_notebook_did_not_make():
+    client = FakeClient(endpoints={"ep"}, indexes={"c.s.idx"})
+    done = engines.ai_search_delete(client, "ep", "c.s.idx", {"index"}, log=lambda *a: None, sleep=lambda s: None)
+    assert done == ["index"] and "delete_endpoint" not in [c[0] for c in client.calls] and "ep" in client.endpoints
+
+
+def test_ai_search_delete_does_nothing_for_what_it_did_not_make():
+    client = FakeClient(endpoints={"ep"}, indexes={"c.s.idx"})
+    assert engines.ai_search_delete(client, "ep", "c.s.idx", set(), log=lambda *a: None, sleep=lambda s: None) == []
+    assert client.calls == []
+
+
+def test_ai_search_delete_stops_when_the_index_does_not_go():
+    client = FakeClient(endpoints={"ep"}, indexes={"c.s.idx"})
+    client.lingering = 10**6
+    with pytest.raises(RuntimeError, match="still there"):
+        engines.ai_search_delete(client, "ep", "c.s.idx", {"index", "endpoint"}, log=lambda *a: None, sleep=lambda s: None, wait_s=3, poll_s=1)
+    assert "delete_endpoint" not in [c[0] for c in client.calls]
 
 
 def test_ai_search_cleanup_text_names_the_index_and_the_endpoint():

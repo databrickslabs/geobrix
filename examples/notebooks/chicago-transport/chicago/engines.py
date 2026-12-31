@@ -470,8 +470,7 @@ def ai_search_query(index, text, vector, h3_ring, family=None, provider=None, k=
     kwargs = {}
     columns = ["poi_key", "provider", "category_family", "lon", "lat"]
     if rerank_columns:
-        # the package that is installed is `databricks-vectorsearch`, whose module is `databricks.vector_search`
-        from databricks.vector_search.reranker import DatabricksReranker
+        from databricks.ai_search.reranker import DatabricksReranker
 
         kwargs["reranker"] = DatabricksReranker(columns_to_rerank=list(rerank_columns))
         columns += [c for c in rerank_columns if c not in columns]  # the reranker reads these columns of the hits
@@ -530,7 +529,7 @@ def ai_search_ensure(client, endpoint, index_name, source_table, dim=1024, resyn
         log(f"... AI Search index {index_name}: reused")
         if resync:
             index.sync()
-            index.wait_until_ready()
+            index.wait_until_ready(wait_for_updates=True)
     except Exception as exc:  # noqa: BLE001 - only "does not exist" means "make it"
         if not _missing(exc):
             raise
@@ -562,11 +561,41 @@ def ai_search_ensure(client, endpoint, index_name, source_table, dim=1024, resyn
     return index, out
 
 
+def ai_search_delete(client, endpoint, index_name, made, log=print, sleep=time.sleep, wait_s=600, poll_s=10):
+    """Delete what this notebook made, and nothing else: `made` is the set of "index" and "endpoint" it recorded.
+
+    The index goes first and the call waits until the service no longer finds it, because an endpoint that still holds
+    an index cannot be deleted. The endpoint goes only when `made` holds it. Returns what was deleted, in order.
+    """
+    done = []
+    if "index" in made:
+        client.delete_index(endpoint_name=endpoint, index_name=index_name)
+        waited = 0
+        while True:
+            try:
+                client.get_index(endpoint_name=endpoint, index_name=index_name)
+            except Exception as exc:  # noqa: BLE001 - "does not exist" means it is gone
+                if not _missing(exc):
+                    raise
+                break
+            if waited >= wait_s:
+                raise RuntimeError(f"the index {index_name} is still there {waited} s after it was deleted. Fix: look at it in Catalog Explorer, then run this cell again.")
+            sleep(poll_s)
+            waited += poll_s
+        log(f"... deleted the index {index_name}")
+        done.append("index")
+    if "endpoint" in made:
+        client.delete_endpoint(endpoint)
+        log(f"... deleted the endpoint {endpoint}")
+        done.append("endpoint")
+    return done
+
+
 def ai_search_cleanup_text(endpoint, index_name):
     """The instruction that removes what the AI Search engine made: the index, then the endpoint it lived on."""
     return (
-        "AI Search bills while its endpoint exists. To remove what this notebook made, delete the index and then the endpoint:\n"
-        "    from databricks.vector_search.client import VectorSearchClient\n"
+        "AI Search bills while its endpoint exists. To delete the index and the endpoint by hand, delete the index and then the endpoint:\n"
+        "    from databricks.ai_search.client import VectorSearchClient\n"
         "    c = VectorSearchClient()\n"
         f"    c.delete_index(endpoint_name={endpoint!r}, index_name={index_name!r})   # delete_index\n"
         f"    c.delete_endpoint({endpoint!r})   # delete_endpoint\n"

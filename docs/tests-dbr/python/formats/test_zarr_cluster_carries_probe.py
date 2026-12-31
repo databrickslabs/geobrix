@@ -34,15 +34,20 @@ sys.path.insert(0, str(Path(__file__).parent))
 import zarr_cube_e2e_examples as cube  # noqa: E402
 
 
+LINES: list = []
+
+
 def carry(name, **fields):
-    """One result line, written past pytest's capture so a passing run still shows it."""
-    line = "T14-CARRY " + json.dumps({"carry": name, **fields}, default=str, sort_keys=True)
-    print(line, file=sys.__stdout__, flush=True)
-    print(line)
+    """Keep one result line. The ``env`` fixture writes them all to the terminal report at the end of the module (a
+    passing test's own output is hidden), and to a file on the Volume."""
+    LINES.append("T14-CARRY " + json.dumps({"carry": name, **fields}, default=str, sort_keys=True))
+
+
+RESULTS_DIR = os.environ.get("GBX_T14_RESULTS_DIR", "/Volumes/geospatial_docs/geobrix/sample-data/zarr-cubes-t14/results")
 
 
 @pytest.fixture(scope="module")
-def env(gpq):
+def env(request, gpq):
     spark = gpq.spark
     schema = "gbx_zarr_t14_" + uuid.uuid4().hex[:8]
     spark.sql(f"CREATE SCHEMA {gpq.catalog}.{schema}")
@@ -53,6 +58,14 @@ def env(gpq):
         yield state
     finally:
         spark.sql(f"DROP SCHEMA IF EXISTS {where} CASCADE")  # its tables, and the Volume with its folders
+        reporter = request.config.pluginmanager.get_plugin("terminalreporter")
+        for line in LINES:
+            (reporter.write_line if reporter is not None else print)(line)
+        with contextlib.suppress(Exception):
+            os.makedirs(RESULTS_DIR, exist_ok=True)
+            tag = os.environ.get("DATABRICKS_RUNTIME_VERSION", "local").replace("/", "_")
+            with open(f"{RESULTS_DIR}/{tag}-carries.json", "w") as f:
+                json.dump([json.loads(line.split(" ", 1)[1]) for line in LINES], f, indent=1)
 
 
 def runtime():

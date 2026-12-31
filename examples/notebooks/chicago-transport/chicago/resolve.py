@@ -631,7 +631,7 @@ def silver_to_labelled(silver, scores, cal_share=0.7, neg_per_pos=3, seed=SEED):
 ROAD_CLASSES = ("motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential")  # public roads; no service, driveway, parking aisle, track, path or footway
 ROAD_PAIR_M = 1000.0  # the pairs this close are tested; farther pairs score 0 on distance and are never vetoed
 ROAD_CELL_RES = 10    # the H3 resolution that covers the lines and the roads (cells about 70 m across)
-ROAD_MARGIN_M = 20.0  # a road counts only when it is more than this far from both end points of the line (points)
+ROAD_MARGIN_M = 15.0  # a road counts only when it is more than this far from both end points of the line (points)
 LOT_MARGIN_M = 2.0    # the same for the line between two lots: its end points lie on the lot outlines, a few metres from the street
 
 

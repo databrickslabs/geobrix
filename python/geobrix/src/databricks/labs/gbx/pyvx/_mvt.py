@@ -5,15 +5,15 @@ from typing import Any, Dict, Iterator, List, Tuple
 
 import mapbox_vector_tile as mvt
 import numpy as np
-from shapely.geometry import box
+import shapely
 from shapely.geometry.base import BaseGeometry
-from shapely.ops import transform
 
 from ._geom import parse_geom
 from ._props import to_native_props
 
 MAX_ZOOM = 20
 MAX_TILES = 1_000_000
+BATCH = 4096  # tiles clipped, projected and encoded per vectorised call
 DEFAULT_EXTENT = 4096
 # Tile buffer in tile-local pixels (at `extent`). Features straddling a tile boundary are
 # clipped to the tile box EXPANDED by this margin, so their geometry overhangs the [0,
@@ -59,6 +59,11 @@ def encode_layer(
                 "properties": to_native_props(f.get("properties")),
             }
         )
+    return _encode(layer_feats, layer_name, extent)
+
+
+def _encode(layer_feats: List[Dict[str, Any]], layer_name: str, extent: int) -> bytes:
+    """The MVT layer blob of features already parsed (non-empty Shapely geometry, native properties)."""
     return mvt.encode(
         {"name": layer_name, "features": layer_feats},
         default_options={"extents": extent, "y_coord_down": True},
@@ -85,6 +90,30 @@ def _tile_bounds(z: int, x: int, y: int) -> Tuple[float, float, float, float]:
 _MAX_MERC_LAT = 85.05112877980659  # Web Mercator latitude limit
 
 
+def _project_batch(geoms, z, x, y, extent: int):
+    """Project WGS-84 geometries into tile-pixel space, one vectorised call for all of them.
+
+    ``geoms`` is an array of geometries, ``z``, ``x`` and ``y`` the tile of each (arrays of the same length). The
+    arithmetic is the same IEEE operations, in the same order, as a per-vertex callback would run, so a vertex lands
+    on the same float. The result has no Z (a Z of the input is dropped).
+    """
+    geoms = np.asarray(geoms, dtype=object)
+    if shapely.has_z(geoms).any():
+        geoms = shapely.force_2d(geoms)
+    coords, idx = shapely.get_coordinates(geoms, return_index=True)
+    n = np.left_shift(1, np.asarray(z, dtype="int64")).astype("float64")[idx]
+    xt = np.asarray(x, dtype="float64")[idx]
+    yt = np.asarray(y, dtype="float64")[idx]
+    lon_min = xt / n * 360.0 - 180.0
+    lon_scale = extent * n / 360.0
+    lat = np.clip(coords[:, 1], -_MAX_MERC_LAT, _MAX_MERC_LAT)
+    s = np.sin(np.radians(lat))
+    merc = 0.5 - np.log((1.0 + s) / (1.0 - s)) / (4.0 * np.pi)  # [0,1], 0=north
+    px = (coords[:, 0] - lon_min) * lon_scale
+    py = (merc * n - yt) * extent
+    return shapely.set_coordinates(geoms, np.column_stack((px, py)))
+
+
 def _to_tile_local(geom, z: int, x: int, y: int, extent: int):
     """Project a WGS-84 geometry into [0, extent] tile-pixel space for tile (z, x, y).
 
@@ -94,20 +123,7 @@ def _to_tile_local(geom, z: int, x: int, y: int, extent: int):
     zoom — which renders as data that "moves north as you zoom in". Origin is the NW
     corner (x=0, y=0); coords outside [0, extent] are the buffer overhang.
     """
-    n = 2**z
-    lon_min = x / n * 360.0 - 180.0
-    lon_scale = extent * n / 360.0
-
-    def _tx(xs, ys, zs=None):
-        xs = np.asarray(xs, dtype=float)
-        lat = np.clip(np.asarray(ys, dtype=float), -_MAX_MERC_LAT, _MAX_MERC_LAT)
-        s = np.sin(np.radians(lat))
-        merc = 0.5 - np.log((1.0 + s) / (1.0 - s)) / (4.0 * np.pi)  # [0,1], 0=north
-        px = (xs - lon_min) * lon_scale
-        py = (merc * n - y) * extent
-        return px, py
-
-    return transform(_tx, geom)
+    return _project_batch(np.array([geom], dtype=object), [z], [x], [y], extent)[0]
 
 
 def check_zooms(min_z: int, max_z: int) -> None:
@@ -179,28 +195,91 @@ def pyramid_tiles(
         return
     props = to_native_props(attrs)
     spans = tile_spans(shp, min_z, max_z)
-    # RUST-REVISIT: this per-feature, per-tile loop is the Python/GEOS boundary of the pyramid. Measured (Strata vector tiles, z12,
-    # per tile feature): GEOS clip about a third, `_to_tile_local` about a quarter to a half, `encode_layer` the rest. See the MVT encode
-    # row in section 7 of the Rust register. Batch the three stages for a feature before any Rust.
+    # RUST-REVISIT: the tiles of a feature are cut in batches of BATCH (all zooms together): one GEOS clip call, one
+    # vectorised projection, then one encode per tile. Measured per tile (100k points, z10-14, local): see the MVT
+    # encode row in section 7 of the Rust register. What is left per tile is `mapbox_vector_tile.encode`.
+    pad = buffer / extent
+    for z_arr, x_arr, y_arr, boxes in _tile_batches(spans, min_z, max_z, pad):
+        clipped = shapely.intersection(shp, boxes)
+        keep = ~shapely.is_empty(clipped)
+        if not keep.all():
+            clipped, z_arr, x_arr, y_arr = (
+                clipped[keep],
+                z_arr[keep],
+                x_arr[keep],
+                y_arr[keep],
+            )
+        if len(clipped) == 0:
+            continue
+        local = _project_batch(clipped, z_arr, x_arr, y_arr, extent)
+        for z, x, y, g in zip(z_arr.tolist(), x_arr.tolist(), y_arr.tolist(), local):
+            yield (
+                z,
+                x,
+                y,
+                _encode([{"geometry": g, "properties": props}], layer_name, extent),
+            )
+
+
+def _tile_batches(spans, min_z: int, max_z: int, pad: float):
+    """Yield ``(z, x, y, boxes)`` arrays of at least BATCH tiles (fewer at the end), in the order z, x, y.
+
+    ``boxes`` holds each tile's box grown by ``pad`` of its width and height (the buffer). A tile edge is computed once
+    for each distinct x or y, with ``math`` as ``_tile_bounds`` does, so the box is the one that function gives. The
+    columns are built as lists and made arrays once for a batch: a point is one tile a zoom, and an array call for
+    each zoom would cost more than the tile.
+    """
+    cols: Tuple[List, ...] = ([], [], [], [], [], [], [])
+    zs, xs, ys, lon1, lon2, lat1, lat2 = cols
     for z in range(min_z, max_z + 1):
         xr, yr = spans[z]
-        for x in xr:
-            for y in yr:
-                minx_t, miny_t, maxx_t, maxy_t = _tile_bounds(z, x, y)
-                # Clip to the tile box EXPANDED by `buffer` (converted from tile-local px to
-                # degrees), so seam-straddling geometry overhangs into the buffer instead of
-                # being hard-cut at the edge. _to_tile_local still uses the UNBUFFERED bounds,
-                # so overhang maps to coords in [-buffer, extent+buffer].
-                bx = (maxx_t - minx_t) * (buffer / extent)
-                by = (maxy_t - miny_t) * (buffer / extent)
-                tb = box(minx_t - bx, miny_t - by, maxx_t + bx, maxy_t + by)
-                clipped = shp.intersection(tb)
-                if clipped.is_empty:
-                    continue
-                local = _to_tile_local(clipped, z, x, y, extent)
-                blob = encode_layer(
-                    [{"geometry": local, "properties": props}],
-                    layer_name,
-                    extent,
-                )
-                yield (z, x, y, blob)
+        nx, ny = len(xr), len(yr)
+        n = 2**z
+        lon = [i / n * 360.0 - 180.0 for i in range(xr.start, xr.stop + 1)]
+        lat = [
+            math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * i / n))))
+            for i in range(yr.start, yr.stop + 1)
+        ]
+        total = nx * ny
+        if total > 16:
+            lon_a, lat_a = np.array(lon), np.array(lat)
+        for start in range(0, total, BATCH):
+            stop = min(start + BATCH, total)
+            if stop - start <= 16:  # the usual feature: a few tiles of a zoom
+                for k in range(start, stop):
+                    xi, yi = divmod(k, ny)
+                    zs.append(z)
+                    xs.append(xr.start + xi)
+                    ys.append(yr.start + yi)
+                    lon1.append(lon[xi])
+                    lon2.append(lon[xi + 1])
+                    lat1.append(lat[yi])
+                    lat2.append(lat[yi + 1])
+            else:
+                k = np.arange(start, stop)
+                xi, yi = k // ny, k % ny
+                zs.extend([z] * len(k))
+                xs.extend((xr.start + xi).tolist())
+                ys.extend((yr.start + yi).tolist())
+                lon1.extend(lon_a[xi].tolist())
+                lon2.extend(lon_a[xi + 1].tolist())
+                lat1.extend(lat_a[yi].tolist())
+                lat2.extend(lat_a[yi + 1].tolist())
+            if len(zs) >= BATCH:
+                yield _boxes(cols, pad)
+                for c in cols:
+                    c.clear()
+    if zs:
+        yield _boxes(cols, pad)
+
+
+def _boxes(cols, pad: float):
+    zs, xs, ys, lon1, lon2, lat1, lat2 = cols
+    z, x, y = (np.array(c, dtype="int64") for c in (zs, xs, ys))
+    lon1, lon2, lat1, lat2 = (
+        np.array(c, dtype="float64") for c in (lon1, lon2, lat1, lat2)
+    )
+    miny, maxy = np.minimum(lat1, lat2), np.maximum(lat1, lat2)
+    bx = (lon2 - lon1) * pad
+    by = (maxy - miny) * pad
+    return z, x, y, shapely.box(lon1 - bx, miny - by, lon2 + bx, maxy + by)

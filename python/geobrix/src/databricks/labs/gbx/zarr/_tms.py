@@ -34,6 +34,13 @@ class Level:
     def cell(self) -> float:
         return abs(self.transform[0])
 
+    @property
+    def transform_affine(self):
+        """The geotransform as a ``rasterio.Affine`` (what ``rasterio.warp.reproject`` takes)."""
+        import rasterio
+
+        return rasterio.Affine(*self.transform)
+
 
 def tms_of(tms: str):
     """The morecantile ``TileMatrixSet`` for a tile matrix set id GeoBrix writes; refuses any other id."""

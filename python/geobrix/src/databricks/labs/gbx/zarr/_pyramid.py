@@ -1,24 +1,49 @@
-"""The plan of a GeoZarr pyramid and the 2x reductions its coarser levels are made with (since 0.6.2).
+"""``gbx_zarr_pyramid``: a GeoZarr multiscale pyramid built from a Zarr cube (since 0.6.2).
 
 ``plan_pyramid`` runs once on the driver: it opens the source as a read does, chooses the variables on one grid,
 resolves the selection, the roles, the time steps, the CRS and the levels, so a task only reads, warps, reduces and
-writes. ``reduce2x`` is the one numpy kernel that makes a coarser level from the finer one.
+writes. ``reduce2x`` is the one numpy kernel that makes a coarser level from the finer one. The build writes the
+array documents first, then one Spark pass per level (the finest level is warped from the source, each coarser one
+is the 2x reduction of the level before it), and the group and root documents last, so a build that stops part way
+leaves objects and no store.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import inspect
+import itertools
+import json
+import logging
 import math
+import os
+import types
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
+import pyarrow as pa
 
 from databricks.labs.gbx.tiles import _time
 from databricks.labs.gbx.zarr import _meta, _read
-from databricks.labs.gbx.zarr._tms import TMS_IDS, Level, native_levels, tile_levels
-from databricks.labs.gbx.zarr.errors import ZarrGridMismatch, ZarrUnsupported
+from databricks.labs.gbx.zarr._geozarr import (  # noqa: F401
+    coarse_method,
+    cube_descriptor,
+    root_attributes,
+)
+from databricks.labs.gbx.zarr._tms import (
+    TILE,
+    TMS_IDS,
+    Level,
+    level_coords,
+    native_levels,
+    tile_levels,
+)
+from databricks.labs.gbx.zarr.errors import ZarrError, ZarrGridMismatch, ZarrUnsupported
+
+_LOG = logging.getLogger(__name__)
 
 # --- resampling names -----------------------------------------------------------------
 
@@ -736,3 +761,1003 @@ def plan_pyramid(
         coord_paths={d: by_dim[d] for d in nonspatial},
         flag=flag,
     )
+
+
+# --- the build ------------------------------------------------------------------------
+
+_MODES = ("create", "append")
+_MIN_STEPS_PER_SHARD = (
+    8  # a shard is cut along time to spread work, but not below this many steps
+)
+_REPORT_DDL = "level STRING, objects BIGINT, bytes BIGINT"
+_REPORT = pa.schema(
+    [("level", pa.string()), ("objects", pa.int64()), ("bytes", pa.int64())]
+)
+_GRID_MAPPING = "spatial_ref"
+_COORD_DROP = ("bounds", "coordinates", "grid_mapping", "_FillValue")
+# a test hook: runs on the driver after every object is written, before the documents
+_AFTER_OBJECTS = None
+
+
+@dataclass(frozen=True)
+class _Array:
+    """One array the build creates: a variable at a level. ``block`` is the unit of work, whole shards when the
+    array is sharded (a task writes each shard once, whole), else the same cut an unsharded array would be.
+    """
+
+    level: str
+    var: str
+    meta: Any  # the ArrayMeta of its document
+    block: tuple[int, ...]
+    method: str
+    fill: Any
+    missing: Any
+    stored: bool
+    path: str  # the source array of the variable
+
+    @property
+    def name(self) -> str:
+        return self.meta.name
+
+
+@dataclass
+class _Build:
+    """What every task of a build carries (it travels in the ``mapInArrow`` closure)."""
+
+    root: str
+    dims: tuple[str, ...]
+    lead: dict[
+        str, np.ndarray
+    ]  # source index of each kept cell along each leading dimension
+    ys: tuple[
+        int, int, bool
+    ]  # the source rows kept: start, stop and whether they run south to north
+    xs: tuple[int, int, bool]
+    src_crs: str
+    src_transform: tuple
+    src_shape: tuple[int, int]
+    native: bool
+    levels: dict[str, Level]
+    order: list[str]  # level names, finest first
+    arrays: dict[tuple[str, str], _Array]
+    src_dims: dict[
+        str, tuple[str, ...]
+    ]  # per variable, the dimensions of its source array
+    reader: Any  # the source's _read._TaskConfig
+    budget: int
+
+
+# --- the layout ----------------------------------------------------------------------
+
+
+def _level_cost(plan: PyramidPlan, i: int, v: str) -> int:
+    """Bytes a task holds per cell of one step of level ``i`` of ``v``: for the finest level the source window
+    beside the warped block (about three cells of the variable's width), for a coarser one four finer cells with what
+    ``reduce2x`` holds beside them (``reduce_cost``, measured) and the output."""
+    dtype = np.dtype(plan.dtypes[v])
+    if i == 0:
+        return 3 * max(dtype.itemsize, 4)
+    m = coarse_method(plan.resampling[v])
+    return 4 * (dtype.itemsize + reduce_cost(m, dtype)) + dtype.itemsize
+
+
+def _fit_block(
+    plan, i: int, v: str, shape, chunks, auto, budget: int, slots: int
+) -> tuple[int, ...]:
+    """The unit block of one array: the automatic shard, cut so one step of it fits ``budget`` (the spatial counts
+    halve, in whole chunks, the larger first) and, while there are fewer units than ``slots``, so does the run of
+    steps (not below ``_MIN_STEPS_PER_SHARD``)."""
+    n = len(shape)
+    count = [max(1, a // c) for a, c in zip(auto, chunks)]
+    if n > 2:
+        count[0] = min(count[0], max(1, shape[0]))
+    cost = _level_cost(plan, i, v)
+
+    def cells() -> int:
+        return count[-2] * chunks[-2] * count[-1] * chunks[-1]
+
+    while cells() * cost > budget and (count[-2] > 1 or count[-1] > 1):
+        d = -2 if count[-2] >= count[-1] else -1
+        count[d] = -(-count[d] // 2)
+
+    def units() -> int:
+        return math.prod(-(-s // (c * k)) for s, c, k in zip(shape, chunks, count))
+
+    floor = min(_MIN_STEPS_PER_SHARD, shape[0]) if n > 2 else 1
+    while n > 2 and units() < slots and count[0] > floor:
+        count[0] = max(floor, -(-count[0] // 2))
+    return tuple(c * k for c, k in zip(chunks, count))
+
+
+def _shards_for(shards, dims, chunks, block):
+    """``(shard shape or None, unit block)`` for ``shards`` (None: computed, False: unsharded, or a dict of dimension
+    to shard size, as ``gbx_zarr_write`` takes it)."""
+    from databricks.labs.gbx.zarr._write import _explicit_shards
+
+    if shards is None:
+        return block, block
+    out = _explicit_shards(types.SimpleNamespace(dims=dims), chunks, block, shards)
+    return out, (block if out is None else out)
+
+
+def _array_attrs(plan, v, lv: Level, geo: dict) -> dict:
+    attrs = dict(plan.attrs.get(v, {}))
+    attrs.update(geo)
+    if _writes_grid_mapping(lv):
+        attrs["grid_mapping"] = _GRID_MAPPING
+    if plan.stored[v] and plan.missing[v] is not None:
+        attrs["_FillValue"] = int(plan.missing[v])
+    return attrs
+
+
+def _writes_grid_mapping(lv: Level) -> bool:
+    """A level in EPSG:4326 (or CRS84) says its CRS in its attributes only; any other has a ``spatial_ref``."""
+    from databricks.labs.gbx.core.crs import crs_equal
+
+    return not (
+        crs_equal(lv.crs, "EPSG:4326", ignore_axis_order=True)
+        or crs_equal(lv.crs, "OGC:CRS84", ignore_axis_order=True)
+    )
+
+
+def _level_geo(lv: Level) -> dict:
+    from databricks.labs.gbx.zarr._geozarr import array_attributes
+
+    y, x = level_coords(lv)
+    return array_attributes(y, x, ("y", "x"), lv.crs)
+
+
+def _arrays(plan, shards, codecs, budget, slots) -> dict[tuple[str, str], _Array]:
+    """The ``_Array`` of every (level, variable), with its document made by zarr itself."""
+    from databricks.labs.gbx.zarr._layout import chunk_layout
+    from databricks.labs.gbx.zarr._meta import parse_v3
+    from databricks.labs.gbx.zarr._write import _check_doc, _codec_chain, _v3_doc
+
+    chain = _codec_chain(codecs)
+    lead = tuple(len(plan.positions[d]) for d in plan.dims[:-2])
+    dims = (
+        *plan.dims[:-2],
+        "y",
+        "x",
+    )  # a level's own spatial dimensions, whatever the source called them
+    out = {}
+    for i, lv in enumerate(plan.levels):
+        geo = _level_geo(lv)
+        for v in plan.variables:
+            shape = (*lead, *lv.shape)
+            dtype = np.dtype(plan.dtypes[v])
+            chunks, auto = chunk_layout(shape, dims, dtype, "web")
+            block = _fit_block(plan, i, v, shape, chunks, auto, budget, slots)
+            shard, block = _shards_for(shards, dims, chunks, block)
+            name = f"{lv.name}/{v}"
+            doc = _v3_doc(
+                name,
+                dims,
+                shape,
+                dtype,
+                chunks,
+                shard,
+                plan.fills[v],
+                _array_attrs(plan, v, lv, geo),
+                chain,
+            )
+            meta = parse_v3(name, doc)
+            if chain is not None and not out:
+                _check_doc(meta, chain)
+            out[(lv.name, v)] = _Array(
+                level=lv.name,
+                var=v,
+                meta=meta,
+                block=block,
+                method=(
+                    plan.resampling[v] if i == 0 else coarse_method(plan.resampling[v])
+                ),
+                fill=plan.fills[v],
+                missing=plan.missing[v],
+                stored=plan.stored[v],
+                path=plan.paths[v],
+            )
+    return out
+
+
+# --- coordinates and documents --------------------------------------------------------
+
+
+def _coordinate_arrays(plan, root: str) -> dict[str, tuple[dict, np.ndarray]]:
+    """``{path: (document, values)}`` of every coordinate array of the pyramid: ``y`` and ``x`` of each level, the
+    grid mapping of a level that has one, and the non-spatial coordinates the source has (its stored values at
+    the kept positions, with its CF attributes)."""
+    from databricks.labs.gbx.core.crs import crs_to_wkt2, resolve_crs
+    from databricks.labs.gbx.zarr._write import _v3_doc
+
+    src = plan.src
+    found = {}
+    stored = _read._read_coordinates(
+        src, sorted({p for p in plan.coord_paths.values() if p})
+    )
+    for d, cpath in plan.coord_paths.items():
+        if cpath is None or cpath not in stored:
+            continue
+        values = np.asarray(stored[cpath])[plan.positions[d]]
+        if values.dtype.kind not in "biuf":
+            _LOG.info(
+                "coordinate %s of %s is not written: %s values", d, cpath, values.dtype
+            )
+            continue
+        attrs = {
+            k: x for k, x in src.arrays[cpath].attrs.items() if k not in _COORD_DROP
+        }
+        found[d] = (values, attrs)
+    out = {}
+    for lv in plan.levels:
+        crs = resolve_crs(lv.crs)
+        geographic = bool(crs.is_geographic)
+        unit = "m" if crs.linear_units in ("metre", "meter") else crs.linear_units
+        y, x = level_coords(lv)
+        for name, values, std, units, axis in (
+            (
+                "y",
+                y,
+                "latitude" if geographic else "projection_y_coordinate",
+                "degrees_north" if geographic else unit,
+                "Y",
+            ),
+            (
+                "x",
+                x,
+                "longitude" if geographic else "projection_x_coordinate",
+                "degrees_east" if geographic else unit,
+                "X",
+            ),
+        ):
+            attrs = {"standard_name": std, "units": units, "axis": axis}
+            doc = _v3_doc(
+                f"{lv.name}/{name}",
+                (name,),
+                values.shape,
+                "float64",
+                (len(values),),
+                None,
+                float("nan"),
+                attrs,
+                None,
+            )
+            out[f"{lv.name}/{name}"] = (doc, values)
+        if _writes_grid_mapping(lv):
+            wkt = crs_to_wkt2(lv.crs)
+            doc = _v3_doc(
+                f"{lv.name}/{_GRID_MAPPING}",
+                (),
+                (),
+                "int32",
+                (),
+                None,
+                0,
+                {"crs_wkt": wkt, "spatial_ref": wkt},
+                None,
+            )
+            out[f"{lv.name}/{_GRID_MAPPING}"] = (doc, np.zeros((), "int32"))
+        for d, (values, attrs) in found.items():
+            doc = _v3_doc(
+                f"{lv.name}/{d}",
+                (d,),
+                values.shape,
+                values.dtype,
+                (len(values),),
+                None,
+                0,
+                attrs,
+                None,
+            )
+            out[f"{lv.name}/{d}"] = (doc, values)
+    return out
+
+
+def _write_coordinates(root: str, coordinates) -> None:
+    """The chunk of each coordinate array, on the driver (each is one small object)."""
+    from databricks.labs.gbx.zarr._meta import parse_v3
+    from databricks.labs.gbx.zarr._pack import encode_inner_chunk
+    from databricks.labs.gbx.zarr._write_plain import PlainSink
+
+    sink = PlainSink(root)
+    for name, (doc, values) in coordinates.items():
+        meta = parse_v3(name, doc)
+        idx = (0,) * len(meta.shape)
+        sink.add(
+            meta,
+            idx,
+            meta.key_encoding.chunk_key(idx),
+            encode_inner_chunk(meta, np.asarray(values, dtype=np.dtype(meta.dtype))),
+            False,
+        )
+    sink.flush()
+
+
+def _group(attrs: dict) -> bytes:
+    return json.dumps(
+        {"zarr_format": 3, "node_type": "group", "attributes": attrs}
+    ).encode()
+
+
+def _documents_of(plan, arrays, coordinates, source_info, mode) -> dict[str, bytes]:
+    """Every document of the store: the arrays', each level's group (its ``proj:`` and ``spatial:`` attributes), and
+    the root's, whose attributes carry the layout, the tile offsets and the descriptor.
+    """
+    docs = {
+        f"{a.name}/zarr.json": json.dumps(a.meta.doc).encode() for a in arrays.values()
+    }
+    for path, (doc, _) in coordinates.items():
+        docs[f"{path}/zarr.json"] = json.dumps(doc).encode()
+    for lv in plan.levels:
+        docs[f"{lv.name}/zarr.json"] = _group(_level_geo(lv))
+    docs["zarr.json"] = _group(
+        root_attributes(plan, mode=mode, source_info=source_info)
+    )
+    return docs
+
+
+# --- the source window ----------------------------------------------------------------
+
+
+def _source_window(b: _Build, lv: Level, y0, y1, x0, x1):
+    """``(r0, r1, c0, c1)``: the rows and columns of the selected source cells (plan order) a block of level ``lv`` reads,
+    with two cells of margin, or ``None`` when the block lies off the source."""
+    ny, nx = b.src_shape
+    if b.native and lv.name == b.order[0]:
+        return y0, y1, x0, x1
+    from databricks.labs.gbx.core.crs import get_transformer
+
+    t = lv.transform_affine * _translation(x0, y0)
+    left, top = t.c, t.f
+    right, bottom = left + t.a * (x1 - x0), top + t.e * (y1 - y0)
+    w, s, e, n = get_transformer(lv.crs, b.src_crs).transform_bounds(
+        left, bottom, right, top, densify_pts=21
+    )
+    a0, c0, e0, f0 = (
+        b.src_transform[0],
+        b.src_transform[2],
+        b.src_transform[4],
+        b.src_transform[5],
+    )
+    if not all(math.isfinite(v) for v in (w, s, e, n)):
+        return 0, ny, 0, nx
+    cols = sorted(((w - c0) / a0, (e - c0) / a0))
+    rows = sorted(((n - f0) / e0, (s - f0) / e0))
+    r0, r1 = max(0, math.floor(rows[0]) - 2), min(ny, math.ceil(rows[1]) + 2)
+    c0_, c1 = max(0, math.floor(cols[0]) - 2), min(nx, math.ceil(cols[1]) + 2)
+    if r0 >= r1 or c0_ >= c1:
+        return None
+    return r0, r1, c0_, c1
+
+
+def _translation(x, y):
+    import rasterio
+
+    return rasterio.Affine.translation(x, y)
+
+
+def _source_span(span: tuple[int, int, bool], lo: int, hi: int):
+    """``(start, stop, flip)`` of the source indices of plan rows (or columns) ``[lo, hi)``."""
+    start, stop, rev = span
+    if not rev:
+        return start + lo, start + hi, False
+    return stop - hi, stop - lo, True
+
+
+def _source_box(b: _Build, v: str, lead_ranges, window):
+    """The box of the source array of ``v`` a unit reads, per source dimension: the run of its leading indices and
+    the window. Used to find the manifest rows a unit needs."""
+    r0, r1, c0, c1 = window
+    ydim, xdim = b.dims[-2:]
+    box = []
+    for d in b.src_dims[v]:
+        if d == ydim:
+            lo, hi, _ = _source_span(b.ys, r0, r1)
+        elif d == xdim:
+            lo, hi, _ = _source_span(b.xs, c0, c1)
+        else:
+            k = b.dims.index(d)
+            a, z = lead_ranges[k]
+            pos = b.lead[d][a:z]
+            lo, hi = int(pos.min()), int(pos.max()) + 1
+        box.append((lo, hi))
+    return tuple(box)
+
+
+# --- the units ------------------------------------------------------------------------
+
+
+@dataclass
+class _PUnit:
+    """One task's work: a block of one array, as the JSON a ``_work_frame`` row carries."""
+
+    body: dict
+
+    def to_json(self) -> str:
+        return json.dumps(self.body, separators=(",", ":"))
+
+
+def _blocks(shape, block):
+    """The ``[lo, hi)`` ranges of each dimension, cut by ``block``."""
+    return [
+        [(lo, min(lo + c, n)) for lo in range(0, n, c)] for n, c in zip(shape, block)
+    ]
+
+
+def _units(plan, b: _Build, i: int) -> list[_PUnit]:
+    """The units of level ``i``: one per block of each variable. A finest-level unit of a table source also carries
+    the manifest rows its source window needs (a task has no session to look them up with).
+    """
+    from databricks.labs.gbx.zarr._plan import Unit, keys_of_boxes, rows_for_boxes
+
+    name = b.order[i]
+    lv = b.levels[name]
+    pending = []
+    for v in plan.variables:
+        arr = b.arrays[(name, v)]
+        shape = arr.meta.shape
+        cuts = _blocks(shape, arr.block)
+        for combo in itertools.product(*cuts):
+            lead_ranges, (y0, y1), (x0, x1) = combo[:-2], combo[-2], combo[-1]
+            body = {
+                "level": name,
+                "var": v,
+                "lead": [list(r) for r in lead_ranges],
+                "y": [y0, y1],
+                "x": [x0, x1],
+            }
+            box = None
+            if i == 0:
+                window = _source_window(b, lv, y0, y1, x0, x1)
+                if window is None:
+                    continue  # off the source: nothing to write
+                if plan.src.kind == "table":
+                    box = _source_box(b, v, lead_ranges, window)
+            pending.append((v, body, box))
+    if i > 0 or plan.src.kind != "table":
+        return [_PUnit(body) for _, body, _ in pending]
+    by_var: dict[str, dict] = {}
+    for v in plan.variables:
+        meta = plan.src.arrays[plan.paths[v]]
+        keys = list(
+            dict.fromkeys(
+                k
+                for pv, _, box in pending
+                if pv == v
+                for k in keys_of_boxes(meta, [box])
+            )
+        )
+        by_var[v] = plan.src.rows(meta, keys)
+    out = []
+    for v, body, box in pending:
+        meta = plan.src.arrays[plan.paths[v]]
+        rows = rows_for_boxes(meta, [box], by_var[v])
+        body["read"] = Unit(plan.paths[v], (), tuple(rows)).to_json()
+        out.append(_PUnit(body))
+    return out
+
+
+# --- the tasks ------------------------------------------------------------------------
+
+
+def _emit(sink, arr: _Array, lead_index, block, y0: int, x0: int):
+    """Cut ``block`` (steps, rows, columns; its upper-left cell is the level's ``(y0, x0)``) into the chunks of ``arr``
+    and hand each to ``sink``. Returns ``(chunks written, the shard keys they lie in)``.
+    """
+    from databricks.labs.gbx.zarr._keys import shard_of
+    from databricks.labs.gbx.zarr._pack import encode_inner_chunk, is_fill
+
+    meta = arr.meta
+    cy, cx = meta.chunks[-2:]
+    ones = (1,) * (len(meta.chunks) - 2)  # one step of each leading dimension a chunk
+    written, shards = 0, set()
+    for j in range(block.shape[0]):
+        for r in range(0, block.shape[1], cy):
+            for c in range(0, block.shape[2], cx):
+                tile = block[j, r : r + cy, c : c + cx]
+                tile = tile.reshape(*ones, *tile.shape)
+                idx = (*lead_index(j), (y0 + r) // cy, (x0 + c) // cx)
+                empty = is_fill(tile, arr.fill)
+                data = b"" if empty else encode_inner_chunk(meta, tile)
+                sink.add(meta, idx, meta.key_encoding.chunk_key(idx), data, empty)
+                if not empty:
+                    written += 1
+                    if meta.shard is not None:
+                        shards.add(shard_of(idx, meta.shard.cps))
+    return written, shards
+
+
+def _objects(arr: _Array, written: int, shards: set) -> int:
+    """Files a unit wrote: a shard each for a sharded array, else a file a chunk."""
+    return len(shards) if arr.meta.shard is not None else written
+
+
+def _steps(positions, lead_ranges, batch: int):
+    """Batches of the first leading dimension: ``(first output index, its source positions)`` of runs of consecutive
+    source positions, cut to at most ``batch`` steps."""
+    lo, hi = lead_ranges[0]
+    pos = positions[lo:hi]
+    breaks = np.flatnonzero(np.diff(pos) != 1) + 1
+    for run, start in zip(np.split(pos, breaks), np.concatenate(([0], breaks))):
+        for a in range(0, len(run), batch):
+            part = run[a : a + batch]
+            yield lo + int(start) + a, part
+
+
+def _leads(b: _Build, v: str, lead_ranges, batch: int):
+    """Everything a unit loops over besides space: ``(output leading index of step j, source positions of the run)``.
+    The first leading dimension runs in batches; every other one in a single index."""
+    dims = b.dims[:-2]
+    if not dims:
+        yield (lambda j: ()), None, ()
+        return
+    others = [range(a, z) for a, z in lead_ranges[1:]]
+    for rest in itertools.product(*others):
+        for first, pos in _steps(b.lead[dims[0]], lead_ranges, batch):
+            yield (lambda j, first=first, rest=rest: (first + j, *rest)), pos, rest
+
+
+def _read_steps(b: _Build, reader, v: str, arr: _Array, pos, rest, window):
+    """The source cells of a run of steps and a window, decoded, as ``(steps, rows, columns)`` in plan order."""
+    from databricks.labs.gbx.zarr import _read as R
+
+    r0, r1, c0, c1 = window
+    meta = b.reader.arrays[arr.path]
+    ydim, xdim = b.dims[-2:]
+    dims0 = b.dims[:-2]
+    box, flips = [], {}
+    for d in b.src_dims[v]:
+        if d == ydim:
+            lo, hi, flips[d] = _source_span(b.ys, r0, r1)
+        elif d == xdim:
+            lo, hi, flips[d] = _source_span(b.xs, c0, c1)
+        elif dims0 and d == dims0[0]:
+            lo, hi = int(pos[0]), int(pos[-1]) + 1
+        else:
+            k = dims0.index(d)
+            lo = int(b.lead[d][rest[k - 1]])
+            hi = lo + 1
+        box.append((lo, hi))
+    values = reader.stored(meta, box)
+    if not arr.stored:
+        values = R._decode_values(values, meta, True, b.reader.flag)
+    order = [b.src_dims[v].index(d) for d in b.dims]
+    values = np.transpose(values, order)
+    n = values.shape[0] if dims0 else 1
+    values = values.reshape(n, *values.shape[-2:])
+    if flips.get(ydim):
+        values = values[:, ::-1, :]
+    if flips.get(xdim):
+        values = values[:, :, ::-1]
+    return values
+
+
+def _finest_unit(b: _Build, u: dict) -> tuple[int, int]:
+    """One unit of the finest level: read the source window of each step, warp it to the level grid, and write the
+    chunks that hold data. ``# RUST-REVISIT: NO CANDIDATE (warp is GDAL C)``."""
+    from rasterio.warp import Resampling, reproject
+
+    from databricks.labs.gbx.core.crs import resolve_crs
+    from databricks.labs.gbx.zarr._plan import Unit
+    from databricks.labs.gbx.zarr._read import _UnitReader
+    from databricks.labs.gbx.zarr._write_plain import PlainSink
+
+    lv = b.levels[u["level"]]
+    arr = b.arrays[(lv.name, u["var"])]
+    (y0, y1), (x0, x1) = u["y"], u["x"]
+    window = _source_window(b, lv, y0, y1, x0, x1)
+    if window is None:
+        return 0, 0
+    lead_ranges = [tuple(r) for r in u["lead"]]
+    dtype = np.dtype(arr.meta.dtype).newbyteorder("=")
+    r0, r1, c0, c1 = window
+    cells = (r1 - r0) * (c1 - c0) + (y1 - y0) * (x1 - x0)
+    batch = max(1, b.budget // (3 * max(dtype.itemsize, 4) * max(1, cells)))
+    sink = PlainSink(b.root, stream=True)
+    reader = _UnitReader(
+        b.reader, Unit.from_json(u["read"]) if "read" in u else Unit(arr.path, (), ())
+    )
+    written, shards = 0, set()
+    try:
+        dst_t = lv.transform_affine * _translation(x0, y0)
+        src_t = _translation(c0, r0)
+        src_t = _affine(b.src_transform) * src_t
+        for lead_index, pos, rest in _leads(b, arr.var, lead_ranges, batch):
+            block = _read_steps(b, reader, arr.var, arr, pos, rest, window)
+            if b.native and lv.name == b.order[0]:
+                dst = np.full((block.shape[0], y1 - y0, x1 - x0), arr.fill, dtype)
+                dst[:] = block
+            else:
+                dst = np.full((block.shape[0], y1 - y0, x1 - x0), arr.fill, dtype)
+                reproject(
+                    block.astype(dtype, copy=False),
+                    dst,
+                    src_transform=src_t,
+                    src_crs=resolve_crs(b.src_crs),
+                    dst_transform=dst_t,
+                    dst_crs=resolve_crs(lv.crs),
+                    resampling=Resampling[WARP[arr.method]],
+                    src_nodata=arr.missing,
+                    dst_nodata=arr.fill,
+                )
+            w, s = _emit(sink, arr, lead_index, dst, y0, x0)
+            written += w
+            shards |= s
+        sink.flush()
+    except BaseException:
+        sink.abort()
+        raise
+    finally:
+        reader.close()
+    return _objects(arr, written, shards), sink.bytes
+
+
+def _affine(t):
+    import rasterio
+
+    return rasterio.Affine(*t)
+
+
+def _pad_cells(block, pad, method, missing, fill, dtype):
+    """``reduce2x`` of ``block`` (steps, rows, columns) after ``pad`` = (top, bottom, left, right) missing cells.
+    An integer level with no missing value reduces as floating point while it is padded, so the padding is never a
+    class."""
+    top, bottom, left, right = pad
+    padded = any(pad)
+    dtype = np.dtype(dtype)
+    if padded and dtype.kind in "iu" and missing is None:
+        work = block.astype(np.float32 if dtype.itemsize <= 2 else np.float64)
+        work = np.pad(
+            work, ((0, 0), (top, bottom), (left, right)), constant_values=np.nan
+        )
+        out = reduce2x(work, method, fill=None)
+        return np.where(np.isnan(out), fill, out).astype(dtype)
+    if padded:
+        value = np.nan if dtype.kind == "f" else missing
+        block = np.pad(
+            block, ((0, 0), (top, bottom), (left, right)), constant_values=value
+        )
+    return reduce2x(block, method, fill=missing if dtype.kind in "iu" else None)
+
+
+def _offsets(fine: Level, coarse: Level) -> tuple[int, int]:
+    """Where the finer level's first cell lies in the coarser level's 2x grid: a coarser cell ``(i, j)`` covers the
+    finer cells ``(2 i + oy, 2 j + ox)`` and the next. Tile-aligned levels differ by whole tiles, a native level
+    by none."""
+    if coarse.z is None:
+        return 0, 0
+    return (2 * coarse.y0 - fine.y0) * TILE, (2 * coarse.x0 - fine.x0) * TILE
+
+
+def _coarser_unit(b: _Build, u: dict) -> tuple[int, int]:
+    """One unit of a coarser level: read the 2x window of the finer level, reduce it and write the chunks that hold data."""
+    from databricks.labs.gbx.zarr._write_plain import PlainSink, open_plain_array
+
+    name, v = u["level"], u["var"]
+    arr = b.arrays[(name, v)]
+    k = b.order.index(name)
+    fine_arr = b.arrays[(b.order[k - 1], v)]
+    fine = open_plain_array(b.root, fine_arr.meta)
+    oy, ox = _offsets(b.levels[b.order[k - 1]], b.levels[name])
+    (y0, y1), (x0, x1) = u["y"], u["x"]
+    fny, fnx = fine_arr.meta.shape[-2:]
+    fy0, fy1, fx0, fx1 = 2 * y0 + oy, 2 * y1 + oy, 2 * x0 + ox, 2 * x1 + ox
+    ry0, ry1, rx0, rx1 = max(fy0, 0), min(fy1, fny), max(fx0, 0), min(fx1, fnx)
+    if ry0 >= ry1 or rx0 >= rx1:
+        return 0, 0
+    pad = (ry0 - fy0, fy1 - ry1, rx0 - fx0, fx1 - rx1)
+    dtype = np.dtype(arr.meta.dtype).newbyteorder("=")
+    cells = (fy1 - fy0) * (fx1 - fx0)
+    batch = max(1, window_cells(arr.method, dtype, b.budget) // max(1, cells))
+    lead_ranges = [tuple(r) for r in u["lead"]]
+    sink = PlainSink(b.root, stream=True)
+    written, shards = 0, set()
+    try:
+        for lead_index, pos, rest in _leads(b, v, lead_ranges, batch):
+            first = lead_index(0)
+            n = len(pos) if pos is not None else 1
+            lo = first[:1] if first else ()
+            index = (
+                *(slice(a, a + n) for a in lo),
+                *(slice(i, i + 1) for i in first[1:]),
+                slice(ry0, ry1),
+                slice(rx0, rx1),
+            )
+            block = np.asarray(fine[index]).reshape(n, ry1 - ry0, rx1 - rx0)
+            out = _pad_cells(block, pad, arr.method, arr.missing, arr.fill, dtype)
+            w, s = _emit(sink, arr, lead_index, out, y0, x0)
+            written += w
+            shards |= s
+        sink.flush()
+    except BaseException:
+        sink.abort()
+        raise
+    return _objects(arr, written, shards), sink.bytes
+
+
+def _task(b: _Build, unit_fn):
+    """The function ``mapInArrow`` runs: each input row is one unit, as JSON; each output row its report."""
+
+    def run(batches):
+        for batch in batches:
+            for text in batch.column("unit").to_pylist():
+                u = json.loads(text)
+                objects, size = unit_fn(b, u)
+                yield pa.RecordBatch.from_pylist(
+                    [{"level": u["level"], "objects": objects, "bytes": size}],
+                    schema=_REPORT,
+                )
+
+    return run
+
+
+def _finest_task(b: _Build):
+    return _task(b, _finest_unit)
+
+
+def _coarser_task(b: _Build):
+    return _task(b, _coarser_unit)
+
+
+# --- the public function --------------------------------------------------------------
+
+
+def _source_info(plan, version_as_of) -> dict:
+    src = plan.src
+    tag = (
+        version_as_of[4:]
+        if isinstance(version_as_of, str) and version_as_of.startswith("tag:")
+        else None
+    )
+    return {
+        "kind": src.kind,
+        "table": src.table,
+        "version": None if src.snap is None else src.snap.version,
+        "tag": tag,
+        "path": src.root,
+    }
+
+
+def _build_of(plan, arrays, root: str, budget: int) -> _Build:
+    from databricks.labs.gbx.zarr._meta import NODE_DOCS
+
+    src = plan.src
+    read = {plan.paths[v]: src.arrays[plan.paths[v]] for v in plan.variables}
+    docs = {
+        k: src.metas[k]
+        for p in read
+        for k in (f"{p}/{d}" for d in (*NODE_DOCS, ".zattrs"))
+        if k in src.metas
+    }
+    reader = _read._TaskConfig(
+        kind=src.kind,
+        output="blocks",
+        root=src.root,
+        base_root=src.base_root,
+        docs=docs,
+        arrays=read,
+        axes={},
+        coords={},
+        labels={},
+        dim_coords={},
+        variables=tuple(read),
+        decode=True,
+        flag=plan.flag,
+        batch_bytes=1,
+    )
+    ydim, xdim = plan.dims[-2:]
+
+    def span(d):
+        pos = plan.positions[d]
+        rev = bool(len(pos) > 1 and pos[0] > pos[-1])
+        return int(pos.min()), int(pos.max()) + 1, rev
+
+    return _Build(
+        root=root,
+        dims=plan.dims,
+        lead={d: plan.positions[d] for d in plan.dims[:-2]},
+        ys=span(ydim),
+        xs=span(xdim),
+        src_crs=plan.src_crs,
+        src_transform=plan.src_transform,
+        src_shape=plan.src_shape,
+        native=plan.tms == "native",
+        levels={lv.name: lv for lv in plan.levels},
+        order=[lv.name for lv in plan.levels],
+        arrays=arrays,
+        src_dims={v: src.arrays[plan.paths[v]].dims for v in plan.variables},
+        reader=reader,
+        budget=budget,
+    )
+
+
+def _run_levels(spark, plan, b: _Build) -> tuple[int, int]:
+    """One Spark pass per level, finest first: ``(objects, bytes)`` written."""
+    from databricks.labs.gbx.zarr._access import bounded_closure
+    from databricks.labs.gbx.zarr._read import _work_frame
+
+    objects = size = 0
+    for i, name in enumerate(b.order):
+        units = _units(plan, b, i)
+        if not units:
+            continue
+        _LOG.info("pyramid level %s: %d task(s)", name, len(units))
+        if i == 0:
+            task, _ = bounded_closure(
+                spark,
+                plan.access,
+                lambda a: _finest_task(
+                    dataclasses.replace(
+                        b, reader=dataclasses.replace(b.reader, access=a)
+                    )
+                ),
+            )
+        else:
+            task = _coarser_task(dataclasses.replace(b, reader=None))
+        report = _work_frame(spark, units).mapInArrow(task, _REPORT_DDL).toArrow()
+        objects += int(sum(report.column("objects").to_pylist()))
+        size += int(sum(report.column("bytes").to_pylist()))
+    return objects, size
+
+
+def _check_empty(root: str) -> None:
+    """``to`` for a create must not exist, or be an empty directory (as every GeoBrix writer takes it)."""
+    from databricks.labs.gbx.zarr._write_plain import check_absent
+
+    check_absent(root)
+    if os.path.isdir(root) and os.listdir(root):
+        raise ZarrError(
+            f"{root} exists and is not empty, and a pyramid is built at a path that holds nothing",
+            fix="choose a new path, or empty the directory first",
+        )
+    if os.path.exists(root) and not os.path.isdir(root):
+        raise ZarrError(
+            f"{root} exists and is a file", fix="choose a path that does not exist"
+        )
+
+
+def gbx_zarr_pyramid(
+    spark,
+    source: str,
+    to: str,
+    *,
+    mode: str = "create",
+    source_type: str = "auto",
+    variables=None,
+    sel=None,
+    time=None,
+    retain=None,
+    tms: str = "WebMercatorQuad",
+    min_zoom: int = 0,
+    max_zoom: int | None = None,
+    levels: int | None = None,
+    resampling="average",
+    roles=None,
+    grid_crs=None,
+    wrap_longitude: bool | None = None,
+    shards=None,
+    codecs=None,
+    version_as_of=None,
+    timestamp_as_of=None,
+    access: str = "auto",
+    use_zarr_fill_value_as_mask: bool | None = None,
+) -> dict:
+    """Build a GeoZarr multiscale pyramid of a Zarr cube at ``to`` (since 0.6.2).
+
+    The finest level is the source warped to a tile matrix set (or the source grid itself for ``tms="native"``);
+    every coarser level is the 2x reduction of the one before it. The store is plain Zarr v3, 256 x 256 chunks
+    (one chunk is one web tile), sharded, with GeoZarr ``proj:``, ``spatial:`` and ``multiscales`` metadata, so
+    GDAL 3.13, QGIS and the web map clients that read GeoZarr open it directly. The root attribute ``gbx:cube``
+    describes the cube (its variables, dimensions and time steps) and ``gbx:tms`` the tile offsets of each level.
+    Chunks that hold only fill are not written.
+
+    Parameters:
+
+    - ``source``: a Zarr store path, or a GeoBrix store table (``source_type`` as for ``gbx_zarr_read``).
+      ``version_as_of`` and ``timestamp_as_of`` pin a table.
+    - ``to``: a path that does not exist or is an empty directory (``mode="create"``).
+    - ``variables``: the variables to build, all on one grid (default: every gridded variable).
+    - ``sel``, ``time``, ``retain``: pick cells of the non-spatial dimensions by label, the time steps through the
+      time rules of the tile series (``time``), and the latest steps to keep (``retain``).
+    - ``tms``: ``"WebMercatorQuad"`` (default), ``"WorldCRS84Quad"`` or ``"native"``. A tile matrix set takes
+      ``min_zoom`` and ``max_zoom`` (default: the smallest zoom no coarser than the source); ``"native"`` takes
+      ``levels``.
+    - ``resampling``: ``"average"`` (default), ``"nearest"``, ``"mode"``, ``"min"``, ``"max"``, ``"sum"`` or
+      ``"bilinear"`` (the warp only; coarser levels average), or a dict of variable to name. An integer variable
+      with ``nearest``, ``mode``, ``min`` or ``max`` keeps its dtype and fill; with ``average``, ``bilinear`` or
+      ``sum`` its levels are float32. CF ``flag_values`` categories take ``mode`` or ``nearest`` only.
+    - ``roles``: a dict of dimension to role, overriding the CF-derived roles.
+    - ``grid_crs``: the CRS of a grid whose store names none.
+    - ``shards``: ``None`` (computed, cut so a task fits its memory), ``False`` (one object per chunk) or a dict of
+      dimension to shard size. ``codecs``: a Zarr v3 codec chain for each chunk.
+    - ``access``, ``use_zarr_fill_value_as_mask``: as ``gbx_zarr_read``.
+
+    Returns a dict with ``path``, ``mode``, ``tms``, ``levels`` (level name to ``[rows, columns]``),
+    ``steps_written``, ``objects``, ``bytes``, ``source``, ``source_version`` (``None`` for a path) and
+    ``catalog_row`` (``None``).
+
+    Refuses, each with a ``Fix:``: a ``mode`` that is not ``create`` or ``append``; a ``to`` that is not empty;
+    an unknown ``tms``, or ``min_zoom``/``max_zoom``/``levels`` for the other kind; ``max_zoom`` finer than the
+    data; variables on different grids or CRS; a grid with no regular cells or no CRS; a ``resampling`` that is
+    unknown or that a categorical variable cannot take; ``time`` or ``retain`` with no time dimension.
+
+    A build writes files, so it runs in a notebook or a job and not in a SQL warehouse. A warehouse reads the
+    pyramid's files through the tables built over it.
+    """
+    if mode not in _MODES:
+        raise ValueError(
+            f"mode {mode!r} is not a pyramid mode. Fix: pass mode='create' or mode='append'."
+        )
+    if mode == "append":
+        raise ZarrUnsupported(
+            "mode='append' is not available for pyramids yet",
+            fix="build a new pyramid with mode='create' at a new path",
+        )
+    from databricks.labs.gbx.zarr._register import _local_root
+    from databricks.labs.gbx.zarr._write_plain import discard, write_documents
+
+    root = _local_root(to)
+    _check_empty(root)
+    plan = plan_pyramid(
+        spark,
+        source,
+        source_type=source_type,
+        variables=variables,
+        sel=sel,
+        time=time,
+        retain=retain,
+        tms=tms,
+        min_zoom=min_zoom,
+        max_zoom=max_zoom,
+        levels=levels,
+        resampling=resampling,
+        roles=roles,
+        grid_crs=grid_crs,
+        wrap_longitude=wrap_longitude,
+        version_as_of=version_as_of,
+        timestamp_as_of=timestamp_as_of,
+        access=access,
+        use_zarr_fill_value_as_mask=use_zarr_fill_value_as_mask,
+    )
+    budget = _read._budget_bytes()
+    arrays = _arrays(plan, shards, codecs, budget, _read._task_slots(spark))
+    coordinates = _coordinate_arrays(plan, root)
+    source_info = _source_info(plan, version_as_of)
+    existed = os.path.isdir(root)
+    written = [a.name for a in arrays.values()] + list(coordinates)
+    written += [lv.name for lv in plan.levels]
+    write_id = uuid.uuid4().hex
+    try:
+        from databricks.labs.gbx.zarr._export import _write_documents
+
+        # the array documents first: a task of a coarser level opens the finer level through its own
+        _write_documents(
+            root,
+            {
+                f"{a.name}/zarr.json": json.dumps(a.meta.doc).encode()
+                for a in arrays.values()
+            },
+            write_id,
+        )
+        objects, size = _run_levels(spark, plan, _build_of(plan, arrays, root, budget))
+        _write_coordinates(root, coordinates)
+        if _AFTER_OBJECTS is not None:
+            _AFTER_OBJECTS()
+        write_documents(
+            root, _documents_of(plan, arrays, coordinates, source_info, mode), write_id
+        )
+    except BaseException:
+        discard(root, written, remove_root=not existed)
+        raise
+    return {
+        "path": root,
+        "mode": mode,
+        "tms": plan.tms,
+        "levels": {lv.name: list(lv.shape) for lv in plan.levels},
+        "steps_written": len(plan.steps),
+        "objects": objects,
+        "bytes": size,
+        "source": source,
+        "source_version": source_info["version"],
+        "catalog_row": None,
+    }

@@ -285,3 +285,97 @@ def require_all(geozarr, skipped: dict[str, str]) -> None:
             f"geozarr=True but {sorted(skipped)} get no GeoZarr attributes ({why}). "
             "Fix: leave geozarr unset to write them where they apply."
         )
+
+
+# --- the pyramid's root: multiscales, the tile offsets and the cube descriptor ---------------------------
+
+
+def coarse_method(method: str) -> str:
+    """The name a coarser level is made with: ``bilinear`` is a warp-only method, so its coarser levels average."""
+    return "average" if method == "bilinear" else method
+
+
+def multiscales_attr(levels, resampling: dict[str, str]) -> dict:
+    """The root ``multiscales`` attribute of a pyramid: ``layout`` lists the levels finest first. The finest item has
+    no ``derived_from``; each other one is the 2x reduction of the item before it, and names the one method the
+    variables share (``average`` when they differ)."""
+    methods = {coarse_method(m) for m in resampling.values()}
+    method = next(iter(methods)) if len(methods) == 1 else "average"
+    layout = []
+    for i, lv in enumerate(levels):
+        item = {
+            "asset": lv.name,
+            "spatial:transform": list(lv.transform),
+            "spatial:shape": list(lv.shape),
+        }
+        if i > 0:
+            item["derived_from"] = levels[i - 1].name
+            item["transform"] = {"scale": [2.0, 2.0]}
+            item["resampling_method"] = method
+        layout.append(item)
+    return {"layout": layout}
+
+
+def cube_descriptor(plan, *, mode: str, source_info: dict) -> dict:
+    """The ``gbx:cube`` root attribute (``version`` 1): the data contract mapbase and the viewer read. ``source_info``
+    is ``{kind, table, version, tag, path}``; ``plan`` is the build's ``PyramidPlan``. ``lead`` and ``valid`` are
+    ``None`` until a forecast cube fills them."""
+    import datetime as dt
+
+    from databricks.labs.gbx import __version__
+    from databricks.labs.gbx.tiles import _time
+
+    variables = {}
+    for v in plan.variables:
+        attrs = plan.attrs.get(v, {})
+        variables[v] = {
+            "units": attrs.get("units"),
+            "long_name": attrs.get("long_name"),
+            "dtype": plan.dtypes[v],
+            "resampling": plan.resampling[v],
+        }
+    dimensions = []
+    for d in plan.dims[:-2]:
+        entry = {
+            "name": d,
+            "role": plan.roles[d],
+            "size": int(len(plan.positions[d])),
+            "kind": plan.kinds[d],
+        }
+        if d in plan.labels:
+            entry["values"] = plan.labels[d]
+        dimensions.append(entry)
+    return {
+        "version": 1,
+        "source": {
+            "kind": source_info["kind"],
+            "table": source_info.get("table"),
+            "version": source_info.get("version"),
+            "tag": source_info.get("tag"),
+            "path": source_info.get("path"),
+        },
+        "built": {
+            "at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "mode": mode,
+            "geobrix": __version__,
+            "tms": plan.tms,
+        },
+        "variables": variables,
+        "dimensions": dimensions,
+        "time": _time.time_block(plan.steps) if plan.steps else None,
+        "lead": None,
+        "valid": None,
+    }
+
+
+def root_attributes(plan, *, mode: str, source_info: dict) -> dict:
+    """The root group's attributes: the multiscales convention and layout, ``gbx:tms`` (the tile offsets of each
+    level) and ``gbx:cube`` (the descriptor)."""
+    from databricks.labs.gbx.zarr._tms import gbx_tms_attr
+
+    return {
+        "zarr_conventions": merge_conventions(None, ["multiscales"]),
+        "multiscales": multiscales_attr(plan.levels, plan.resampling),
+        "gbx:tms": gbx_tms_attr(plan.tms, plan.levels),
+        "gbx:cube": cube_descriptor(plan, mode=mode, source_info=source_info),
+    }

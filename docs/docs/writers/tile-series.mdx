@@ -82,7 +82,7 @@ A token names a step's archive or folder. It is the time in ISO 8601 basic form,
 
 A TIMESTAMP is cut in UTC and its token ends in `Z`, at hour and finer. A TIMESTAMP_NTZ and a DATE are cut as they stand, with no `Z`. Pass `timeFormat`, a Python `strftime` pattern, to name the files another way. A pattern that gives two steps one name is refused.
 
-The period is an ISO 8601 duration. Pass `period=` to declare it. Without it, GeoBrix infers it from the gaps between steps. Steps of 28 to 31 days infer `P1M`, and 365 or 366 days infer `P1Y`. A series with uneven gaps has no period. A declared period holds every value to it: 12:05 does not sit on `P1D`.
+The period is an ISO 8601 duration. Pass `period=` to declare it. Without it, GeoBrix infers it from the gaps between steps. Steps of 28 to 31 days infer `P1M`, and 365 or 366 days infer `P1Y`. A step that is a whole multiple infers a multiple, such as `P2Y`. A series whose gaps share no common step has no period. A declared period holds every value to it: 12:05 does not sit on `P1D`.
 
 The time column of a series is a DATE, TIMESTAMP or TIMESTAMP_NTZ. Cast any other type first. For an integer year, use `make_date(year, 1, 1)` with `P1Y`. The token is still `2024`.
 
@@ -323,7 +323,7 @@ Many maps keep one archive for each year, such as `imagery_2022.pmtiles`, and a 
 3. Read `series.json` in the app and list `time.tokens`. Build each URL from the root's `pmtiles` template.
 4. Leave the old archives in place until every client reads the root. Then remove them.
 
-The step archives sit in a folder named for the series, so they do not clash with the old files. A year that is missing gives a root with a gap, and the period is then `null`.
+The step archives sit in a folder named for the series, so they do not clash with the old files. A missing year keeps the period when the other gaps are multiples of it. Gaps that share no common step give a `null` period.
 
 ## Limits and refusals {#limits}
 

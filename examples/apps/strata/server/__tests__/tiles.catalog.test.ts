@@ -5,6 +5,7 @@ import { batching } from "../tiles/batcher";
 import { readTileTargets, tileTargets } from "../tiles/catalog";
 import { LakebaseTileReader } from "../tiles/lakebaseTiles";
 import { StatementEngine } from "../tiles/engines";
+import { TILESET_TYPES } from "../routes/strata";
 import type { EngineTile } from "../tiles/types";
 import { Binary, Table, tableToIPC, vectorFromArray, makeVector } from "apache-arrow";
 
@@ -51,6 +52,16 @@ describe("the catalog the engines read from", () => {
     const t = tileTargets({ tilesets: { a: { ...ok, time: "2018-01-01", token: "2018" }, b: { ...ok, time: 2018 }, c: { ...ok, time: "2018-13-45x" }, d: { ...ok, time: "2018-01-01", token: "../x" } } });
     expect([...t.keys()]).toEqual(["a", "b"]);
     expect(t.get("a")).toMatchObject({ timeCol: "vintage", time: "2018-01-01", token: "2018" });
+  });
+
+  test("a tileset that is a path component in the series folder must be a plain lower-case name", () => {
+    const ok = { type: "webp", table: "t", time_col: "vintage", time: "2018-01-01", token: "2018" };
+    const t = tileTargets({ tilesets: { a: { ...ok, tileset: "naip_lease_a" }, b: { ...ok, tileset: "../etc" }, c: { ...ok, tileset: "A/b" }, d: { ...ok, tileset: "x.y" } } });
+    expect([...t.keys()]).toEqual(["a"]);
+  });
+
+  test("the server's type of every tileset is the catalog's, so a row added to one is not forgotten in the other", () => {
+    for (const [name, t] of targets) expect(TILESET_TYPES[name], name).toBe(t.type);
   });
 
   test("a row that is not usable is left out, so that tileset reads through the view; a missing file is null", () => {

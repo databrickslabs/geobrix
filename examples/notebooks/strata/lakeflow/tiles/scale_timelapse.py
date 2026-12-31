@@ -64,6 +64,19 @@ def paths(c):
     return {"raw": f"{root}/raw/scale/timelapse", "cogs": f"{root}/cogs/scale/timelapse", "tiles": f"{root}/tiles"}
 
 
+class Phases:
+    """The wall time of each phase of a step, one `TIMING <phase>: <s>s (<total>s since the step began)` line each, so a run shows where its time went."""
+
+    def __init__(self, clock=time.time):
+        self.clock, self.t0 = clock, clock()
+        self.last = self.t0
+
+    def lap(self, name):
+        now = self.clock()
+        say(f"TIMING {name}: {now - self.last:.0f}s ({now - self.t0:.0f}s since the step began)")
+        self.last = now
+
+
 def with_vintage(frame):
     """The frame with its integer `year` replaced by the DATE `vintage`, the first of January of that year (`P1Y` steps, and the token is the year)."""
     from pyspark.sql import functions as F
@@ -196,6 +209,7 @@ def tiles(spark, c):
     from pyspark.sql import functions as F
     from tiles import _raster as T
 
+    phases = Phases()
     p = paths(c)
     os.makedirs(p["cogs"], exist_ok=True)
     os.makedirs(p["tiles"], exist_ok=True)
@@ -223,23 +237,29 @@ def tiles(spark, c):
         frame = with_vintage(frame)
         meta = {"name": TILESET, "description": "NAIP aerial imagery of every Texas flight 2012-2024 over the hero lease's window, one slice a year",
                 "attribution": "USDA Farm Production and Conservation Business Center, NAIP"}  # fmt: skip
+        phases.lap("plan (the slices, the pyramid jobs of every year)")
+
         def write(df):
             return gbx_tiles_write(df, table, mode="overwrite", time_col=VINTAGE_COL, tileset_col="tileset", payload_col="bytes",
                                    tile_type="webp", metadata=meta)  # fmt: skip
 
         done = T.render_then_write(spark, frame.withColumn("tileset", F.lit(TILESET)), f"{table}_render", write)
         say(f"RENDER {done.tiles:,} tiles in {done.render_s:.0f}s ({done.render_s_per_tile:.3f} s/tile); WRITE {done.write_s:.0f}s")
+        phases.lap("render and write")
         counts = {r["year"]: r["n"] for r in spark.table(table).groupBy(F.year(VINTAGE_COL).alias("year")).agg(F.count("*").alias("n")).collect()}
         say(f"TILES {TILESET}: {sum(counts.values()):,} WebP tiles z{ZOOMS[0]}-{ZOOMS[1]} in {table}, per year {dict(sorted(counts.items()))}")
+        phases.lap("counts")
         root = f"{p['tiles']}/{TILESET}"
         t0 = time.time()
         gbx_tiles_to_pmtiles(spark, table, root, time="all", tileset=TILESET, metadata=meta)
         export_s = time.time() - t0
+        phases.lap("series export")
         got = series_summary(root)
         say(f"SERIES {root}/series.json: {len(got['tokens'])} steps {got['tokens']}, period {got['period']}, unit {got['unit']}")
         say(f"SERIES export {export_s:.0f}s for {len(got['tokens'])} steps in one write ({export_s / len(got['tokens']):.1f} s a step); "
             f"bytes per step {', '.join(f'{k} {v / 1e6:.1f} MB' for k, v in got['bytes'].items())}")
         T.publish_tiles_view(spark, c["catalog"], c["schema"])  # the view `tiles` reads this table too, a tileset for each year
+        phases.lap("view publish")
         return counts
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

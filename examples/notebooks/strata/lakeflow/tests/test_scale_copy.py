@@ -112,6 +112,74 @@ def test_the_scale_archives_are_the_tile_catalog_tilesets_whose_table_is_a_scale
     assert sc.parse_args(base + ["--steps", "archives", "--from-volume", "c.s.v", "--archive-names", "naip_aoi_s"]).archive_names == ["naip_aoi_s"]
 
 
+class _Vol:
+    """One side of the copy: an in-memory Volume with the three Files API calls the archives step makes."""
+
+    def __init__(self, files=None):
+        self.files = dict(files or {})
+        self.dirs = []
+        outer = self
+
+        class Files:
+            def download(self, path):
+                import io
+
+                if path not in outer.files:
+                    raise FileNotFoundError(path)
+                return type("R", (), {"contents": io.BytesIO(outer.files[path])})()
+
+            def upload(self, path, fh, overwrite=False):
+                outer.files[path] = fh.read()
+
+            def create_directory(self, path):
+                outer.dirs.append(path)
+
+        self.w = type("W", (), {"files": Files()})()
+
+
+ROOT = b'{"time": {"tokens": ["2012", "2014"], "unit": "year"}}'
+
+
+def _catalog():
+    import json
+
+    return json.loads(open(sc.TILE_CATALOG).read())
+
+
+def test_the_timelapse_is_one_series_unit_and_every_other_archive_a_flat_one():
+    flat, series = sc.archive_units(_catalog())
+    assert series == ["naip_lease_a"] and not any(n.startswith("naip_lease_a_") for n in flat)
+    assert {"naip_aoi_s", "change_aoi_s", "slope_aoi_s", "terrain_aoi_s"} <= set(flat)
+    # naming a flight or the series chooses the series; naming a flat tileset chooses it alone
+    assert sc.archive_units(_catalog(), ["naip_lease_a_2012"]) == ([], ["naip_lease_a"])
+    assert sc.archive_units(_catalog(), ["naip_lease_a", "naip_aoi_s"]) == (["naip_aoi_s"], ["naip_lease_a"])
+    with pytest.raises(SystemExit, match="Fix"):
+        sc.archive_units(_catalog(), ["nothing"])
+
+
+def test_a_series_is_its_steps_then_its_root_and_a_token_that_is_no_token_is_refused():
+    assert sc.series_files(ROOT.decode()) == ["2012.pmtiles", "2014.pmtiles", "series.json"]
+    for bad in ('{"time": {"tokens": ["../x"]}}', '{"time": {"tokens": []}}', "{}", "not json"):
+        with pytest.raises(SystemExit, match="Fix"):
+            sc.series_files(bad)
+
+
+def test_the_series_folder_is_copied_with_its_root_last_and_each_file_checked(tmp_path):
+    src = _Vol({"/Volumes/c/s/v/tiles/naip_lease_a/series.json": ROOT, "/Volumes/c/s/v/tiles/naip_lease_a/2012.pmtiles": b"a" * 10, "/Volumes/c/s/v/tiles/naip_lease_a/2014.pmtiles": b"b" * 7})
+    dst = _Vol()
+    assert sc.copy_series(src, dst, "c.s.v", "d.t.w", "naip_lease_a", str(tmp_path)) == []
+    assert list(dst.files) == ["/Volumes/d/t/w/tiles/naip_lease_a/2012.pmtiles", "/Volumes/d/t/w/tiles/naip_lease_a/2014.pmtiles", "/Volumes/d/t/w/tiles/naip_lease_a/series.json"]
+    assert dst.files["/Volumes/d/t/w/tiles/naip_lease_a/series.json"] == ROOT and dst.dirs == ["/Volumes/d/t/w/tiles/naip_lease_a"]
+
+
+def test_a_step_the_source_root_names_and_the_source_lacks_fails_before_the_target_changes(tmp_path):
+    src = _Vol({"/Volumes/c/s/v/tiles/naip_lease_a/series.json": ROOT, "/Volumes/c/s/v/tiles/naip_lease_a/2012.pmtiles": b"a"})
+    dst = _Vol()
+    with pytest.raises(SystemExit, match="Fix"):
+        sc.copy_series(src, dst, "c.s.v", "d.t.w", "naip_lease_a", str(tmp_path))
+    assert not any(k.endswith("series.json") for k in dst.files)  # the root is not there before its steps
+
+
 def test_a_tile_table_keeps_its_clustering_and_its_tile_properties_and_the_mark_comes_first():
     rows = [
         ["clusteringColumns", '[["tileset"],["tile_id"]]'],

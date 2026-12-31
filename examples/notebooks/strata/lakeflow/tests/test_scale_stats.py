@@ -219,6 +219,50 @@ def test_the_volume_rows_are_the_raw_sources_the_scale_folders_cogs_archives_and
     assert rows["cogs/change"]["files"] == 1 and rows["raw/scale/naip"]["asset_class"] == "raster"
 
 
+def _series_volume(tmp_path, with_legacy=True):
+    """A tiles folder with the tile series `naip_lease_a` (a root and two steps), the flat per-year archives it replaced, and one tileset of its own."""
+    import json
+
+    for tok, n in (("2012", 40), ("2014", 60)):
+        (tmp_path / "tiles" / "naip_lease_a").mkdir(parents=True, exist_ok=True)
+        _pmtiles(tmp_path / "tiles" / "naip_lease_a" / f"{tok}.pmtiles", int(tok) - 2000)
+        if with_legacy:
+            _pmtiles(tmp_path / "tiles" / f"naip_lease_a_{tok}.pmtiles", int(tok) - 2000)
+    (tmp_path / "tiles" / "naip_lease_a" / "series.json").write_text(json.dumps({"time": {"tokens": ["2012", "2014"], "unit": "year"}}))
+    _pmtiles(tmp_path / "tiles" / "slope.pmtiles", 5)
+    (tmp_path / "tiles" / "other").mkdir()
+    (tmp_path / "tiles" / "other" / "x.pmtiles").write_bytes(b"x")  # a folder with no series.json is no series
+    return tmp_path
+
+
+def test_the_volume_rows_count_the_steps_of_a_tile_series_as_archives(tmp_path):
+    rows = {r["object"]: r for r in X.volume_rows(str(_series_volume(tmp_path)), {}, NOW)}
+    for tok in ("2012", "2014"):
+        step = rows[f"tiles/naip_lease_a/{tok}.pmtiles"]
+        assert step["kind"] == "archive" and step["tiles"] == int(tok) - 2000 and step["source"] == "pmtiles_header" and step["bytes"] > 0
+    assert "tiles/other/x.pmtiles" not in rows and "tiles/naip_lease_a/series.json" not in rows
+    assert X.archive_tileset("tiles/naip_lease_a/2012.pmtiles") == "naip_lease_a_2012" and X.archive_tileset("tiles/slope.pmtiles") == "slope"
+
+
+def test_a_series_step_is_the_copy_of_the_tile_table_and_the_per_year_archive_it_replaced_is_legacy(tmp_path):
+    stats = X.volume_rows(str(_series_volume(tmp_path)), {}, NOW)
+    X.decide_counts(stats, {"naip_lease_a_2012": ("scale_tiles_timelapse", 606), "naip_lease_a_2014": ("scale_tiles_timelapse", 606), "slope": ("tiles_png", 5)})
+    by = {r["object"]: r for r in stats}
+    step, old = by["tiles/naip_lease_a/2012.pmtiles"], by["tiles/naip_lease_a_2012.pmtiles"]
+    assert step["rule"] == "tile_archive" and step["copy_of"] == "scale_tiles_timelapse" and step["counts_tiles"] == 0 and "606 rows" in step["note"]
+    assert old["rule"] == "legacy_archive" and old["copy_of"] == "tiles/naip_lease_a/2012.pmtiles" and old["counts_tiles"] == 0 and old["counts_rows"] == 0
+    assert "legacy" in old["note"] and "tiles/naip_lease_a/2012.pmtiles" in old["note"]
+    assert by["tiles/slope.pmtiles"]["rule"] == "tile_archive"  # an archive with no series is not legacy
+
+
+def test_a_per_year_archive_with_no_series_step_is_not_legacy(tmp_path):
+    stats = X.volume_rows(str(_series_volume(tmp_path, with_legacy=True)), {}, NOW)
+    stats = [r for r in stats if r["object"] != "tiles/naip_lease_a/2014.pmtiles"]  # the series lacks 2014: its flat archive is still the only one
+    X.decide_counts(stats, {"naip_lease_a_2012": ("scale_tiles_timelapse", 606), "naip_lease_a_2014": ("scale_tiles_timelapse", 606)})
+    by = {r["object"]: r for r in stats}
+    assert by["tiles/naip_lease_a_2012.pmtiles"]["rule"] == "legacy_archive" and by["tiles/naip_lease_a_2014.pmtiles"]["rule"] == "tile_archive"
+
+
 def test_a_raw_source_in_the_land_inventory_takes_the_inventory_bytes_and_notes_a_difference(tmp_path):
     rows = {r["object"]: r for r in X.volume_rows(str(_volume(tmp_path)), {"naip": 1500, "wells_tx": 301}, NOW)}
     assert rows["raw/naip"]["source"] == "inventory" and rows["raw/naip"]["note"] is None and rows["raw/naip"]["bytes"] == 1500
@@ -712,7 +756,7 @@ def test_the_copy_names_agree_with_what_the_serving_task_makes():
     for sync, spec in _serving.LAKEBASE_SOURCES.items():
         assert X.LAKEBASE_OF[sync] == X.SERVING_COPIES[spec["source"]], sync
     assert X.SERVING_COPIES[_serving.WELLS_H3] == X.SERVING_COPIES[_serving.WELLS_SLOPE] == X.SERVING_COPIES[_serving.WELLS_PROXIMITY] == "wells"
-    assert [n for n, _ in X.COUNT_RULES] == ["lakebase_sync", "tile_archive", "tile_table", "intermediate", "bronze", "raw_landing", "serving_copy", "lod_band", "pipeline_log",
+    assert [n for n, _ in X.COUNT_RULES] == ["lakebase_sync", "legacy_archive", "tile_archive", "tile_table", "intermediate", "bronze", "raw_landing", "serving_copy", "lod_band", "pipeline_log",
                                               "render", "raster_copies"]
     assert all(callable(f) and f.__doc__ for _, f in X.COUNT_RULES)  # each rule says what it counts and why
 

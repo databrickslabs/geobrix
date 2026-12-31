@@ -61,6 +61,17 @@ describe("the flights of the series root", () => {
     }
   });
 
+  test("the root is asked for with a time limit, so a slow Volume cannot hold the first paint", async () => {
+    let signal: AbortSignal | null | undefined;
+    const f = (async (_u: string, init?: RequestInit) => ((signal = init?.signal), new Response(JSON.stringify(root(["2012"]))))) as unknown as typeof fetch;
+    await loadFlightYears(f);
+    expect(signal).toBeInstanceOf(AbortSignal);
+    applyFlightYears(DEFAULT);
+    const never = ((_u: string, init?: RequestInit) => new Promise((_res, rej) => init?.signal?.addEventListener("abort", () => rej(new Error("aborted"))))) as unknown as typeof fetch;
+    expect(await loadFlightYears(never, 20)).toBeNull();
+    expect(FLIGHT_YEARS).toEqual(DEFAULT);
+  });
+
   test("the root is read once for the page", async () => {
     let calls = 0;
     const f = (async () => (calls++, new Response(JSON.stringify(root(["2012", "2014"]))))) as unknown as typeof fetch;

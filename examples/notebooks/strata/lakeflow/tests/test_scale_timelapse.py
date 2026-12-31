@@ -56,9 +56,17 @@ def test_the_series_root_names_every_step_and_the_period_the_writer_inferred(tmp
         S.series_summary(str(tmp_path))
 
 
-def test_hero_does_nothing(capsys):
-    assert S.main(["--step", "land", "--scale", "hero"]) == 0
-    assert "adds nothing" in capsys.readouterr().out
+def test_each_phase_of_the_tiles_step_prints_its_own_time_and_the_total_so_far(capsys):
+    ticks = iter([100.0, 112.4, 580.0, 583.1, 603.4])
+    ph = S.Phases(clock=lambda: next(ticks))
+    for name in ("plan", "render and write", "counts", "export"):
+        ph.lap(name)
+    assert capsys.readouterr().out.splitlines() == [
+        "TIMING plan: 12s (12s since the step began)",
+        "TIMING render and write: 468s (480s since the step began)",
+        "TIMING counts: 3s (483s since the step began)",
+        "TIMING export: 20s (503s since the step began)",
+    ]
 
 
 def test_the_parent_windows_are_read_at_the_finest_zoom_with_a_small_margin(tmp_path):

@@ -543,6 +543,7 @@ class FakePostgres:
         self.projects, self.synced, self.log, self.update_state = set(projects), dict.fromkeys(synced, "SYNCED_TABLE_ONLINE_NO_PENDING_UPDATE"), [], update_state
         self.lakebase_catalogs = {}
         self.cu = (0.5, 1.0)
+        self.keys = {}  # synced table -> its primary key columns, when the test says them
 
     def get_project(self, name):
         if name.split("/")[-1] not in self.projects:
@@ -583,10 +584,19 @@ class FakePostgres:
         key = name.split(".")[-1]
         if key not in self.synced:
             raise NotFound(name)
-        return Obj(status=Obj(pipeline_id="pipe-1", detailed_state=self.synced[key]))
+        spec = Obj(primary_key_columns=self.keys[key]) if key in self.keys else None
+        return Obj(spec=spec, status=Obj(pipeline_id="pipe-1", detailed_state=self.synced[key]))
+
+    def delete_synced_table(self, name):
+        key = name.split(".")[-1]
+        self.log.append(f"delete_synced {key} {name}")
+        del self.synced[key]
+        self.keys.pop(key, None)
+        return Op(self.log, "delete")
 
     def create_synced_table(self, table, synced_table_id):
         key = synced_table_id.split(".")[-1]
+        self.keys[key] = list(table.spec.primary_key_columns)
         self.log.append(f"create_synced {key} existing={table.spec.existing_pipeline_id} new={table.spec.new_pipeline_spec is not None} src={table.spec.source_table_full_name} pk={table.spec.primary_key_columns}")
         self.synced[key] = "SYNCED_TABLE_ONLINE_NO_PENDING_UPDATE"
 
@@ -1697,6 +1707,34 @@ def test_the_tile_tables_the_workspace_has_are_synced_in_a_pipeline_of_their_own
     # the tables the workspace lacks are skipped, and the log says which and why
     skipped = [m for m in logs if "skipped" in m]
     assert len(skipped) == len(S.LAKEBASE_TILE_SOURCES) - 4 and all("the workspace has no table cat.sch." in m for m in skipped)
+
+
+def test_a_synced_table_with_another_key_than_the_source_now_has_is_dropped_and_made_again_alone(sdk_models):
+    """The timelapse table was keyed (tileset, year, tile_id) and is now (tileset, vintage, tile_id): its synced table cannot be updated, so only that table is replaced."""
+    logs = []
+    w = FakeWorkspace(projects=["strata"], synced=["tiles_mvt_sync", "scale_tiles_timelapse_sync"], tables=["tiles_mvt", "scale_tiles_timelapse"])
+    w.postgres.keys = {"tiles_mvt_sync": ["tileset", "tile_id"], "scale_tiles_timelapse_sync": ["tileset", "year", "tile_id"]}
+    lb = T.Lakebase(w, "strata", catalog="sch_lb", log=logs.append)
+    lb.ensure_project()
+    lb.resolve()
+    made = lb.ensure_synced(S, C, resync=False, timeout_s=5, sources=S.LAKEBASE_TILE_SOURCES, optional=True)
+    drops = [x for x in w.postgres.log if x.startswith("delete_synced")]
+    assert drops == ["delete_synced scale_tiles_timelapse_sync synced_tables/sch_lb.public.scale_tiles_timelapse_sync"]  # that table only; tiles_mvt_sync is untouched
+    creates = [x for x in w.postgres.log if x.startswith("create_synced")]
+    assert len(creates) == 1 and "src=cat.sch.scale_tiles_timelapse pk=['tileset', 'vintage', 'tile_id']" in creates[0] and "existing=pipe-1" in creates[0]
+    assert made[-1] == "scale_tiles_timelapse_sync" and w.updates == ["pipe-1"]  # the new table is loaded by one update
+    said = [m for m in logs if "scale_tiles_timelapse_sync" in m and "key" in m]
+    assert any("dropped" in m and "year" in m and "vintage" in m for m in said), said
+
+
+def test_a_synced_table_with_the_key_the_source_has_is_reused_and_one_whose_key_cannot_be_read_is_never_dropped(sdk_models):
+    w = FakeWorkspace(projects=["strata"], synced=["scale_tiles_timelapse_sync", "tiles_mvt_sync"], tables=["tiles_mvt", "scale_tiles_timelapse"])
+    w.postgres.keys = {"scale_tiles_timelapse_sync": ["tileset", "vintage", "tile_id"]}  # tiles_mvt_sync: the key is not on the object
+    lb = T.Lakebase(w, "strata", catalog="sch_lb", log=lambda m: None)
+    lb.ensure_project()
+    lb.resolve()
+    lb.ensure_synced(S, C, resync=False, timeout_s=5, sources=S.LAKEBASE_TILE_SOURCES, optional=True)
+    assert not [x for x in w.postgres.log if x.startswith(("delete_synced", "create_synced"))] and w.updates == []
 
 
 def test_tile_tables_that_are_there_are_not_copied_again(sdk_models):

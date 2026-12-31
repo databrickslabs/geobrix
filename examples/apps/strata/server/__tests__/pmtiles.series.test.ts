@@ -62,6 +62,17 @@ describe("a tile series on the Volume", () => {
     expect((await fetch(`${base}/api/pmtiles/naip_lease_a/2012.pmtiles`)).status).toBe(416);
   });
 
+  test("only the series the catalog names are served, and no more than a bounded number of files are kept", () => {
+    const { volume } = setup();
+    volume.allowSeries(["naip_lease_a"]);
+    expect(volume.seriesFile("naip_lease_a", "2012.pmtiles")).not.toBeNull();
+    expect(volume.seriesFile("other_series", "2012.pmtiles")).toBeNull();
+    expect(volume.seriesFile("naip_lease_a", "series.json")).toBe(volume.seriesFile("naip_lease_a", "series.json")); // kept, not made again
+    const open = PmtilesVolume.fromDir(mkdtempSync(path.join(tmpdir(), "series-")));
+    const made = Array.from({ length: 200 }, (_v, i) => open.seriesFile(`s${i}`, "series.json")).filter(Boolean);
+    expect(made.length).toBe(PmtilesVolume.MAX_SERIES_FILES);
+  });
+
   test("a series or step that is not there is a 404, and a path that is not a plain name is refused", async () => {
     const { base } = setup();
     expect((await fetch(`${base}/api/pmtiles/nothing/series.json`)).status).toBe(404);

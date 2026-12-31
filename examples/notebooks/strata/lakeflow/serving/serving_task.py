@@ -563,6 +563,19 @@ class Lakebase:
                 raise
             return None
 
+    @staticmethod
+    def key_of(synced):
+        """The primary key columns of a synced table as the API gives them, or None when the object does not say (it is then taken to be right)."""
+        cols = getattr(getattr(synced, "spec", None), "primary_key_columns", None)
+        return list(cols) if cols else None
+
+    def drop_synced(self, name):
+        """Delete one synced table (Postgres table, pipeline entry and Unity Catalog table); the pipeline stays while another synced table uses it."""
+        op = self.w.postgres.delete_synced_table(f"synced_tables/{self.catalog}.{self.pg_schema}.{name}")
+        wait = getattr(op, "wait", None)
+        if callable(wait):
+            wait()
+
     def table_exists(self, full_name):
         try:
             return bool(self.w.tables.exists(full_name).table_exists)
@@ -592,11 +605,16 @@ class Lakebase:
                 continue
             wanted.append(name)
             have = self.synced_table(name)
+            keys = meta["keys"] if "keys" in meta else [meta["key"]]
+            if have is not None and self.key_of(have) not in (None, keys):
+                # the key of the source changed (the timelapse's `year` became the DATE `vintage`): the table cannot be updated to it, so this one table is replaced
+                self.log(f"LAKEBASE synced table {name}: key {self.key_of(have)} is not the source's {keys}; dropped to be made again (the other synced tables are not touched)")
+                self.drop_synced(name)
+                have = None
             if have is not None:
                 pipeline = pipeline or have.status.pipeline_id
                 self.log(f"LAKEBASE synced table {name}: reused")
                 continue
-            keys = meta["keys"] if "keys" in meta else [meta["key"]]
             spec = SyncedTableSyncedTableSpec(
                 branch=self.branch, postgres_database=self.pg_database, primary_key_columns=keys,
                 scheduling_policy=Policy.SNAPSHOT, source_table_full_name=source,

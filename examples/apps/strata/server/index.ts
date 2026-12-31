@@ -144,6 +144,7 @@ createApp({
           : batching(new LakebaseTileReader({ pg, schema: CONFIG.lakebaseSchema, target: (tileset) => TILE_TARGETS?.get(tileset) }));
       }
       const volume = PmtilesVolume.fromVolume(workspaceAuth(), TILES_DIR, (t) => stepPath(TILE_TARGETS?.get(t), t));
+      volume.allowSeries([...(TILE_TARGETS?.values() ?? [])].filter((t) => t.timeCol).map((t) => t.tileset));
       registerStrataRoutes(app, { volume, engines, defaults: { strata_schema: CONFIG.schemaFqn } });
       registerEngineConnect(app, {
         cfg: CONFIG,

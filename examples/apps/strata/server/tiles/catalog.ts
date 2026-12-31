@@ -20,7 +20,10 @@ export interface TileTarget {
 
 const PLAIN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
-const TOKEN = /^[0-9]+(?:T[0-9.]+Z?)?$/;
+/** The token of a step in a tile series (`2018`, `20260601T12Z`): digits, then an optional time. */
+export const TOKEN = /^[0-9]+(?:T[0-9.]+Z?)?$/;
+/** A tileset, which names the folder of its series on the Volume. */
+const SERIES_NAME = /^[a-z0-9_]+$/;
 
 interface Entry {
   type?: unknown;
@@ -37,6 +40,7 @@ export function tileTargets(json: unknown): Map<string, TileTarget> {
   const sets = (json as { tilesets?: Record<string, Entry> } | null)?.tilesets ?? {};
   for (const [name, e] of Object.entries(sets)) {
     if (!isTileType(e.type) || typeof e.table !== "string" || !PLAIN.test(e.table)) continue;
+    if (e.tileset !== undefined && (typeof e.tileset !== "string" || !SERIES_NAME.test(e.tileset))) continue;
     const t: TileTarget = { table: e.table, tileset: typeof e.tileset === "string" ? e.tileset : name, type: e.type };
     if (e.time_col !== undefined) {
       const dated = typeof e.time === "string" && ISO_DATE.test(e.time) && !Number.isNaN(Date.parse(e.time));

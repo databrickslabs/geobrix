@@ -3,7 +3,7 @@ import path from "node:path";
 import { PMTiles, TileType as PmTileType, type RangeResponse, type Source } from "pmtiles";
 import { ArchiveMissing, CachedSource, etagOf, Limiter, type ArchiveVersion, type VersionedSource } from "./rangeCache.js";
 export { ArchiveMissing };
-import type { TileTarget } from "./catalog.js";
+import { TOKEN, type TileTarget } from "./catalog.js";
 import type { TilesetInfo, TileType, TileVolume } from "./types.js";
 import { appCaches } from "../cache/registry.js";
 
@@ -119,7 +119,6 @@ export function stepPath(target: TileTarget | undefined, tileset: string): strin
 }
 
 const SERIES = /^[a-z0-9_]+$/;
-const TOKEN = /^[0-9]+(?:T[0-9.]+Z?)?$/;
 
 /** A folder of `<tileset>.pmtiles` archives, one source per tileset, and the tile series in it (`<series>/series.json` and `<series>/<token>.pmtiles`). */
 export class PmtilesVolume implements TileVolume {
@@ -202,6 +201,14 @@ export class PmtilesVolume implements TileVolume {
 
   private sources = new Map<string, CachedSource>();
   private seriesSources = new Map<string, CachedSource>();
+  private series: Set<string> | null = null;
+  /** The most files of tile series this volume keeps a source for: the route is reachable with any plain name, so the table is bounded. */
+  static readonly MAX_SERIES_FILES = 64;
+
+  /** Serve only these series (the ones the tile catalog names). Without a call, any plain name is a series. */
+  allowSeries(names: Iterable<string>): void {
+    this.series = new Set(names);
+  }
   /** The source of a file below the tiles folder, when the volume has a folder (a series is read from it). */
   private at?: (rel: string) => Source;
 
@@ -210,12 +217,13 @@ export class PmtilesVolume implements TileVolume {
    * lower-case name, a token digits (with `T`, `.` and `Z` for a finer unit), the file one of the two.
    */
   seriesFile(series: string, file: string): CachedSource | null {
-    if (!this.at || !SERIES.test(series)) return null;
+    if (!this.at || !SERIES.test(series) || (this.series && !this.series.has(series))) return null;
     const m = /^(.+)\.pmtiles$/.exec(file);
     if (file !== "series.json" && !(m && TOKEN.test(m[1]))) return null;
     const key = `${series}/${file}`;
     const held = this.seriesSources.get(key);
     if (held) return held;
+    if (this.seriesSources.size >= PmtilesVolume.MAX_SERIES_FILES) return null;
     const cached = new CachedSource(this.at(key) as VersionedSource, { ttlMs: this.ttlMs, now: this.now });
     this.seriesSources.set(key, cached);
     return cached;

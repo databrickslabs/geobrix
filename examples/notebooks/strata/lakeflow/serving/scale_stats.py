@@ -315,12 +315,29 @@ def _rule_lakebase_sync(r, ctx):
     return {**NOT_COUNTED, "copy_of": LAKEBASE_OF.get(sync, sync.removesuffix(SYNC_SUFFIX))}
 
 
+SERIES_STEP = re.compile(r"^tiles/([a-z0-9_]+)/([0-9]+(?:T[0-9.]+Z?)?)\.pmtiles$")
+
+
+def archive_tileset(obj):
+    """The tileset an archive holds, as the tile view names it: `tiles/slope.pmtiles` is `slope`, and the step `tiles/naip_lease_a/2012.pmtiles` of a tile
+    series is `naip_lease_a_2012` (the series and its token)."""
+    m = SERIES_STEP.match(obj)
+    return f"{m.group(1)}_{m.group(2)}" if m else obj.rsplit("/", 1)[-1].removesuffix(".pmtiles")
+
+
+def _rule_legacy_archive(r, ctx):
+    """A per-year archive (`tiles/<series>_<token>.pmtiles`) that a tile series now holds as a step is legacy: it is kept for apps that still read it, and nothing of
+    it counts. An archive with no step in a series is the only copy and is not legacy."""
+    new = ctx["steps"].get(archive_tileset(r["object"])) if r["kind"] == "archive" and not SERIES_STEP.match(r["object"]) else None
+    return {**NOT_COUNTED, "copy_of": new} if new else None
+
+
 def _rule_tile_archive(r, ctx):
     """A PMTiles archive holds the tiles of a tileset that a Delta tile table holds as rows: the table counts, the archive is its copy.
     An archive of a tileset no tile table holds is the only copy, and counts."""
     if r["kind"] != "archive":
         return None
-    held = ctx["tilesets"].get(r["object"].rsplit("/", 1)[-1].removesuffix(".pmtiles"))
+    held = ctx["tilesets"].get(archive_tileset(r["object"]))
     if not held:
         return None
     return {**NOT_COUNTED, "copy_of": held[0]}
@@ -396,6 +413,7 @@ def _rule_raster_copies(r, ctx):
 # in this order: the first that answers decides
 COUNT_RULES = (
     ("lakebase_sync", _rule_lakebase_sync),
+    ("legacy_archive", _rule_legacy_archive),
     ("tile_archive", _rule_tile_archive),
     ("tile_table", _rule_tile_table),
     ("intermediate", _rule_intermediate),
@@ -413,7 +431,8 @@ def decide_counts(stats, tilesets=None):
     """Set `counts_rows`, `counts_tiles`, `copy_of` and `rule` of each `scale_stats` row by `COUNT_RULES`, and return the rows.
 
     `tilesets` is `{tileset: (tile table, tiles)}` of the Delta tile tables (`tile_sets`). A row no rule answers is a dataset of its own."""
-    ctx = {"tilesets": tilesets or {}, "tables": {r["object"] for r in stats if r["kind"] == "table" and r["storage"] == "delta"}}
+    steps = {archive_tileset(r["object"]): r["object"] for r in stats if r["kind"] == "archive" and SERIES_STEP.match(r["object"])}  # tileset -> its series step
+    ctx = {"tilesets": tilesets or {}, "steps": steps, "tables": {r["object"] for r in stats if r["kind"] == "table" and r["storage"] == "delta"}}
     for r in stats:
         for name, rule in COUNT_RULES:
             got = rule(r, ctx)
@@ -423,8 +442,10 @@ def decide_counts(stats, tilesets=None):
         else:
             r.update(COUNTED, copy_of=r.get("copy_of") if r["kind"] == "volume" else None, rule="dataset")
         if r["rule"] == "tile_archive":
-            held = ctx["tilesets"][r["object"].rsplit("/", 1)[-1].removesuffix(".pmtiles")]
+            held = ctx["tilesets"][archive_tileset(r["object"])]
             r["note"] = "; ".join(x for x in (r.get("note"), f"the tiles are those of `{held[0]}` ({held[1]:,} rows)") if x)
+        elif r["rule"] == "legacy_archive":
+            r["note"] = "; ".join(x for x in (r.get("note"), f"legacy: the tile series step `{r['copy_of']}` holds these tiles; kept for apps that still read this file") if x)
     return stats
 
 
@@ -933,7 +954,7 @@ def mark_copies(r, sources):
 
 
 def volume_rows(root, inv, now, cache=None, lister=None):
-    """The `scale_stats` rows of the Volume: `raw/<source>` (a source of the land inventory takes its bytes), `raw/scale/<folder>`, `cogs/*`, `tiles/*.pmtiles`, `replay`.
+    """The `scale_stats` rows of the Volume: `raw/<source>` (a source of the land inventory takes its bytes), `raw/scale/<folder>`, `cogs/*`, `tiles/*.pmtiles` and the steps of each tile series (`tiles/<series>/<token>.pmtiles`), `replay`.
 
     The raw folders come first, so a raster the COG folders hold again (the same name and pixels) is the COG's copy: its pixels are in `copy_pixels`."""
     out = []
@@ -990,6 +1011,11 @@ def volume_rows(root, inv, now, cache=None, lister=None):
             for name in _children(folder):
                 if keep is None or name.endswith(keep):
                     add(f"{top}/{name}")
+                elif top == "tiles" and os.path.isfile(os.path.join(folder, name, "series.json")):
+                    # a tile series: a folder of `<token>.pmtiles` steps and a `series.json` root; each step is an archive
+                    for step in _children(os.path.join(folder, name)):
+                        if step.endswith(".pmtiles"):
+                            add(f"tiles/{name}/{step}")
     if os.path.isdir(os.path.join(root, "replay")):
         add("replay")
     return out

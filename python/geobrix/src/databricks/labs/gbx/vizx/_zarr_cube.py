@@ -50,6 +50,7 @@ class CubeFrames:
 
     ``crop`` says where the cut to the data box came from: ``"recorded"`` (the pyramid's own extent), ``"measured"``
     (the cells with values at its coarsest level, for a pyramid that records none) or ``""`` (no cut).
+    ``total_frames`` is the frames of the selection before ``stride`` thinned them (0: not recorded).
     """
 
     frames: np.ndarray
@@ -61,6 +62,8 @@ class CubeFrames:
     step: float = 0.0
     offset: float = 0.0
     crop: str = ""
+    total_frames: int = 0
+    stride: int = 1
 
 
 _PRECISIONS = {"uint16": 2, "float32": 4}  # bytes a cell takes in the page
@@ -167,14 +170,14 @@ def _check_args(
             f"max_embed_mb must be a number above 0; got {max_embed_mb!r}.",
             "pass max_embed_mb=6, or leave it unset for the budget plot_interactive uses.",
         )
-    if (
+    if max_frames is not None and (
         not isinstance(max_frames, int)
         or isinstance(max_frames, bool)
         or max_frames < 1
     ):
         raise _fix(
-            f"max_frames must be a whole number of at least 1; got {max_frames!r}.",
-            "pass max_frames=48, or pin a dimension with sel= instead.",
+            f"max_frames must be a whole number of at least 1, or None; got {max_frames!r}.",
+            "pass max_frames=48 to cap the frames, or leave it unset for as many as fit the embed budget.",
         )
     if vmin is not None and vmax is not None and not vmin < vmax:
         raise _fix(
@@ -203,7 +206,7 @@ def zarr_cube_layer(
     level=None,
     sel=None,
     dims=None,
-    max_frames=48,
+    max_frames=None,
     cmap="viridis",
     vmin=None,
     vmax=None,
@@ -233,7 +236,10 @@ def zarr_cube_layer(
     is; a geographic or native level is warped to Web Mercator (nearest neighbour, so the values stay
     the store's). ``sel`` pins dimensions by label, as in ``gbx_zarr_read``. ``dims`` defaults to every
     dimension left with more than one label; a dimension with several labels and no slider is refused.
-    The frame count is the product of the slider lengths and must be at most ``max_frames`` (default 48).
+    The frame count is the product of the slider lengths. ``max_frames`` (since 0.6.2) caps it: unset (the default),
+    the embed budget is the only cap, so as many frames play as fit it, and the audit line says how many of how many
+    (``144 of 144 frames``, and the stride when one thins them); a number caps the frames below that, and a selection
+    with more is refused with a Fix.
 
     ``precision`` (since 0.6.2) is how the page holds the values. The default ``"uint16"`` embeds two bytes a
     cell: the values are cut in 65,534 steps between the lowest and the highest in the frames (one code is kept
@@ -250,8 +256,8 @@ def zarr_cube_layer(
     the budget a default ``plot_interactive`` uses (6 MB with the raised cell-output cap). The check is made
     before any cell is read, at the bytes of the chosen ``precision``: when more than one frame cannot fit even
     at the coarsest level, the call raises ``ValueError`` with a Fix (a ``stride`` that would fit, ``sel=``, or a
-    higher ``max_embed_mb``), so ``max_frames`` is in effect also capped by the budget (the error names how many
-    frames fit). A single frame is never refused: if it is over the budget, ``plot_interactive`` draws it as a
+    higher ``max_embed_mb``): the budget caps the frames whatever ``max_frames`` says, and the error names how many
+    frames fit. A single frame is never refused: if it is over the budget, ``plot_interactive`` draws it as a
     static map, and so does ``plot_static``. Pass the same ``max_embed_mb`` to ``plot_interactive``; a smaller one there draws the last
     frame as a static map instead. Above about 6 MB a page may exceed the cell-output cap of a Serverless notebook.
 
@@ -321,6 +327,8 @@ def zarr_cube_layer(
         step=step,
         offset=offset,
         crop=plan["crop"],
+        total_frames=plan["total_frames"],
+        stride=plan["stride"],
     )
     out = Layer(
         "zarr_cube",
@@ -335,12 +343,18 @@ def zarr_cube_layer(
 
 
 def audit_label(layer) -> str:
-    """``"<label> level <level>, <n> frames"``: what the audit line names the layer."""
+    """``"<label> level <level>, <n> of <total> frames"``: what the audit line names the layer.
+
+    ``total`` is the frames of the selection before a stride thinned them, so ``72 of 144 frames, stride 2`` says
+    how many play and why not all; the size follows from the audit line itself (``= 3.4MB``).
+    """
     cube = layer.data
-    note = (
-        ", data box measured at the coarsest level" if cube.crop == "measured" else ""
-    )
-    return f"{layer.label} level {cube.level}, {cube.frames.shape[0]} frames{note}"
+    n = cube.frames.shape[0]
+    count = f"{n} of {cube.total_frames}" if cube.total_frames else f"{n}"
+    note = f", stride {cube.stride}" if cube.stride > 1 else ""
+    if cube.crop == "measured":
+        note += ", data box measured at the coarsest level"
+    return f"{layer.label} level {cube.level}, {count} frames{note}"
 
 
 def _b64_len(n_bytes: int) -> int:
@@ -594,8 +608,11 @@ def _plan_read(
         int(np.prod([sizes[i] for i in sliders], dtype=np.int64)) if sliders else 1
     )
     time_len = sizes[meta.dims.index(time_dim)] if time_dim is not None else 0
+    # the frames of the selection before a stride thinned them
+    per = n_frames // max(time_len, 1) if time_dim is not None else n_frames
+    total_frames = per * whole_len if whole_len else n_frames
     names = [meta.dims[i] for i in sliders]
-    if n_frames > max_frames:
+    if max_frames is not None and n_frames > max_frames:
         raise ValueError(
             f"zarr_cube_layer: the selection gives {n_frames} frames, more than max_frames={max_frames}. "
             "Fix: pass stride= to thin the time axis, pin a dimension with sel=, or raise max_frames within the embed budget."
@@ -711,6 +728,8 @@ def _plan_read(
         "sel": sel,
         "isel": isel,
         "crop": crop_how,
+        "total_frames": total_frames,
+        "stride": stride,
         "geo": geo,
         "axes": axes[probe],
         "coords": coords,

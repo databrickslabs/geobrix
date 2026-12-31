@@ -847,7 +847,9 @@ def test_the_fit_counts_the_cut_shape_not_the_levels(spark_delta, pyramid24):
     assert layer.data.frames.shape[1] < 256 and layer.data.frames.shape[2] < 512
 
 
-def test_the_whole_storm_plays_at_the_finest_level_that_fits(spark_delta, tmp_path):
+def test_the_whole_storm_plays_at_the_finest_level_that_fits(
+    spark_delta, tmp_path, capsys
+):
     out = str(tmp_path / "ida.zarr")
     # the Ida cut: a full 0.25 degree box (no empty corner), 144 hours, the default pyramid z0 to z3
     gbx_zarr_pyramid(
@@ -855,18 +857,38 @@ def test_the_whole_storm_plays_at_the_finest_level_that_fits(spark_delta, tmp_pa
         str(H.era5_box_store(tmp_path / "s.zarr", hours=144, nan_box=False)),
         out,
     )
-    whole = vizx.zarr_cube_layer(
-        out, "mean_sea_level_pressure", max_frames=144, spark=spark_delta
-    )
-    # all 144 hours in one page, no stride, no level, no sel: level 2 is the finest that fits
+    # the plain call: no max_frames, sel, stride or level. All 144 hours in one page at the finest level that fits
+    whole = vizx.zarr_cube_layer(out, "mean_sea_level_pressure", spark=spark_delta)
     assert whole.data.frames.shape[0] == 144 and whole.data.level == "2"
     assert _maplibre.prepare_layers([whole], max_embed_mb=6)["mode"] == "interactive"
-    # the honest 0.25 degree level takes every other hour
+    capsys.readouterr()
+    vizx.plot_interactive(whole, dry_run=True)
+    line = capsys.readouterr().out
+    assert "level 2, 144 of 144 frames" in line and "embedding inline" in line
+    # the honest 0.25 degree level takes every other hour, and the audit line says why 72 play
     fine = vizx.zarr_cube_layer(
-        out, "mean_sea_level_pressure", stride=2, max_frames=72, spark=spark_delta
+        out, "mean_sea_level_pressure", stride=2, spark=spark_delta
     )
     assert fine.data.frames.shape[0] == 72 and fine.data.level == "3"
+    assert "72 of 144 frames, stride 2" in _zarr_cube.audit_label(fine)
     assert _maplibre.prepare_layers([fine], max_embed_mb=6)["mode"] == "interactive"
+    # a number still caps the frames
+    with pytest.raises(ValueError, match="144 frames.*max_frames=48.*Fix:"):
+        vizx.zarr_cube_layer(
+            out, "mean_sea_level_pressure", max_frames=48, spark=spark_delta
+        )
+
+
+def test_the_budget_caps_the_frames_when_max_frames_is_unset(spark_delta, pyramid24):
+    # no max_frames, but 24 float32 frames do not fit the page: refused, with how many do
+    with pytest.raises(ValueError, match=r"at most \d+ frames? fit.*Fix:.*stride="):
+        vizx.zarr_cube_layer(
+            pyramid24,
+            "mean_sea_level_pressure",
+            precision="float32",
+            max_embed_mb=0.1,
+            spark=spark_delta,
+        )
 
 
 def test_a_global_grid_keeps_every_column_and_the_page_spans_the_world(

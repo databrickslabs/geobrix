@@ -510,11 +510,15 @@ org.apache.commons:commons-lang3:jar:3.18.0                                     
 org.apache.commons:commons-lang3:jar:3.19.0                                                = noSig
 org.apache.commons:commons-lang3:jar:3.20.0                                                = noSig
 org.apache.commons:commons-lang3:jar:3.21.0                                                = 0xF4DD59C90148BDC52BEB90A4530AA5F25C25011F
+# 3.22.0 signed by Gary Gregory <ggregory@apache.org>, primary key F4DD59C9...5C25011F;
+# verified against https://downloads.apache.org/commons/KEYS (jar and pom .asc).
+org.apache.commons:commons-lang3:jar:3.22.0                                                = 0xF4DD59C90148BDC52BEB90A4530AA5F25C25011F
 org.apache.commons:commons-lang3:jar:3.8.1                                                 = noSig
 org.apache.commons:commons-lang3:pom:3.18.0                                                = noSig
 org.apache.commons:commons-lang3:pom:3.19.0                                                = noSig
 org.apache.commons:commons-lang3:pom:3.20.0                                                = noSig
 org.apache.commons:commons-lang3:pom:3.21.0                                                = 0xF4DD59C90148BDC52BEB90A4530AA5F25C25011F
+org.apache.commons:commons-lang3:pom:3.22.0                                                = 0xF4DD59C90148BDC52BEB90A4530AA5F25C25011F
 org.apache.commons:commons-lang3:pom:3.8.1                                                 = noSig
 org.apache.httpcomponents:httpclient:jar:4.0.2                                             = noSig
 org.apache.httpcomponents:httpclient:jar:4.5.14                                            = noSig

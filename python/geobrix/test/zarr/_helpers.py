@@ -17,6 +17,7 @@ import json
 
 import numpy as np
 import pyarrow as pa
+import rasterio
 
 
 def plan(
@@ -737,3 +738,84 @@ def forecast_store(path):
         (1, 1, 2, 2), "f4"
     )
     return path
+
+
+# --- a regional ERA5-like box (the pyramid tests' source) ---------------------------------
+
+ERA5_BOX_SHAPE = (80, 100)
+ERA5_BOX_TRANSFORM = (0.25, 0.0, -100.0, 0.0, -0.25, 35.0)
+ERA5_BOX_AFFINE = rasterio.Affine(*ERA5_BOX_TRANSFORM)
+
+
+def era5_box_store(path, hours=6, lon0=-100.0, nx=100):
+    """A plain v3 store over a 0.25 degree box of the Gulf of Mexico: ``mean_sea_level_pressure`` (float32)
+    over ``(time, latitude, longitude)``, ``hours`` hourly steps from 2021-08-26T00 and ``nx`` columns from
+    ``lon0``. Latitudes run north to south, centres ``34.875 .. 15.125``; longitude centres are
+    ``lon0 + 0.125 + 0.25 * i``. The value is ``100000 + 50 sin(lat) cos(lon) + 10 t`` (degrees), and rows 0-9
+    and columns 0-9 are NaN, so some web tiles are all fill.
+    """
+    import zarr
+
+    ny = ERA5_BOX_SHAPE[0]
+    g = zarr.open_group(str(path), mode="w", zarr_format=3)
+    t = g.create_array(
+        "time",
+        shape=(hours,),
+        chunks=(hours,),
+        dtype="i8",
+        dimension_names=("time",),
+        attributes={"units": "hours since 2021-08-26T00:00:00", "calendar": "standard"},
+    )
+    t[:] = np.arange(hours)
+    lat = 34.875 - 0.25 * np.arange(ny)
+    lon = lon0 + 0.125 + 0.25 * np.arange(nx)
+    for name, vals, units in (
+        ("latitude", lat, "degrees_north"),
+        ("longitude", lon, "degrees_east"),
+    ):
+        a = g.create_array(
+            name,
+            shape=vals.shape,
+            chunks=vals.shape,
+            dtype="f8",
+            dimension_names=(name,),
+            attributes={"units": units},
+        )
+        a[:] = vals
+    base = 100000.0 + 50.0 * np.outer(np.sin(np.radians(lat)), np.cos(np.radians(lon)))
+    data = base[None] + 10.0 * np.arange(hours)[:, None, None]
+    data[:, :10, :] = np.nan
+    data[:, :, :10] = np.nan
+    v = g.create_array(
+        "mean_sea_level_pressure",
+        shape=(hours, ny, nx),
+        chunks=(1, 40, min(nx, 50)),
+        dtype="f4",
+        fill_value=float("nan"),
+        dimension_names=("time", "latitude", "longitude"),
+    )
+    v[:] = data.astype("f4")
+    return path
+
+
+def meta_with(attrs=None, dtype="uint8", name="v", shape=(4, 4), dims=("y", "x")):
+    """An ``ArrayMeta`` of a minimal v3 array with attributes ``attrs``: for a test that reads an array's
+    metadata and never its cells."""
+    from databricks.labs.gbx.zarr import _meta
+
+    doc = {
+        "zarr_format": 3,
+        "node_type": "array",
+        "shape": list(shape),
+        "data_type": np.dtype(dtype).name,
+        "chunk_grid": {
+            "name": "regular",
+            "configuration": {"chunk_shape": list(shape)},
+        },
+        "chunk_key_encoding": {"name": "default"},
+        "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
+        "fill_value": 0,
+        "dimension_names": list(dims),
+        "attributes": dict(attrs or {}),
+    }
+    return _meta.parse_v3(name, doc)

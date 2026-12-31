@@ -790,17 +790,19 @@ def test_a_replace_that_stops_before_its_delete_is_refused_without_replace(
 ):
     """The record goes before the delete: the levels left are not taken as built by a call without replace."""
     gbx_tiles_build_overviews(spark, table, 2)
-    real = spark.sql
+    real = type(spark).sql
 
-    def sql(query, *args, **kwargs):
+    def sql(self, query, *args, **kwargs):
         if query.startswith(f"DELETE FROM {table}"):
             raise _Stop()
-        return real(query, *args, **kwargs)
+        return real(self, query, *args, **kwargs)
 
-    monkeypatch.setattr(spark, "sql", sql)
-    with pytest.raises(_Stop):
-        gbx_tiles_build_overviews(spark, table, 2, replace=True)
-    monkeypatch.setattr(spark, "sql", real)
+    # on the class, undone as the block ends: a patch of the shared session's own attribute would leave that attribute
+    # behind (monkeypatch puts the bound method back on the instance), hiding a later test's patch of the class
+    with monkeypatch.context() as m:
+        m.setattr(type(spark), "sql", sql)
+        with pytest.raises(_Stop):
+            gbx_tiles_build_overviews(spark, table, 2, replace=True)
     assert "gbx.tiles.overviews" not in props(spark, table)
     assert counts(spark, table) == {4: 16, 3: 4, 2: 1}
     with pytest.raises(TileTableError, match=r"zoom levels \[2, 3\]"):

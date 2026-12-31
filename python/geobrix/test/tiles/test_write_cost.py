@@ -37,6 +37,9 @@ def spy(spark_delta, monkeypatch):
         return real_sql(self, q, *a, **k)
 
     monkeypatch.setattr(type(spark_delta), "sql", sql)
+    if "sql" in vars(spark_delta):
+        # the session is shared by the directory: an attribute an earlier test left on it would hide the class's patch
+        monkeypatch.delattr(spark_delta, "sql")
     for name in ("collect", "count", "first"):
         real = getattr(DataFrame, name)
 

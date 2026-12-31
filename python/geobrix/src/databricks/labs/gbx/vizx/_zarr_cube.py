@@ -42,6 +42,11 @@ class CubeFrames:
     the EPSG:4326 ``[lon, lat]`` of the upper-left, upper-right, lower-right and lower-left corner, the order
     a MapLibre image source takes. ``dims`` is one ``{"name", "role", "values"}`` per slider, the values as
     text. ``level`` is the pyramid level shown and ``embed_bytes`` the base64 size of the frames in the page.
+
+    ``precision`` is how the page holds the values: ``"uint16"`` (the default) quantizes them between the
+    frames' lowest and highest finite value, in steps of ``step`` from ``offset`` (code 0 means no value), and
+    ``"float32"`` embeds them as they are (``step`` and ``offset`` are 0). A value read in the page is within
+    ``step / 2`` of the stored one.
     """
 
     frames: np.ndarray
@@ -49,21 +54,66 @@ class CubeFrames:
     dims: list = field(default_factory=list)
     level: str = "0"
     embed_bytes: int = 0
+    precision: str = "uint16"
+    step: float = 0.0
+    offset: float = 0.0
+
+
+_PRECISIONS = {"uint16": 2, "float32": 4}  # bytes a cell takes in the page
+_NO_VALUE = 0  # the uint16 code of a cell with no value
+_TOP_CODE = 65535  # codes 1..65535 hold values, so a range is cut in 65534 steps
+
+
+def quantize(frames: np.ndarray) -> tuple[np.ndarray, float, float]:
+    """``(codes, offset, step)``: ``frames`` as uint16 between their lowest and highest finite value (since 0.6.2).
+
+    A value ``v`` is code ``round((v - offset) / step) + 1``, so a code ``c`` reads back as
+    ``offset + (c - 1) * step`` within ``step / 2``; code 0 is a cell with no value (NaN or infinite). A
+    constant field has ``step`` 0 and every value is code 1: nothing is divided by it.
+    """
+    finite = np.isfinite(frames)
+    codes = np.full(frames.shape, _NO_VALUE, dtype=np.uint16)
+    if not finite.any():
+        return codes, 0.0, 0.0
+    lo = float(np.min(frames, where=finite, initial=np.inf))
+    hi = float(np.max(frames, where=finite, initial=-np.inf))
+    step = (hi - lo) / (_TOP_CODE - 1) if hi > lo else 0.0
+    for k in range(
+        frames.shape[0]
+    ):  # a frame at a time: no float64 copy of the whole cube
+        ok = finite[k]
+        if step > 0.0:
+            scaled = np.rint((frames[k][ok].astype(np.float64) - lo) / step)
+            codes[k][ok] = scaled.astype(np.uint16) + 1
+        else:
+            codes[k][ok] = 1
+    return codes, lo, step
+
+
+def dequantize(codes: np.ndarray, offset: float, step: float) -> np.ndarray:
+    """The values of ``quantize``'s codes as float64, NaN where a code is 0 (since 0.6.2)."""
+    out = offset + (codes.astype(np.float64) - 1.0) * step
+    out[codes == _NO_VALUE] = np.nan
+    return out
 
 
 # --- the level ---------------------------------------------------------------------------------------
 
 
 def pick_level(
-    levels: list[tuple[str, tuple[int, int]]], n_frames: int, budget_bytes: int
+    levels: list[tuple[str, tuple[int, int]]],
+    n_frames: int,
+    budget_bytes: int,
+    bytes_per_cell: int = 4,
 ) -> str:
-    """The finest level whose ``n_frames`` float32 frames fit ``budget_bytes``, else the coarsest (since 0.6.2).
+    """The finest level whose ``n_frames`` frames fit ``budget_bytes``, else the coarsest (since 0.6.2).
 
-    ``levels`` is ``(name, (ny, nx))`` per level, in any order.
+    ``levels`` is ``(name, (ny, nx))`` per level, in any order; a cell takes ``bytes_per_cell`` (4 for float32,
+    2 for uint16).
     """
     by_size = sorted(levels, key=lambda lv: lv[1][0] * lv[1][1], reverse=True)
     for name, (ny, nx) in by_size:
-        if n_frames * ny * nx * 4 <= budget_bytes:
+        if n_frames * ny * nx * bytes_per_cell <= budget_bytes:
             return name
     return by_size[-1][0]
 
@@ -91,7 +141,19 @@ def _fix(message: str, fix: str) -> ValueError:
     return ValueError(f"zarr_cube_layer: {message} Fix: {fix}")
 
 
-def _check_args(max_frames, vmin, vmax, dims, max_embed_mb=None) -> None:
+def _check_args(
+    max_frames, vmin, vmax, dims, max_embed_mb=None, precision="uint16", stride=1
+) -> None:
+    if precision not in _PRECISIONS:
+        raise _fix(
+            f"precision must be 'uint16' or 'float32'; got {precision!r}.",
+            "pass precision='uint16' (2 bytes a value, the default) or precision='float32' (exact values).",
+        )
+    if not isinstance(stride, int) or isinstance(stride, bool) or stride < 1:
+        raise _fix(
+            f"stride must be a whole number of at least 1; got {stride!r}.",
+            "pass stride=1 for every frame, or stride=3 for every third.",
+        )
     if max_embed_mb is not None and not (
         isinstance(max_embed_mb, (int, float))
         and not isinstance(max_embed_mb, bool)
@@ -144,6 +206,8 @@ def zarr_cube_layer(
     opacity=None,
     label=None,
     max_embed_mb=None,
+    precision="uint16",
+    stride=1,
     spark=None,
 ):
     """A Zarr cube as a map layer with a slider per dimension, for ``plot_interactive`` (since 0.6.2).
@@ -161,11 +225,24 @@ def zarr_cube_layer(
     dimension left with more than one label; a dimension with several labels and no slider is refused.
     The frame count is the product of the slider lengths and must be at most ``max_frames`` (default 48).
 
+    ``precision`` (since 0.6.2) is how the page holds the values. The default ``"uint16"`` embeds two bytes a
+    cell: the values are cut in 65,534 steps between the lowest and the highest in the frames (one code is kept
+    for no value), the page shows the value read back and, beside it, the largest error, half a step (for example
+    ``100110 ±0.0015``). ``"float32"`` embeds the stored values, twice the bytes. The colour scale, ``vmin`` and
+    ``vmax``, is worked out on the stored values and is the same in both modes.
+
+    ``stride`` (since 0.6.2) keeps every ``stride``-th frame of the time axis (the ``init`` dimension of a forecast
+    cube, else ``time``: the one the play button runs), counting from the first one the selection leaves. The other
+    frames are not read. Use it to play a long range inside the embed budget; it is refused when the cube has no
+    time axis.
+
     ``max_embed_mb`` (since 0.6.2) is the size the page may have, as in ``pmtiles_series_layer``; unset, it is
     the budget a default ``plot_interactive`` uses (6 MB with the raised cell-output cap). The check is made
-    before any cell is read: when the frames cannot fit even at the coarsest level, the call raises
-    ``ValueError`` with a Fix, so ``max_frames`` is in effect also capped by the budget (the error names how
-    many frames fit). Pass the same ``max_embed_mb`` to ``plot_interactive``; a smaller one there draws the last
+    before any cell is read, at the bytes of the chosen ``precision``: when more than one frame cannot fit even
+    at the coarsest level, the call raises ``ValueError`` with a Fix (a ``stride`` that would fit, ``sel=``, or a
+    higher ``max_embed_mb``), so ``max_frames`` is in effect also capped by the budget (the error names how many
+    frames fit). A single frame is never refused: if it is over the budget, ``plot_interactive`` draws it as a
+    static map, and so does ``plot_static``. Pass the same ``max_embed_mb`` to ``plot_interactive``; a smaller one there draws the last
     frame as a static map instead. Above about 6 MB a page may exceed the cell-output cap of a Serverless notebook.
 
     The play button is on the cube's time axis: the ``init`` dimension of a forecast cube (the run), else the
@@ -184,12 +261,14 @@ def zarr_cube_layer(
     from databricks.labs.gbx.vizx._layers import Layer
     from databricks.labs.gbx.zarr import _read as R
 
-    _check_args(max_frames, vmin, vmax, dims, max_embed_mb)
+    _check_args(max_frames, vmin, vmax, dims, max_embed_mb, precision, stride)
     budget_mb = _embed_budget_mb(max_embed_mb)
     spark = spark if spark is not None else _session()
     src = R._open_source(spark, path, R.classify_source(str(path)), None, None)
-    plan = _plan_read(src, variable, level, sel, dims, max_frames, budget_mb)
-    frames = _read_frames(spark, str(path), variable, plan, sel)
+    plan = _plan_read(
+        src, variable, level, sel, dims, max_frames, budget_mb, precision, stride
+    )
+    frames = _read_frames(spark, str(path), variable, plan)
     frames, bounds = _on_web_mercator(frames, plan)
     corners = _corners_of(bounds)
     if not np.isfinite(frames).any():
@@ -209,13 +288,18 @@ def zarr_cube_layer(
             f"vmin must be below vmax; got vmin={vmin!r}, vmax={vmax!r}.",
             f"pass a vmin below {vmax:g} or a vmax above {vmin:g}.",
         )
-    embed = _b64_len(frames.nbytes)
+    step = offset = 0.0
+    if precision == "uint16":
+        _, offset, step = quantize(frames)
     cube = CubeFrames(
         frames=frames,
         corners=corners,
         dims=plan["sliders"],
         level=plan["level"],
-        embed_bytes=embed,
+        embed_bytes=_b64_len(frames.size * _PRECISIONS[precision]),
+        precision=precision,
+        step=step,
+        offset=offset,
     )
     out = Layer(
         "zarr_cube",
@@ -271,7 +355,7 @@ def _array_of(src, variable: str, level) -> str:
     return R._choose_variables([variable], src, level=level)[0]
 
 
-def _level_shape(src, variable, lv, sel, cut) -> tuple[int, int]:
+def _level_shape(src, variable, lv, sel, isel, cut) -> tuple[int, int]:
     """``(ny, nx)`` of level ``lv`` under ``sel``: the level's own shape, or, when ``sel`` cuts the spatial
     axes, the cells the cut selects (a cut region is smaller than its level)."""
     from databricks.labs.gbx.zarr import _read as R
@@ -280,29 +364,68 @@ def _level_shape(src, variable, lv, sel, cut) -> tuple[int, int]:
     g = _array_geometry(src, path)
     if cut:
         sizes = [
-            a.size for a in R._resolve_axes(src, [path], sel, None, True, None)[3][path]
+            a.size for a in R._resolve_axes(src, [path], sel, isel, True, None)[3][path]
         ]
         return sizes[g["yi"]], sizes[g["xi"]]
     return g["meta"].shape[g["yi"]], g["meta"].shape[g["xi"]]
 
 
-def _refuse_unfit(variable, n_frames, shape, budget_mb, where) -> ValueError:
-    """The refusal of frames that cannot fit the embed budget, raised before any cell is read."""
+def _plural(n: int, word: str = "frame") -> str:
+    return f"{n} {word}{'s' if n != 1 else ''}"
+
+
+def _refuse_unfit(
+    variable, n_frames, shape, budget_mb, where, precision, time_len, whole_len
+) -> ValueError:
+    """The refusal of frames (more than one) that cannot fit the embed budget, raised before any cell is read.
+
+    ``time_len`` is the steps of the time axis left after any stride (0 if the cube has none) and ``whole_len``
+    the steps before it: the refusal names the stride, counted over ``whole_len``, that would make them fit.
+    """
     ny, nx = shape
-    fit = _frame_budget_bytes(budget_mb) // max(ny * nx * 4, 1)
-    return _fix(
-        f"{n_frames} frames of {variable!r} at {ny} x {nx} cells ({where}) are "
-        f"{n_frames * ny * nx * 4 / 1_048_576:,.1f} MiB as float32, more than fits the {budget_mb:g} MB embed "
-        f"budget (at most {fit} frame{'s' if fit != 1 else ''} fit).",
-        "pin a dimension or cut a region with sel= (so that at most "
-        f"{fit} frame{'s' if fit != 1 else ''} are left), or pass a higher max_embed_mb.",
+    bpc = _PRECISIONS[precision]
+    fit = _frame_budget_bytes(budget_mb) // max(ny * nx * bpc, 1)
+    size = n_frames * ny * nx * bpc / 1_048_576
+    message = (
+        f"{_plural(n_frames)} of {variable!r} at {ny} x {nx} cells ({where}) are {size:,.1f} MiB as {precision}, "
+        f"more than fits the {budget_mb:g} MB embed budget"
     )
+    if fit < 1:
+        return _fix(
+            message + " (not even one frame fits).",
+            "cut a region with sel= so a frame is smaller, or pass a higher max_embed_mb; one frame "
+            "(pin every dimension with sel=) is drawn as a static map by plot_static or plot_interactive.",
+        )
+    hints = []
+    per = n_frames // time_len if time_len > 1 else 0
+    if per and fit >= per:
+        k = -(-whole_len // (fit // per))  # the smallest stride whose frames fit
+        hints.append(f"pass stride={k} (one step of the time axis in {k})")
+    hints.append(
+        f"pin a dimension or cut a region with sel= (so that at most {_plural(fit)} are left)"
+    )
+    if precision == "float32":
+        hints.append("use precision='uint16' (half the bytes)")
+    hints.append("pass a higher max_embed_mb")
+    return _fix(message + f" (at most {_plural(fit)} fit).", ", or ".join(hints) + ".")
 
 
-def _plan_read(src, variable, level, sel, dims, max_frames, budget_mb) -> dict:
+def _play_dim(meta, sliders, roles):
+    """The name of the time axis among the sliders (``init`` before ``time``: the one the play button runs), or ``None``."""
+    for role in ("init", "time"):
+        for i in sliders:
+            if roles.get(meta.dims[i]) == role:
+                return meta.dims[i]
+    return None
+
+
+def _plan_read(
+    src, variable, level, sel, dims, max_frames, budget_mb, precision="uint16", stride=1
+) -> dict:
     """Everything the read needs, decided on the driver from documents and coordinates alone: the level, the
-    selection per dimension, the sliders and the frame count. Every refusal, the frame cap and the embed
-    budget among them, is raised here, before any cell is read."""
+    selection per dimension (``stride`` applied to the time axis, so skipped frames are never read), the sliders
+    and the frame count. Every refusal, the frame cap and the embed budget among them, is raised here, before
+    any cell is read."""
     from databricks.labs.gbx.zarr import _read as R
 
     ms = R.multiscales_of(src)
@@ -312,30 +435,62 @@ def _plan_read(src, variable, level, sel, dims, max_frames, budget_mb) -> dict:
     probe_level = chosen if chosen is not None else finest
     probe = _array_of(src, variable, probe_level)
     geo = _array_geometry(src, probe)
+    meta = geo["meta"]
+    isel = None
     dim_coords, _, coords, axes = R._resolve_axes(src, [probe], sel, None, True, None)
     sizes = [a.size for a in axes[probe]]
     sliders, other = _slider_dims(geo, sizes, dims)
+    roles = _roles(src, meta, geo, probe)
+    time_dim = _play_dim(meta, sliders, roles)
+    whole_len = sizes[meta.dims.index(time_dim)] if time_dim is not None else 0
+    if stride > 1:
+        if time_dim is None:
+            raise _fix(
+                f"stride={stride} thins the time axis, and {variable!r} has no time or init slider "
+                "left to thin.",
+                "drop stride, or leave a time or init dimension with more than one label in the selection.",
+            )
+        ti = meta.dims.index(time_dim)
+        kept = [k for s0, e0 in axes[probe][ti].ranges for k in range(s0, e0)][::stride]
+        # the thinned axis is given by position, so the others keep their labels and the rest is never read
+        sel = {k: v for k, v in (sel or {}).items() if k != time_dim} or None
+        isel = {time_dim: kept}
+        dim_coords, _, coords, axes = R._resolve_axes(
+            src, [probe], sel, isel, True, None
+        )
+        sizes = [a.size for a in axes[probe]]
+        sliders, other = _slider_dims(geo, sizes, dims)
+        time_dim = _play_dim(meta, sliders, roles)
     n_frames = (
         int(np.prod([sizes[i] for i in sliders], dtype=np.int64)) if sliders else 1
     )
-    names = [geo["meta"].dims[i] for i in sliders]
+    time_len = sizes[meta.dims.index(time_dim)] if time_dim is not None else 0
+    names = [meta.dims[i] for i in sliders]
     if n_frames > max_frames:
         raise ValueError(
             f"zarr_cube_layer: the selection gives {n_frames} frames, more than max_frames={max_frames}. "
-            "Fix: pin a dimension with sel=, or raise max_frames within the embed budget."
+            "Fix: pass stride= to thin the time axis, pin a dimension with sel=, or raise max_frames within the embed budget."
         )
     frame_budget = _frame_budget_bytes(budget_mb)
+    bpc = _PRECISIONS[precision]
+    # more than one frame that cannot fit is refused; a single frame is drawn as a static map instead
+    refuse = n_frames > 1
     if ms is not None:
         cut = any(
-            d in (sel or {})
-            for d in (geo["meta"].dims[geo["yi"]], geo["meta"].dims[geo["xi"]])
+            d in (sel or {}) or d in (isel or {})
+            for d in (meta.dims[geo["yi"]], meta.dims[geo["xi"]])
         )
         if level is None:
             shapes = [
-                (lv, _level_shape(src, variable, lv, sel, cut)) for lv in ms.levels
+                (lv, _level_shape(src, variable, lv, sel, isel, cut))
+                for lv in ms.levels
             ]
-            coarsest = min(shapes, key=lambda x: x[1][0] * x[1][1])
-            if n_frames * coarsest[1][0] * coarsest[1][1] * 4 > frame_budget:
+            # of equal size, the last: the pyramid lists its levels finest first
+            coarsest = min(reversed(shapes), key=lambda x: x[1][0] * x[1][1])
+            if (
+                refuse
+                and n_frames * coarsest[1][0] * coarsest[1][1] * bpc > frame_budget
+            ):
                 # nothing fits: refuse now, before one frame is read or warped
                 raise _refuse_unfit(
                     variable,
@@ -343,28 +498,45 @@ def _plan_read(src, variable, level, sel, dims, max_frames, budget_mb) -> dict:
                     coarsest[1],
                     budget_mb,
                     f"the coarsest level, {coarsest[0]}",
+                    precision,
+                    time_len,
+                    whole_len,
                 )
-            chosen = pick_level(shapes, n_frames, frame_budget)
+            chosen = pick_level(shapes, n_frames, frame_budget, bpc)
             if chosen != probe_level:
                 probe = _array_of(src, variable, chosen)
                 geo = _array_geometry(src, probe)
+                meta = geo["meta"]
                 dim_coords, _, coords, axes = R._resolve_axes(
-                    src, [probe], sel, None, True, None
+                    src, [probe], sel, isel, True, None
                 )
                 sizes = [a.size for a in axes[probe]]
         else:
-            shape = _level_shape(src, variable, chosen, sel, cut)
-            if n_frames * shape[0] * shape[1] * 4 > frame_budget:
+            shape = _level_shape(src, variable, chosen, sel, isel, cut)
+            if refuse and n_frames * shape[0] * shape[1] * bpc > frame_budget:
                 raise _refuse_unfit(
-                    variable, n_frames, shape, budget_mb, f"level {chosen}"
+                    variable,
+                    n_frames,
+                    shape,
+                    budget_mb,
+                    f"level {chosen}",
+                    precision,
+                    time_len,
+                    whole_len,
                 )
     else:
         shape = (sizes[geo["yi"]], sizes[geo["xi"]])
-        if n_frames * shape[0] * shape[1] * 4 > frame_budget:
+        if refuse and n_frames * shape[0] * shape[1] * bpc > frame_budget:
             raise _refuse_unfit(
-                variable, n_frames, shape, budget_mb, "the store's one level"
+                variable,
+                n_frames,
+                shape,
+                budget_mb,
+                "the store's one level",
+                precision,
+                time_len,
+                whole_len,
             )
-    meta = geo["meta"]
     cells = int(np.prod(sizes, dtype=np.int64))
     # the read holds the blocks, the assembled array, the north-up copy and the warp's output at once
     held = cells * max(np.dtype(meta.dtype).itemsize, 4) * _PEAK_FACTOR
@@ -374,16 +546,17 @@ def _plan_read(src, variable, level, sel, dims, max_frames, budget_mb) -> dict:
         raise ZarrError(
             f"the selection needs about {held / 1_048_576:,.0f} MiB of {variable!r} on the driver at its peak, "
             f"more than the {R._budget_bytes() / 1_048_576:,.0f} MiB it may hold",
-            fix="pass a coarser level=, or cut the selection with sel=; build a pyramid with "
+            fix="pass a coarser level=, or cut the selection with sel= or stride=; build a pyramid with "
             "gbx_zarr_pyramid to draw a large cube",
         )
-    roles = _roles(src, meta, geo, probe)
     return {
         "src": src,
         "variable": variable,
         "path": probe,
         "level": chosen if chosen is not None else "0",
         "read_level": chosen,
+        "sel": sel,
+        "isel": isel,
         "geo": geo,
         "axes": axes[probe],
         "coords": coords,
@@ -487,7 +660,7 @@ def _slider_docs(meta, geo, axes, coords, coord_paths, sliders, roles) -> list:
     return out
 
 
-def _read_frames(spark, path: str, variable: str, plan: dict, sel) -> np.ndarray:
+def _read_frames(spark, path: str, variable: str, plan: dict) -> np.ndarray:
     """The selected cells as ``(n, ny, nx)`` float32 in stored orientation, flipped to north up."""
     from databricks.labs.gbx.zarr import _read as R
     from databricks.labs.gbx.zarr.errors import ZarrError
@@ -498,7 +671,8 @@ def _read_frames(spark, path: str, variable: str, plan: dict, sel) -> np.ndarray
         spark,
         path,
         level=plan["read_level"],
-        sel=sel,
+        sel=plan["sel"],
+        isel=plan["isel"],
         variables=[variable],
         output="blocks",
     ).collect()
@@ -760,9 +934,16 @@ def cube_sources_layers(layer, idx: int) -> tuple:
         ),
         -1,
     )
-    payload = base64.b64encode(
-        np.ascontiguousarray(cube.frames, dtype="<f4").tobytes()
-    ).decode("ascii")
+    if cube.precision == "uint16":
+        codes, offset, step = quantize(cube.frames)
+        payload = base64.b64encode(
+            np.ascontiguousarray(codes, dtype="<u2").tobytes()
+        ).decode("ascii")
+    else:
+        offset = step = 0.0
+        payload = base64.b64encode(
+            np.ascontiguousarray(cube.frames, dtype="<f4").tobytes()
+        ).decode("ascii")
     meta = {
         "cube": {
             "source": sid,
@@ -775,6 +956,9 @@ def cube_sources_layers(layer, idx: int) -> tuple:
             "vmax": float(layer.vmax),
             "lut": _colour_table(layer.cmap),
             "frames": payload,
+            "precision": cube.precision,
+            "offset": offset,
+            "step": step,
             "dims": cube.dims,
             "play": play,
             "level": cube.level,
@@ -845,7 +1029,10 @@ _CUBE_JS = """(function () {
     const C = __SPEC__;
     const bin = atob(__FRAMES__), u8 = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-    const F = new Float32Array(u8.buffer);
+    // the values: uint16 codes (0 = no value) read back as offset + (code - 1) * step, or float32 as they are
+    const Q = C.precision === "uint16";
+    const F = Q ? new Uint16Array(u8.buffer) : new Float32Array(u8.buffer);
+    const valueAt = (i) => { const c = F[i]; return Q ? (c === 0 ? NaN : C.offset + (c - 1) * C.step) : c; };
     const lb = atob(C.lut), lut = new Uint8Array(lb.length);
     for (let i = 0; i < lb.length; i++) lut[i] = lb.charCodeAt(i);
     const cv = document.createElement("canvas");
@@ -864,7 +1051,7 @@ _CUBE_JS = """(function () {
       cur = frame();
       const base = cur * N, px = img.data;
       for (let i = 0; i < N; i++) {
-        const v = F[base + i], o = 4 * i;
+        const v = valueAt(base + i), o = 4 * i;
         if (v !== v) { px[o + 3] = 0; continue; }
         let t = (v - C.vmin) / span;
         t = t < 0 ? 0 : (t > 1 ? 1 : t);
@@ -910,8 +1097,11 @@ _CUBE_JS = """(function () {
     map.on("mousemove", (ev) => {
       const fx = (ev.lngLat.lng - w) / (e - w), fy = (yn - my(ev.lngLat.lat)) / (yn - ys);
       if (!(fx >= 0 && fx < 1 && fy >= 0 && fy < 1)) { rd.style.display = "none"; return; }
-      const v = F[cur * N + Math.floor(fy * C.ny) * C.nx + Math.floor(fx * C.nx)];
-      rd.textContent = C.label + ": " + (v === v ? Number(v.toPrecision(6)) : "no data");
+      const v = valueAt(cur * N + Math.floor(fy * C.ny) * C.nx + Math.floor(fx * C.nx));
+      // a uint16 value is within half a step of the stored one: say so beside it
+      rd.textContent = C.label + ": " + (v === v
+        ? Number(v.toPrecision(6)) + (Q ? " \\u00b1" + Number((C.step / 2).toPrecision(2)) : "")
+        : "no data");
       rd.style.display = "block";
     });
     map.on("mouseout", () => { rd.style.display = "none"; });

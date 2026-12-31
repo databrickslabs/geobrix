@@ -262,11 +262,14 @@ def test_a_cut_region_keeps_a_finer_level(spark_delta, tmp_path):
     gbx_zarr_pyramid(
         spark_delta, str(H.era5_box_store(tmp_path / "s.zarr", hours=12)), out
     )
-    whole = vizx.zarr_cube_layer(out, "mean_sea_level_pressure", spark=spark_delta)
+    whole = vizx.zarr_cube_layer(
+        out, "mean_sea_level_pressure", precision="float32", spark=spark_delta
+    )
     cut = vizx.zarr_cube_layer(
         out,
         "mean_sea_level_pressure",
         sel={"y": slice(_y(25.0), _y(20.0)), "x": slice(_x(-95.0), _x(-90.0))},
+        precision="float32",
         spark=spark_delta,
     )
     # 12 frames of the whole level do not fit but 12 of the cut do: the cut is drawn finer
@@ -306,13 +309,18 @@ def pyramid24(spark_delta, tmp_path):
 def test_frames_that_cannot_fit_the_budget_are_refused_before_any_read(
     spark_delta, pyramid24, monkeypatch
 ):
-    # 24 frames of the coarsest level (256 x 256) are 6.3 MiB as float32: over a 6 MB page
+    # 24 float32 frames of the coarsest level (256 x 256) are 6.0 MiB: over a 6 MB page
     _no_read(monkeypatch)
     with pytest.raises(
         ValueError,
-        match=r"24 frames.*at most \d+ frames? fit.*Fix:.*sel=.*max_embed_mb",
+        match=r"24 frames.*as float32.*at most \d+ frames? fit.*Fix:.*stride=\d+.*sel=.*precision='uint16'.*max_embed_mb",
     ):
-        vizx.zarr_cube_layer(pyramid24, "mean_sea_level_pressure", spark=spark_delta)
+        vizx.zarr_cube_layer(
+            pyramid24,
+            "mean_sea_level_pressure",
+            precision="float32",
+            spark=spark_delta,
+        )
 
 
 def test_an_explicit_level_that_cannot_fit_is_refused_too(
@@ -331,7 +339,11 @@ def test_an_explicit_level_that_cannot_fit_is_refused_too(
 
 def test_a_higher_max_embed_mb_lets_the_frames_in(spark_delta, pyramid24):
     layer = vizx.zarr_cube_layer(
-        pyramid24, "mean_sea_level_pressure", max_embed_mb=20, spark=spark_delta
+        pyramid24,
+        "mean_sea_level_pressure",
+        max_embed_mb=20,
+        precision="float32",
+        spark=spark_delta,
     )
     assert layer.data.frames.shape[0] == 24
     page = _maplibre.prepare_layers([layer], max_embed_mb=20)
@@ -440,3 +452,237 @@ def test_a_template_marker_in_a_label_does_not_corrupt_the_script():
         spec_text = html[start + len("const C = ") : html.index(";\n", start)]
         spec = json.loads(spec_text)
         assert spec["label"] == text
+
+
+# --- precision: uint16 codes by default, float32 on request ---------------------------------------
+
+
+def test_quantize_round_trips_within_half_a_step_and_keeps_missing_cells():
+    rng = np.random.default_rng(7)
+    frames = (rng.random((3, 20, 30)) * 400.0 + 99_900.0).astype("f4")
+    frames[1, 4:8, 3:9] = np.nan
+    frames[2, 0, 0] = np.inf  # not a value either
+    codes, offset, step = _zarr_cube.quantize(frames)
+    assert codes.dtype == np.uint16 and step > 0
+    assert (codes[~np.isfinite(frames)] == 0).all() and (
+        codes[np.isfinite(frames)] >= 1
+    ).all()
+    back = _zarr_cube.dequantize(codes, offset, step)
+    assert np.array_equal(np.isnan(back), ~np.isfinite(frames))
+    ok = np.isfinite(frames)
+    assert np.abs(back[ok] - frames[ok].astype("f8")).max() <= step / 2 * (1 + 1e-9)
+    assert codes[ok].min() == 1 and codes[ok].max() == 65535  # the whole range is used
+    assert step == pytest.approx((frames[ok].max() - frames[ok].min()) / 65534)
+
+
+def test_quantize_a_constant_field_does_not_divide_by_its_zero_step():
+    frames = np.full((2, 5, 5), 273.15, dtype="f4")
+    frames[0, 0, 0] = np.nan
+    with np.errstate(all="raise"):
+        codes, offset, step = _zarr_cube.quantize(frames)
+        back = _zarr_cube.dequantize(codes, offset, step)
+    assert step == 0.0 and codes[0, 0, 0] == 0
+    assert np.nanmax(np.abs(back - np.float32(273.15))) == 0.0
+    assert np.isnan(back[0, 0, 0])
+    none = _zarr_cube.quantize(np.full((1, 2, 2), np.nan, dtype="f4"))
+    assert (none[0] == 0).all() and none[2] == 0.0
+
+
+def _page_values(html):
+    """The values the page's script decodes: its first ``atob("...")`` string, as bytes."""
+    import base64
+    import re
+
+    first = re.search(r'atob\("([A-Za-z0-9+/=]+)"\)', html).group(1)
+    return base64.b64decode(first)
+
+
+def test_the_page_holds_uint16_codes_that_read_back_within_half_a_step(
+    spark_delta, pyramid
+):
+    layer = vizx.zarr_cube_layer(pyramid, "mean_sea_level_pressure", spark=spark_delta)
+    cube = layer.data
+    assert cube.precision == "uint16" and cube.step > 0
+    raw = _page_values(_html([layer]))
+    assert len(raw) == cube.frames.size * 2
+    codes = np.frombuffer(raw, dtype="<u2").reshape(cube.frames.shape)
+    back = _zarr_cube.dequantize(codes, cube.offset, cube.step)
+    ok = np.isfinite(cube.frames)
+    assert np.array_equal(np.isnan(back), ~ok)
+    assert np.abs(back[ok] - cube.frames[ok]).max() <= cube.step / 2 * (1 + 1e-6)
+
+
+def test_float32_is_exact_and_twice_the_bytes(spark_delta, pyramid):
+    exact = vizx.zarr_cube_layer(
+        pyramid, "mean_sea_level_pressure", precision="float32", spark=spark_delta
+    )
+    packed = vizx.zarr_cube_layer(pyramid, "mean_sea_level_pressure", spark=spark_delta)
+    assert exact.data.precision == "float32" and exact.data.step == 0.0
+    raw = _page_values(_html([exact]))
+    assert np.array_equal(
+        np.frombuffer(raw, dtype="<f4").reshape(exact.data.frames.shape),
+        exact.data.frames,
+        equal_nan=True,
+    )
+    assert exact.data.embed_bytes == pytest.approx(
+        2 * packed.data.embed_bytes, rel=0.001
+    )
+
+
+def test_the_colour_scale_is_the_same_in_both_precisions(spark_delta, pyramid):
+    a = vizx.zarr_cube_layer(pyramid, "mean_sea_level_pressure", spark=spark_delta)
+    b = vizx.zarr_cube_layer(
+        pyramid, "mean_sea_level_pressure", precision="float32", spark=spark_delta
+    )
+    assert (a.vmin, a.vmax) == (b.vmin, b.vmax)
+    assert np.array_equal(a.data.frames, b.data.frames, equal_nan=True)
+    ha, hb = _html([a]), _html([b])
+    import re
+
+    def legend(h):
+        return re.findall(r"background:linear-gradient\([^)]*\)", h)
+
+    assert legend(ha) == legend(hb) != []
+    assert '"precision": "uint16"' in ha and '"precision": "float32"' in hb
+
+
+def test_the_hover_text_carries_the_step(spark_delta, pyramid):
+    import json
+    import re
+
+    layer = vizx.zarr_cube_layer(pyramid, "mean_sea_level_pressure", spark=spark_delta)
+    html = _html([layer])
+    spec = json.loads(re.search(r"const C = (\{.*?\});\n", html, re.S).group(1))
+    assert spec["step"] == pytest.approx(layer.data.step) and spec["step"] > 0
+    assert spec["offset"] == pytest.approx(layer.data.offset)
+    # the script writes the value, then half the step (the largest error) beside it
+    assert "(C.step / 2).toPrecision" in html and "u00b1" in html
+
+
+def test_a_fit_in_uint16_is_not_a_fit_in_float32(spark_delta, pyramid24):
+    packed = vizx.zarr_cube_layer(
+        pyramid24, "mean_sea_level_pressure", spark=spark_delta
+    )
+    assert packed.data.frames.shape[0] == 24  # 24 x 256 x 256 x 2 B fits a 6 MB page
+    with pytest.raises(ValueError, match="as float32.*Fix:"):
+        vizx.zarr_cube_layer(
+            pyramid24, "mean_sea_level_pressure", precision="float32", spark=spark_delta
+        )
+
+
+def test_precision_and_stride_are_checked(spark_delta, pyramid):
+    for kw, word in (
+        ({"precision": "float16"}, "precision"),
+        ({"stride": 0}, "stride"),
+        ({"stride": 1.5}, "stride"),
+        ({"stride": True}, "stride"),
+    ):
+        with pytest.raises(ValueError, match=f"{word}.*Fix:"):
+            vizx.zarr_cube_layer(
+                pyramid, "mean_sea_level_pressure", spark=spark_delta, **kw
+            )
+
+
+# --- stride: thin the time axis before anything is read -------------------------------------------
+
+
+def test_stride_reads_only_the_strided_frames(spark_delta, pyramid24, monkeypatch):
+    from databricks.labs.gbx.zarr import _read as R
+
+    seen = {}
+    real = R.gbx_zarr_read
+
+    class Counting:
+        def __init__(self, df):
+            self.df = df
+
+        def collect(self):
+            rows = self.df.collect()
+            seen["rows"] = list(
+                rows
+            )  # the reader empties its own list as it places blocks
+            return rows
+
+    def spy(*a, **k):
+        seen["isel"] = k.get("isel")
+        seen["sel"] = k.get("sel")
+        return Counting(real(*a, **k))
+
+    monkeypatch.setattr(R, "gbx_zarr_read", spy)
+    layer = vizx.zarr_cube_layer(
+        pyramid24, "mean_sea_level_pressure", stride=5, spark=spark_delta
+    )
+    assert seen["isel"] == {"time": [0, 5, 10, 15, 20]}
+    # the blocks hold only those hours: time is the first axis of the array
+    read = {k for r in seen["rows"] for k in range(r["start"][0], r["stop"][0])}
+    assert read == {0, 5, 10, 15, 20}
+    assert layer.data.frames.shape[0] == 5
+    assert layer.data.dims[0]["values"] == [
+        f"2021-08-26T{h:02d}:00" for h in (0, 5, 10, 15, 20)
+    ]
+
+
+def test_stride_counts_from_the_first_step_of_the_selection(spark_delta, pyramid24):
+    layer = vizx.zarr_cube_layer(
+        pyramid24,
+        "mean_sea_level_pressure",
+        sel={"time": slice("2021-08-26T02", "2021-08-26T20")},
+        stride=4,
+        spark=spark_delta,
+    )
+    assert layer.data.dims[0]["values"] == [
+        f"2021-08-26T{h:02d}:00" for h in (2, 6, 10, 14, 18)
+    ]
+    # a frame is the hour it says: the field grows 10 Pa an hour
+    first, last = layer.data.frames[0], layer.data.frames[-1]
+    assert np.nanmean(last) - np.nanmean(first) == pytest.approx(160.0, abs=1.0)
+
+
+def test_stride_is_in_the_fit_and_the_refusal_names_it(
+    spark_delta, pyramid24, monkeypatch
+):
+    # 24 float32 frames do not fit; every 2nd (12 frames, 3.0 MiB) do
+    with pytest.raises(ValueError, match=r"stride=2 "):
+        vizx.zarr_cube_layer(
+            pyramid24, "mean_sea_level_pressure", precision="float32", spark=spark_delta
+        )
+    layer = vizx.zarr_cube_layer(
+        pyramid24,
+        "mean_sea_level_pressure",
+        precision="float32",
+        stride=2,
+        spark=spark_delta,
+    )
+    assert layer.data.frames.shape[0] == 12
+
+
+def test_stride_needs_a_time_axis(spark_delta, pyramid):
+    with pytest.raises(ValueError, match="stride=2.*no time or init slider.*Fix:"):
+        vizx.zarr_cube_layer(
+            pyramid,
+            "mean_sea_level_pressure",
+            sel={"time": "2021-08-26T02"},
+            stride=2,
+            spark=spark_delta,
+        )
+
+
+def test_a_single_frame_is_never_refused_and_a_zero_fit_points_to_plot_static(
+    spark_delta, pyramid, monkeypatch
+):
+    one = vizx.zarr_cube_layer(
+        pyramid,
+        "mean_sea_level_pressure",
+        sel={"time": "2021-08-26T02"},
+        max_embed_mb=0.01,  # the page is smaller than a frame
+        spark=spark_delta,
+    )
+    assert one.data.frames.shape[0] == 1
+    assert _maplibre.prepare_layers([one], max_embed_mb=0.01)["mode"] == "static"
+    _no_read(monkeypatch)
+    with pytest.raises(
+        ValueError, match=r"not even one frame fits.*Fix:.*sel=.*plot_static"
+    ):
+        vizx.zarr_cube_layer(
+            pyramid, "mean_sea_level_pressure", max_embed_mb=0.01, spark=spark_delta
+        )

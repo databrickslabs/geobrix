@@ -104,6 +104,7 @@ _DRIVER_ROWS = (
 )
 _MAX_PARTITIONS = 512  # partitions of the Spark stage: its chunks are spread over them
 _ROWS_A_TASK = 20_000  # at_cols: rows (or weighted cells) a task takes before the units are spread over more tasks
+_HELD_SHARE = 8  # at_cols: the rows held to stitch a unit are at most this part of the budget (twice that with the copy)
 _SPREAD = (
     64  # unmapped points are spread over this many pseudo-chunks, so none is skewed
 )
@@ -1593,12 +1594,24 @@ def _carry_of(batch):
     return batch.select([n for n in batch.schema.names if _carried(n)])
 
 
-def _stitched(batches, keys=(_UID, _KEY, _KEY2), limit: int | None = None, safe=()):
+def _held_bytes() -> int:
+    """The bytes a task may hold of one unit while it waits for the rest of it (``_HELD_SHARE`` of the budget)."""
+    return max(1, _budget_bytes() // _HELD_SHARE)
+
+
+def _stitched(
+    batches,
+    keys=(_UID, _KEY, _KEY2),
+    limit: int | None = None,
+    safe=(),
+    share: int | None = None,
+):
     """``batches`` (rows sorted by ``keys``) re-cut so that no group of rows with one ``keys`` value is split: the
     trailing group of a batch waits for the next one. A point is finished from all its rows at once (``keys`` the unit,
     the point's key and its second key), and with ``at_cols`` a unit is read once whole (``keys`` just the unit). A group
-    that grows to ``limit`` rows is no longer held whole (one very large unit must not pile up in memory): it is cut at
-    the ``safe`` keys instead (``()``: anywhere), the groups a consumer cannot take in pieces.
+    that grows to ``limit`` rows, or to ``share`` bytes (the rows held, weighed as the batch is: a wide payload column
+    reaches it in far fewer rows), is no longer held whole (one very large unit must not pile up in memory): it is cut
+    at the ``safe`` keys instead (``()``: anywhere), the groups a consumer cannot take in pieces.
     """
     held = None
     for batch in batches:
@@ -1608,7 +1621,11 @@ def _stitched(batches, keys=(_UID, _KEY, _KEY2), limit: int | None = None, safe=
         if not batch.num_rows:
             continue
         cut = _group_start(batch, keys)
-        if limit is not None and batch.num_rows - cut >= limit:
+        waiting = batch.num_rows - cut
+        too_big = (limit is not None and waiting >= limit) or (
+            share is not None and waiting * (batch.nbytes / batch.num_rows) >= share
+        )
+        if too_big:
             cut = _group_start(batch, safe) if safe else batch.num_rows
         held = batch.slice(cut)
         if cut:
@@ -1635,7 +1652,7 @@ def _whole_units(cfg: _SampleConfig, batches):
     if cfg.at is None:
         return batches
     return _stitched(
-        batches, (_UID,), 4 * _ROWS_A_TASK
+        batches, (_UID,), 4 * _ROWS_A_TASK, share=_held_bytes()
     )  # a sample task takes its rows in any pieces
 
 
@@ -1650,7 +1667,13 @@ def _solo_task(cfg: _SampleConfig, units: dict[int, str]):
         for batch in (
             _stitched(batches)
             if cfg.at is None
-            else _stitched(batches, (_UID,), 4 * _ROWS_A_TASK, (_UID, _KEY, _KEY2))
+            else _stitched(
+                batches,
+                (_UID,),
+                4 * _ROWS_A_TASK,
+                (_UID, _KEY, _KEY2),
+                share=_held_bytes(),
+            )
         ):  # a point is never split
             carry = _carry_of(batch)
             _, first, ids = _dense_keys(batch)

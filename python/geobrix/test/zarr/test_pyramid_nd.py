@@ -156,6 +156,62 @@ def test_a_seam_selection_builds_across_the_stored_seam(spark_delta, tmp_path):
     assert x[0] == pytest.approx(-19.5) and x[-1] == pytest.approx(19.5)
 
 
+def _east_to_west(src, out):
+    """A copy of the global 0..360 store ``src`` with its longitude stored east to west (359.75 .. 0.25)."""
+    g = zarr.open_group(str(src), mode="r")
+    h = zarr.open_group(str(out), mode="w", zarr_format=3)
+    for name in ("time", "latitude"):
+        a = h.create_array(name, shape=g[name].shape, chunks=g[name].chunks, dtype=g[name].dtype,
+                           dimension_names=(name,), attributes=dict(g[name].attrs))  # fmt: skip
+        a[:] = g[name][:]
+    lon = np.asarray(g["longitude"][:])[::-1]
+    a = h.create_array("longitude", shape=lon.shape, chunks=lon.shape, dtype="f8", dimension_names=("longitude",),
+                       attributes=dict(g["longitude"].attrs))  # fmt: skip
+    a[:] = lon
+    t = g["t"]
+    v = h.create_array("t", shape=t.shape, chunks=t.chunks, dtype=t.dtype, fill_value=float("nan"),
+                       dimension_names=("time", "latitude", "longitude"))  # fmt: skip
+    v[:] = np.asarray(t[:])[:, :, ::-1]
+    return out
+
+
+def test_a_wrapped_pyramid_of_a_descending_global_longitude_reads_across_the_seam(
+    spark_delta, tmp_path
+):
+    """A source stored east to west is rolled to -180..180 like the ascending one: the level's values, the columns on
+    either side of the dateline included, equal an independent numpy reading of the source by label.
+    """
+    up = H.global_0_360_store(tmp_path / "g.zarr", steps=2, deg=0.5, noisy=True)
+    down = _east_to_west(up, tmp_path / "d.zarr")
+    lon = zarr.open_array(f"{down}/longitude", mode="r")[:]
+    assert lon[0] > lon[-1]  # stored east to west
+    out = str(tmp_path / "r.zarr")
+    gbx_zarr_pyramid(
+        spark_delta,
+        str(down),
+        out,
+        tms="native",
+        levels=2,
+        wrap_longitude=True,
+        shards=False,
+    )
+    b = zarr.open_array(f"{out}/0/t", mode="r")[:]
+    x = zarr.open_array(f"{out}/0/x", mode="r")[:]
+    assert x[0] == pytest.approx(-179.75) and x[-1] == pytest.approx(179.75)
+    a = zarr.open_array(f"{down}/t", mode="r")[:]
+    want = np.empty_like(b)
+    for j, xj in enumerate(
+        x
+    ):  # the stored column whose label is this longitude, found by label
+        want[..., j] = a[..., int(np.argmin(np.abs(lon - (xj % 360.0))))]
+    np.testing.assert_array_equal(b, want)
+    west, east = int(np.argmin(np.abs(x + 179.75))), int(np.argmin(np.abs(x - 179.75)))
+    for col, label in ((west, 180.25), (east, 179.75)):  # either side of the dateline
+        np.testing.assert_array_equal(
+            b[..., col], a[..., int(np.argmin(np.abs(lon - label)))]
+        )
+
+
 def test_a_regional_source_east_of_180_is_shifted_not_rolled(spark_delta, tmp_path):
     src = H.global_0_360_store(tmp_path / "g.zarr")
     out = str(tmp_path / "e.zarr")

@@ -1158,8 +1158,26 @@ def test_a_unit_that_straddles_an_arrow_batch_is_still_opened_once(
     )
     out = list(task(iter(batches)))
     made = pa.Table.from_batches(out).num_rows
-    assert made == len(want) if method == "nearest" else made > 0  # nearest: a row each
-    assert len(built) == len(set(built)) == len(units)  # a reader a unit, none a batch
+    sent = table.select(
+        [
+            c
+            for c in (_sample._UID, _sample._KEY, _sample._KEY2)
+            if c in table.column_names
+        ]
+    ).to_pylist()
+    if method == "nearest":
+        expected = len(want)  # a row each
+    else:  # a point has one state row from each unit it touches, for each step
+        expected = (
+            len({tuple(r.values()) for r in sent if r[_sample._UID] >= 0}) * cfg.n_steps
+        )
+    assert made == expected
+    assert (
+        len(built)
+        == len(set(built))
+        == len(units)
+        == len({r[_sample._UID] for r in sent if r[_sample._UID] >= 0})
+    )
 
 
 def test_stitching_keeps_a_unit_whole_and_a_huge_unit_is_cut_at_a_point():
@@ -1189,3 +1207,38 @@ def test_stitching_keeps_a_unit_whole_and_a_huge_unit_is_cut_at_a_point():
         [0, 0, 1, 1],
         [1, 2, 2, 3],
     ]  # cut anywhere
+
+
+def test_a_unit_held_for_stitching_respects_the_memory_budget(monkeypatch):
+    """The 80,000-row cap is a row count; a wide payload column must not let the held unit outgrow the budget."""
+    from types import SimpleNamespace
+
+    import pyarrow as pa
+
+    U = _sample._UID
+
+    def batches(rows_each=100, n=6, width=2_000):
+        for b in range(n):  # one unit, 600 rows of about 2 KB: 1.2 MB
+            yield pa.record_batch(
+                [
+                    pa.array([1] * rows_each, pa.int64()),
+                    pa.array(["x" * width] * rows_each),
+                ],
+                names=[U, "payload"],
+            )
+
+    cfg = SimpleNamespace(at=object())  # an at_cols sample: units are stitched
+    monkeypatch.setattr(_sample, "_budget_bytes", lambda: 8 << 30)
+    whole = list(_sample._whole_units(cfg, batches()))
+    assert [b.num_rows for b in whole] == [
+        600
+    ]  # roomy budget: the unit is one piece, as before
+    monkeypatch.setattr(
+        _sample, "_budget_bytes", lambda: 4 << 20
+    )  # a share of 512 KiB: about 250 of these rows
+    cut = list(_sample._whole_units(cfg, batches()))
+    assert sum(b.num_rows for b in cut) == 600 and len(cut) > 1
+    share = (4 << 20) // _sample._HELD_SHARE
+    assert all(
+        b.nbytes <= share + 100 * 2_100 for b in cut
+    )  # never more than the share plus the batch that crossed it

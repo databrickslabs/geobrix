@@ -802,21 +802,36 @@ def era5_box_store(path, hours=6, lon0=-100.0, nx=100):
 # --- a global 0..360 grid (the longitude wrap tests) -------------------------------------
 
 
-def global_0_360_store(path, *, steps=1, deg=1.0, variables=("t",), noisy=False):
+def global_0_360_store(
+    path,
+    *,
+    steps=1,
+    deg=1.0,
+    variables=("t",),
+    noisy=False,
+    lon0=None,
+    poles=False,
+    classes=(),
+    flat=(),
+):
     """A v3 store with ``variables`` (float32, NaN fill) over ``(time, latitude, longitude)`` of the whole globe at
-    ``deg`` degrees: latitude centres run north to south, longitude centres ``deg / 2 .. 360 - deg / 2`` (0..360, so
-    stored longitudes pass 180). The value is ``cos(lat) * (1 + 0.1 sin(lon)) + k`` for step ``k``, a field that is
-    continuous across 180 and across the stored seam at 0 / 360. ``noisy`` adds noise and gives each step its own NaN
-    mask (about 10 % of the cells a step), so a cut of the work shows in the bytes."""
+    ``deg`` degrees: latitude centres run north to south, longitude centres ``lon0 + deg * i`` (default ``deg / 2``,
+    edges at 0 and 360; ``lon0=0`` is the ARCO-ERA5 layout, with a centre at exactly 180) so stored longitudes pass
+    180. ``poles`` puts latitude centres on the poles (``90 - deg * j``, one more row). The value is
+    ``cos(lat) * (1 + 0.1 sin(lon)) + k`` for step ``k``, continuous across 180 and across the stored seam, and
+    ``noisy`` adds noise and gives each step its own NaN mask (about 10 % of the cells a step), so a cut of the work
+    shows in the bytes. ``classes`` names uint8 variables with no fill value (classes 1 to 4 in 5 degree blocks;
+    class 0 is not in the data). A variable named in ``flat`` holds ``cos(lat) + k``, the same in every column.
+    """
     import zarr
 
-    ny, nx = round(180 / deg), round(360 / deg)
+    ny, nx = round(180 / deg) + (1 if poles else 0), round(360 / deg)
     g = zarr.open_group(str(path), mode="w", zarr_format=3)
     t = g.create_array("time", shape=(steps,), chunks=(steps,), dtype="i8", dimension_names=("time",),
                        attributes={"units": "hours since 2021-08-26T00:00:00", "calendar": "standard"})  # fmt: skip
     t[:] = np.arange(steps)
-    lat = 90.0 - deg / 2 - deg * np.arange(ny)
-    lon = deg / 2 + deg * np.arange(nx)
+    lat = (90.0 if poles else 90.0 - deg / 2) - deg * np.arange(ny)
+    lon = (deg / 2 if lon0 is None else lon0) + deg * np.arange(nx)
     for name, vals, units in (
         ("latitude", lat, "degrees_north"),
         ("longitude", lon, "degrees_east"),
@@ -826,52 +841,105 @@ def global_0_360_store(path, *, steps=1, deg=1.0, variables=("t",), noisy=False)
     field = (
         np.cos(np.radians(lat))[:, None] * (1 + 0.1 * np.sin(np.radians(lon)))[None, :]
     )
+    chunks = (1, min(ny, 181), min(nx, 360))
     rng = np.random.default_rng(5)
     for name in variables:
-        data = field[None] + np.arange(steps)[:, None, None]
+        base = (
+            np.broadcast_to(np.cos(np.radians(lat))[:, None], field.shape)
+            if name in flat
+            else field
+        )
+        data = base[None] + np.arange(steps)[:, None, None]
         if noisy:
             data = data + 0.5 * rng.random(data.shape)
             for k in range(steps):
                 data[k][rng.random(data.shape[1:]) < 0.1 * (k + 1)] = np.nan
-        v = g.create_array(name, shape=(steps, ny, nx), chunks=(1, min(ny, 90), min(nx, 180)), dtype="f4",
+        v = g.create_array(name, shape=(steps, ny, nx), chunks=chunks, dtype="f4",
                            fill_value=float("nan"), dimension_names=("time", "latitude", "longitude"))  # fmt: skip
         v[:] = data.astype("f4")
+    for name in classes:
+        cls = (
+            1 + ((lon[None, :] // 5).astype(int) + (lat[:, None] // 5).astype(int)) % 4
+        )
+        v = g.create_array(name, shape=(steps, ny, nx), chunks=chunks, dtype="u1",
+                           dimension_names=("time", "latitude", "longitude"))  # fmt: skip
+        v[:] = np.broadcast_to(cls.astype("u1"), (steps, ny, nx))
     return path
 
 
-def rolled_minus180(path, name="t"):
-    """``(array, transform)`` of step 0 of ``name`` in the store at ``path`` rolled to longitudes -180..180 with numpy:
-    the reference a wrapped pyramid is compared with."""
+def text_labelled_store(path, zarr_format=3):
+    """``v`` (float32, over 1 degree cells at latitudes 41, 40 and longitudes 10, 11, away from 0 so no v2 fill value masks one) over ``(scenario, latitude, longitude)`` whose ``scenario`` coordinate is a real string array
+    ("ssp126", "ssp245", "ssp585"), as a v3 ``string`` or a v2 ``|O`` array, with a ``long_name`` attribute.
+    """
+    import zarr
+
+    g = zarr.open_group(str(path), mode="w", zarr_format=zarr_format)
+
+    def attrs(*dims, **more):
+        # a v2 store names its dimensions in an attribute, a v3 one in the array document
+        return {"_ARRAY_DIMENSIONS": list(dims), **more} if zarr_format == 2 else more
+
+    def make(name, dims, **kw):
+        extra = {} if zarr_format == 2 else {"dimension_names": dims}
+        return g.create_array(name, **extra, **kw)
+
+    s = make("scenario", ("scenario",), shape=(3,), chunks=(3,), dtype=str,
+             attributes=attrs("scenario", long_name="emissions scenario"))  # fmt: skip
+    s[:] = np.array(["ssp126", "ssp245", "ssp585"], dtype=object)
+    for name, vals, units in (
+        ("latitude", [41.0, 40.0], "degrees_north"),
+        ("longitude", [10.0, 11.0], "degrees_east"),
+    ):
+        a = make(name, (name,), shape=(2,), chunks=(2,), dtype="f8", attributes=attrs(name, units=units))  # fmt: skip
+        a[:] = vals
+    v = make("v", ("scenario", "latitude", "longitude"), shape=(3, 2, 2), chunks=(3, 2, 2), dtype="f4",
+             attributes=attrs("scenario", "latitude", "longitude"))  # fmt: skip
+    v[:] = np.arange(1, 13, dtype="f4").reshape(
+        3, 2, 2
+    )  # no 0: a v2 store would mask it
+    return path
+
+
+def rolled_minus180(path, name="t", pad=0, box=None):
+    """``(array, transform)`` of step 0 of ``name`` in the store at ``path`` rolled to longitudes -180..180 with numpy
+    (a centre at 180 stays at 180): the reference a wrapped pyramid is compared with. With ``box=(lo, hi)`` the columns
+    outside ``lo < longitude < hi`` are NaN. ``pad`` adds that many columns
+    from across the seam on each side (the grid is periodic), so a warp of it sees what a kernel at the edge sees.
+    """
     import zarr
 
     g = zarr.open_group(str(path), mode="r")
     data = np.asarray(g[name][0])
     lon, lat = np.asarray(g["longitude"][:]), np.asarray(g["latitude"][:])
+    if (
+        box is not None
+    ):  # only the longitudes lo < lon < hi are data; the rest of the circle is NaN
+        data = data.astype("f4")
+        data[:, ~((lon > box[0]) & (lon < box[1]))] = np.nan
     first = int(np.argmax(lon > 180.0))
     step = float(lon[1] - lon[0])
     ystep = float(lat[0] - lat[1])
-    transform = (
-        step,
-        0.0,
-        float(lon[first]) - 360.0 - step / 2,
-        0.0,
-        -ystep,
-        float(lat[0]) + ystep / 2,
-    )
-    return np.roll(data, -first, axis=1), transform
+    rolled = np.roll(data, -first, axis=1)
+    if pad:
+        rolled = np.concatenate([rolled[:, -pad:], rolled, rolled[:, :pad]], axis=1)
+    left = float(lon[first]) - 360.0 - step / 2 - pad * step
+    transform = (step, 0.0, left, 0.0, -ystep, float(lat[0]) + ystep / 2)
+    return rolled, transform
 
 
-def reference_web_warp(grid, z):
-    """``rasterio.warp.reproject`` (average) of ``grid = (array, transform)``, EPSG:4326 cells, onto the WebMercatorQuad
-    level of zoom ``z`` that ``_tms.tile_levels`` lays out for it."""
+def reference_web_warp(grid, z, layout=None, method="average"):
+    """``rasterio.warp.reproject`` (``method``) of ``grid = (array, transform)``, EPSG:4326 cells, onto the WebMercatorQuad
+    level of zoom ``z`` that ``_tms.tile_levels`` lays out for ``layout`` (default ``grid``; a padded ``grid`` takes the
+    unpadded one's layout)."""
     from rasterio.warp import Resampling, reproject
 
     from databricks.labs.gbx.core.crs import resolve_crs
     from databricks.labs.gbx.zarr import _tms
 
     array, transform = grid
+    larray, ltransform = layout or grid
     lv = _tms.tile_levels(
-        "WebMercatorQuad", "EPSG:4326", transform, array.shape, max_zoom=z
+        "WebMercatorQuad", "EPSG:4326", ltransform, larray.shape, max_zoom=z
     )[0]
     out = np.full(lv.shape, np.nan, "f4")
     reproject(
@@ -881,7 +949,7 @@ def reference_web_warp(grid, z):
         src_crs=resolve_crs("EPSG:4326"),
         dst_transform=lv.transform_affine,
         dst_crs=resolve_crs(lv.crs),
-        resampling=Resampling.average,
+        resampling=Resampling[method],
         src_nodata=float("nan"),
         dst_nodata=float("nan"),
     )

@@ -58,18 +58,28 @@ def test_sampling_native_level_0_equals_sampling_the_source(spark_delta, tmp_pat
 # --- the longitude wrap ---------------------------------------------------------------
 
 
-def test_wrap_longitude_seam_has_no_gap(spark_delta, tmp_path):
-    """A 0..360 global source into WebMercatorQuad: the seam column is filled and equals a rolled reference."""
+@pytest.mark.parametrize("method", ["average", "bilinear", "nearest"])
+def test_wrap_longitude_seam_has_no_gap(spark_delta, tmp_path, method):
+    """A 0..360 global source into WebMercatorQuad: the seam column is filled and equals a rolled reference. The
+    reference is padded with columns from across the dateline, so a kernel at the world's edge sees its neighbours.
+    """
     src = H.global_0_360_store(
         tmp_path / "g.zarr"
     )  # 1-degree, lon 0.5..359.5, a field continuous across 180
     out = str(tmp_path / "w.zarr")
-    gbx_zarr_pyramid(spark_delta, str(src), out, max_zoom=1)
+    gbx_zarr_pyramid(spark_delta, str(src), out, max_zoom=1, resampling=method)
     z1 = zarr.open_array(f"{out}/1/t", mode="r")[0]
     mid = z1.shape[1] // 2
     assert not np.isnan(z1[z1.shape[0] // 2, mid - 2 : mid + 2]).any()
-    ref = H.reference_web_warp(H.rolled_minus180(src), z=1)
+    ref = H.reference_web_warp(
+        H.rolled_minus180(src, pad=4),
+        z=1,
+        layout=H.rolled_minus180(src),
+        method=method,
+    )
     np.testing.assert_allclose(z1, ref, rtol=1e-5, equal_nan=True)
+    # the west and east columns of the world are the ones a missing margin would change
+    assert np.isfinite(z1[100:-100, [0, -1]]).all()
 
 
 def test_wrap_false_on_a_0_360_source_is_refused(spark_delta, tmp_path):
@@ -160,6 +170,160 @@ def test_a_regional_source_east_of_180_is_shifted_not_rolled(spark_delta, tmp_pa
     assert _layout0(out)["spatial:transform"][2] == pytest.approx(200.0 - 360)
 
 
+_FLOAT_METHODS = list(RESAMPLING)
+_CLASS_METHODS = [
+    "nearest",
+    "mode",
+    "min",
+    "max",
+]  # the methods that keep a uint8 class
+
+
+def _warp_ref(lv, array, transform, method, dtype, nodata=True):
+    """A whole-level warp of a periodically padded source onto level ``lv`` (what a kernel at the dateline sees).
+    ``nodata=False`` leaves NaN unmarked: GDAL's sum with NaN as nodata fills and empties cells by the window it is
+    given, so a source with no NaN is warped without it."""
+    from rasterio.warp import Resampling, reproject
+
+    from databricks.labs.gbx.core.crs import resolve_crs
+
+    floaty = np.dtype(dtype).kind == "f"
+    out = np.full(lv.shape, np.nan if floaty else 0, dtype)
+    reproject(
+        array.astype(dtype),
+        out,
+        src_transform=H.rasterio.Affine(*transform),
+        src_crs=resolve_crs("EPSG:4326"),
+        dst_transform=lv.transform_affine,
+        dst_crs=resolve_crs(lv.crs),
+        resampling=Resampling[method],
+        src_nodata=float("nan") if floaty and nodata else None,
+        dst_nodata=float("nan") if floaty and nodata else None,
+    )
+    return out
+
+
+def _coarser_ref(fine, fine_lv, lv, method, arr):
+    """The level ``lv`` from the finer ``fine`` as a task makes it (``_coarser_unit``), over the whole level."""
+    from databricks.labs.gbx.zarr import _pyramid as P
+
+    oy, ox = P._offsets(fine_lv, lv)
+    cy, cx = lv.shape
+    fy0, fy1, fx0, fx1 = oy, 2 * cy + oy, ox, 2 * cx + ox
+    ry0, ry1 = max(fy0, 0), min(fy1, fine.shape[0])
+    rx0, rx1 = max(fx0, 0), min(fx1, fine.shape[1])
+    pad = (ry0 - fy0, fy1 - ry1, rx0 - fx0, fx1 - rx1)
+    block = fine[None, ry0:ry1, rx0:rx1]
+    dtype = np.dtype(arr.meta.dtype)
+    return P._pad_cells(block, pad, arr.method, arr.missing, arr.fill, dtype)[0]
+
+
+@pytest.mark.parametrize(
+    "tms, finest", [("WebMercatorQuad", "3"), ("WorldCRS84Quad", "2")]
+)
+def test_the_dateline_columns_of_an_era5_grid_match_a_periodic_reference(
+    spark_delta, tmp_path, tms, finest
+):
+    """ARCO-ERA5's layout: 0.25 degrees, longitudes 0..359.75 (a centre at exactly 180), latitudes 90..-90 with the
+    poles. The cell at 180 covers the west edge of the world as much as the east one, so a kernel at either edge
+    must see across the dateline. Every method on a float variable and every class-keeping method on a uint8 variable
+    with no fill, at every level: the first and last columns equal a warp of the source padded with columns from the
+    other side (the levels below the finest are the reductions of that reference)."""
+    from databricks.labs.gbx.zarr import _pyramid as P
+
+    names = [f"f_{m}" for m in _FLOAT_METHODS] + [f"u_{m}" for m in _CLASS_METHODS]
+    src = H.global_0_360_store(
+        tmp_path / "g.zarr",
+        deg=0.25,
+        lon0=0.0,
+        poles=True,
+        variables=[n for n in names if n.startswith("f_")],
+        classes=[n for n in names if n.startswith("u_")],
+        flat=("f_sum",),
+    )
+    how = {n: n[2:] for n in names}
+    out = str(tmp_path / "w.zarr")
+    got = gbx_zarr_pyramid(
+        spark_delta, str(src), out, tms=tms, variables=names, resampling=how
+    )
+    assert list(got["levels"])[0] == finest
+    plan = P.plan_pyramid(
+        None,
+        str(src),
+        **{**P.defaults(), "tms": tms, "variables": names, "resampling": how},
+    )
+    arrays = P._arrays(plan, None, None, 64 << 20, 1)
+    width = 2 ** (
+        len(plan.levels) - 1
+    )  # the finest columns the coarsest level's first column reduces
+    edge = {"west": slice(0, width), "east": slice(-width, None)}
+    for n in names:
+        kind = n[0]
+        ref_first = None
+        for i, lv in enumerate(plan.levels):
+            have = zarr.open_array(f"{out}/{lv.name}/{n}", mode="r")[0]
+            arr = arrays[(lv.name, n)]
+            if i == 0:
+                g = zarr.open_group(str(src), mode="r")
+                lon = np.asarray(g["longitude"][:])
+                first = int(np.argmax(lon > 180.0))
+                pad = 8
+                data = np.roll(np.asarray(g[n][0]), -first, axis=1)
+                data = np.concatenate([data[:, -pad:], data, data[:, :pad]], axis=1)
+                step = float(lon[1] - lon[0])
+                tr = (
+                    step,
+                    0.0,
+                    float(lon[first]) - 360 - step / 2 - pad * step,
+                    0.0,
+                    -step,
+                    90.0 + step / 2,
+                )
+                full = _warp_ref(
+                    lv, data, tr, arr.method, arr.meta.dtype, nodata=arr.method != "sum"
+                )
+                ref = have.copy()
+                for sl in edge.values():
+                    ref[:, sl] = full[:, sl]
+            else:
+                ref = _coarser_ref(ref_first, plan.levels[i - 1], lv, arr.method, arr)
+            ref_first = ref
+            w = max(1, width >> i)
+            for side, sl in (("west", slice(0, w)), ("east", slice(-w, None))):
+                msg = f"{tms} {n} level {lv.name} {side}"
+                if arr.method == "sum":
+                    # GDAL's sum has no whole-level reference here (what a cell holds follows the window it was given),
+                    # so the variable is the same in every column: the edge columns must equal the ones beside them
+                    inner = (
+                        have[:, w + 1 : w + 2]
+                        if side == "west"
+                        else have[:, -w - 2 : -w - 1]
+                    )
+                    assert np.isfinite(have[:, sl]).all(), msg
+                    np.testing.assert_allclose(
+                        have[:, sl],
+                        np.broadcast_to(inner, have[:, sl].shape),
+                        rtol=2e-3,
+                        err_msg=msg,
+                    )  # GDAL sums to ~1e-3 of the same area at a window edge
+                elif arr.method == "bilinear":
+                    np.testing.assert_allclose(
+                        have[:, sl], ref[:, sl], rtol=1e-5, equal_nan=True, err_msg=msg
+                    )
+                else:
+                    np.testing.assert_array_equal(have[:, sl], ref[:, sl], err_msg=msg)
+            if kind == "u":
+                assert set(np.unique(have)) <= {0, 1, 2, 3, 4}
+                col = have[:, 0]
+                inside = (
+                    np.abs(np.arange(have.shape[0]) - have.shape[0] / 2)
+                    < have.shape[0] / 4
+                )
+                assert (
+                    col[inside] != 0
+                ).all(), f"{n} level {lv.name}: class 0 on the dateline"
+
+
 @pytest.mark.parametrize("atom_bytes", [None, 1 << 17], ids=["chunks", "bands"])
 def test_the_wrapped_pyramid_is_the_same_bytes_however_the_work_is_cut(
     spark_delta, tmp_path, monkeypatch, atom_bytes
@@ -237,22 +401,27 @@ def _plan(path, **kw):
 
 
 @pytest.mark.parametrize(
-    "lon, left, cols, first",
+    "lon, left, cols, first, periodic",
     [
         # 1 degree, 0.5 .. 359.5: the centres past 180 move west, the roll starts at stored column 180
-        (np.arange(360) + 0.5, -180.0, 360, 180),
+        (np.arange(360) + 0.5, -180.0, 360, 180, True),
         # ERA5: 0.25 degree, 0 .. 359.75; the centre at 180 stays, so the grid runs -179.875 .. 180.125
-        (np.arange(1440) * 0.25, -179.875, 1440, 721),
+        (np.arange(1440) * 0.25, -179.875, 1440, 721, True),
         # stored 0..360 inclusive: the last centre is the first again and is dropped
-        (np.arange(361) * 1.0, -179.5, 360, 181),
+        (np.arange(361) * 1.0, -179.5, 360, 181, True),
         # wholly east of 180: shifted by 360, not rolled
-        (np.arange(60) + 190.5, 190.0 - 360, 60, 0),
+        (np.arange(60) + 190.5, 190.0 - 360, 60, 0, False),
     ],
     ids=["0.5..359.5", "era5", "inclusive", "east-of-180"],
 )
-def test_the_plan_puts_longitudes_into_minus_180_180(tmp_path, lon, left, cols, first):
+def test_the_plan_puts_longitudes_into_minus_180_180(
+    tmp_path, lon, left, cols, first, periodic
+):
     plan = _plan(_lon_store(tmp_path / "s.zarr", lon))
     assert plan.wrap is True and plan.src_shape[1] == cols
+    assert (
+        plan.periodic is periodic
+    )  # a grid round the whole circle is read modulo its columns
     assert plan.src_transform[2] == pytest.approx(left)
     xpos = plan.positions[plan.dims[-1]]
     assert xpos[0] == first and len(xpos) == cols
@@ -261,20 +430,68 @@ def test_the_plan_puts_longitudes_into_minus_180_180(tmp_path, lon, left, cols, 
     assert 0 <= z.x0 <= z.x1 < 2**z.z
 
 
+def test_a_window_past_the_edge_of_a_full_circle_grid_reads_the_other_side(tmp_path):
+    """ERA5's layout: plan column -1 is the cell at 180 (the last plan column), -2 the one before it, and plan column
+    1440 is the first stored column. The 180 cell and the one east of it are stored next to each other, so the
+    margin and the first columns are one run."""
+    from databricks.labs.gbx.zarr import _pyramid as P
+
+    plan = _plan(_lon_store(tmp_path / "s.zarr", np.arange(1440) * 0.25))
+    arrays = P._arrays(plan, None, None, 64 << 20, 1)
+    b = P._build_of(plan, arrays, str(tmp_path / "x"), 64 << 20)
+    assert P._x_runs(b, -2, 2) == [(719, 723, False)]
+    assert P._x_runs(b, 1438, 1442) == [(719, 723, False)]
+    w = P._source_window(b, plan.levels[0], 0, 256, 0, 256)
+    assert w[2] < 0  # the window is not cut at the first plan column
+
+
 def test_a_grid_inside_180_is_left_alone(tmp_path):
     plan = _plan(_lon_store(tmp_path / "s.zarr", np.arange(360) - 179.5))
     assert plan.src_transform[2] == pytest.approx(-180.0)
     assert plan.positions[plan.dims[-1]].tolist() == list(range(360))
 
 
-def test_a_source_that_crosses_180_without_the_whole_circle_is_refused(tmp_path):
+def test_a_source_that_crosses_180_without_the_whole_circle_gets_a_full_circle_grid(
+    tmp_path,
+):
+    """170.5..199.5 is data on both sides of the dateline: the plan grid is the whole circle, and the columns the
+    source does not have are not stored columns (-1) that a build fills."""
     from databricks.labs.gbx.zarr.errors import ZarrUnsupported
 
     path = _lon_store(tmp_path / "s.zarr", np.arange(30) + 170.5)
-    with pytest.raises(ZarrUnsupported, match="cross 180 without covering.*Fix:"):
-        _plan(path)
-    # as a native pyramid it stays as it is
+    plan = _plan(path)
+    cols = plan.positions[plan.dims[-1]]
+    assert plan.src_shape[1] == 360 and plan.periodic
+    assert plan.src_transform[2] == pytest.approx(-180.0)
+    assert (cols >= 0).sum() == 30 and (cols < 0).sum() == 330
+    # 170.5 .. 179.5 are the last plan columns, 180.5 .. 199.5 (= -179.5 .. -160.5) the first
+    assert cols[:20].tolist() == list(range(10, 30)) and cols[-10:].tolist() == list(
+        range(10)
+    )
+    assert plan.levels[0].x0 == 0 and plan.levels[0].x1 == 2 ** plan.levels[0].z - 1
+    # a native level would be 360 degrees wide and empty: it is refused, with the way out
+    with pytest.raises(
+        ZarrUnsupported, match="cross 180 without covering.*Fix:.*tile matrix set"
+    ):
+        _plan(path, tms="native", wrap_longitude=True)
     assert _plan(path, tms="native").src_transform[2] == pytest.approx(170.0)
+
+
+def test_a_pacific_box_is_a_full_circle_grid_in_either_tile_matrix_set(tmp_path):
+    for tms in ("WebMercatorQuad", "WorldCRS84Quad"):
+        plan = _plan(
+            _lon_store(tmp_path / f"{tms}.zarr", np.arange(120) + 120.5), tms=tms
+        )
+        cols = plan.positions[plan.dims[-1]]
+        assert plan.src_shape[1] == 360 and (cols >= 0).sum() == 120
+        # 120.5 .. 179.5 then -179.5 .. -120.5: stored 0..59 are plan 300..359, stored 60..119 plan 0..59
+        assert (
+            cols[0] == 60
+            and cols[59] == 119
+            and cols[60] == -1
+            and cols[300] == 0
+            and cols[-1] == 59
+        )
 
 
 def test_longitudes_past_360_are_refused(tmp_path):
@@ -285,12 +502,16 @@ def test_longitudes_past_360_are_refused(tmp_path):
         _plan(path)
 
 
-def test_a_selection_across_the_antimeridian_is_refused(tmp_path):
+def test_a_selection_across_the_antimeridian_is_a_full_circle_grid(tmp_path):
     from databricks.labs.gbx.zarr.errors import ZarrUnsupported
 
     path = _lon_store(tmp_path / "s.zarr", np.arange(360) - 179.5)
-    with pytest.raises(ZarrUnsupported, match="crosses the antimeridian.*Fix:"):
-        _plan(path, sel={"longitude": slice(170.0, -170.0)})
+    sel = {"longitude": slice(170.0, -170.0)}
+    plan = _plan(path, sel=sel)
+    cols = plan.positions[plan.dims[-1]]
+    assert plan.src_shape[1] == 360 and (cols >= 0).sum() == 20
+    with pytest.raises(ZarrUnsupported, match="cross 180 without covering.*Fix:"):
+        _plan(path, sel=sel, tms="native", wrap_longitude=True)
 
 
 def test_wrap_false_is_fine_for_a_source_inside_180(tmp_path):
@@ -339,6 +560,129 @@ def test_a_registered_table_over_a_0_360_grid_builds_the_same_pyramid(
             zarr.open_array(f"{a}/{lv}/t", mode="r")[:],
             zarr.open_array(f"{b}/{lv}/t", mode="r")[:],
         )
+
+
+# --- a source that crosses the dateline without covering the circle -------------------
+
+BOXES = [(170.0, 200.0), (120.0, 240.0)]
+BOX_IDS = ["170..200", "pacific"]
+
+
+@pytest.mark.parametrize("box", BOXES, ids=BOX_IDS)
+@pytest.mark.parametrize("tms", ["WebMercatorQuad", "WorldCRS84Quad"])
+def test_a_box_across_the_dateline_builds_and_equals_a_reference(
+    spark_delta, tmp_path, box, tms
+):
+    """The labels lo..hi of a 0..360 store, a box with data on both sides of the dateline. The plan grid is the whole
+    circle, the columns the box lacks are filled, and every method equals a warp of the same data placed on -180..180
+    (periodic padding, NaN outside the box) onto the same level. Chunks with no data are not written.
+    """
+    from databricks.labs.gbx.zarr import _pyramid as P
+
+    names = [f"v_{m}" for m in RESAMPLING]
+    src = H.global_0_360_store(
+        tmp_path / "g.zarr", deg=1.0, variables=names, noisy=True
+    )
+    how = {n: n[2:] for n in names}
+    sel = {"longitude": slice(*box)}
+    out = str(tmp_path / "w.zarr")
+    got = gbx_zarr_pyramid(
+        spark_delta, str(src), out, tms=tms, variables=names, resampling=how, sel=sel
+    )
+    plan = P.plan_pyramid(
+        None,
+        str(src),
+        **{
+            **P.defaults(),
+            "tms": tms,
+            "variables": names,
+            "resampling": how,
+            "sel": sel,
+        },
+    )
+    lv = plan.levels[0]
+    assert list(got["levels"])[0] == lv.name and plan.src_shape[1] == 360
+    for n in names:
+        rolled, tr = H.rolled_minus180(src, n, pad=8, box=box)
+        ref = _warp_ref(lv, rolled, tr, n[2:], "f4")
+        have = zarr.open_array(f"{out}/{lv.name}/{n}", mode="r")[0]
+        if n == "v_sum":
+            # GDAL's sum with NaN as nodata fills and empties cells by the window it is given, so there is no
+            # whole-level reference for it: the cells with data hold finite sums, and the cut test holds its bytes
+            assert np.isfinite(have).any() and np.isnan(have).any()
+            continue
+        np.testing.assert_allclose(
+            have, ref, rtol=1e-5, atol=1e-9, equal_nan=True, err_msg=n
+        )
+        assert np.isfinite(have).any() and np.isnan(have).any()
+
+
+@pytest.mark.parametrize("box", BOXES, ids=BOX_IDS)
+@pytest.mark.parametrize("atom_bytes", [None, 1 << 17], ids=["chunks", "bands"])
+def test_a_box_across_the_dateline_is_the_same_bytes_however_the_work_is_cut(
+    spark_delta, tmp_path, monkeypatch, box, atom_bytes
+):
+    """Cut independence for a box that crosses the dateline and the stored seam: a default build and a build of a unit
+    a chunk with a 1 MiB budget are equal in every bit, every method, steps with different NaN masks.
+    """
+    from databricks.labs.gbx.zarr import _pyramid, _read
+
+    names = [f"v_{m}" for m in RESAMPLING]
+    src = H.global_0_360_store(
+        tmp_path / "g.zarr", steps=3, deg=0.5, variables=names, noisy=True
+    )
+    kw = {
+        "variables": names,
+        "resampling": {f"v_{m}": m for m in RESAMPLING},
+        "sel": {"longitude": slice(*box)},
+    }
+    if atom_bytes:
+        monkeypatch.setattr(_pyramid, "_ATOM_BYTES", atom_bytes)
+    whole = str(tmp_path / "whole.zarr")
+    got = gbx_zarr_pyramid(spark_delta, str(src), whole, **kw)
+    cut = str(tmp_path / "cut.zarr")
+    with monkeypatch.context() as m:
+        m.setattr(_read, "_budget_bytes", lambda: 1 << 20)
+        gbx_zarr_pyramid(spark_delta, str(src), cut, shards=False, **kw)
+    assert len(got["levels"]) >= 3
+    for lv in got["levels"]:
+        for n in names:
+            np.testing.assert_array_equal(
+                zarr.open_array(f"{cut}/{lv}/{n}", mode="r")[:],
+                zarr.open_array(f"{whole}/{lv}/{n}", mode="r")[:],
+                err_msg=f"{n} at zoom {lv}",
+            )
+
+
+@pytest.mark.parametrize("method", _CLASS_METHODS)
+def test_classes_with_no_fill_across_the_dateline_keep_their_classes(
+    spark_delta, tmp_path, method
+):
+    """A uint8 variable with no fill value has nothing to say 'no data' with, so the columns a box lacks are empty
+    in the warp (as a float route) and become the output fill. Class 0 is not a class here and must not appear
+    inside the box, nor move a class at its edge."""
+    from databricks.labs.gbx.zarr import _pyramid as P
+
+    src = H.global_0_360_store(tmp_path / "g.zarr", classes=["u"], variables=["t"])
+    box = BOXES[0]
+    out = str(tmp_path / "c.zarr")
+    sel = {"longitude": slice(*box)}
+    gbx_zarr_pyramid(
+        spark_delta, str(src), out, variables=["u"], resampling=method, sel=sel
+    )
+    plan = P.plan_pyramid(
+        None,
+        str(src),
+        **{**P.defaults(), "variables": ["u"], "resampling": method, "sel": sel},
+    )
+    lv = plan.levels[0]
+    rolled, tr = H.rolled_minus180(src, "u", pad=8, box=box)
+    ref = _warp_ref(lv, rolled, tr, method, "f4")
+    want = np.where(np.isnan(ref), 0, ref).astype("u1")
+    have = zarr.open_array(f"{out}/{lv.name}/u", mode="r")[0]
+    assert have.dtype == np.dtype("u1")
+    np.testing.assert_array_equal(have, want)
+    assert set(np.unique(have)) <= {0, 1, 2, 3, 4} and (have > 0).any()
 
 
 # --- N-D roles, labels and the forecast blocks ----------------------------------------
@@ -531,3 +875,87 @@ def test_a_forecast_cube_builds_as_a_web_pyramid_with_its_coordinates_in_every_l
     cells = finest[1, 3][np.isfinite(finest[1, 3])]
     assert cells.size and np.all(cells == 8.0)
     assert _cube(out)["lead"]["period"] == "PT6H"
+
+
+@pytest.mark.parametrize("fmt", [3, 2], ids=["v3 string", "v2 object"])
+def test_a_string_coordinate_becomes_an_int_index_with_labels(
+    spark_delta, tmp_path, fmt
+):
+    """The spec's main label case: scenario names stored as text. The pyramid writes an int32 index and the names in
+    `gbx:labels`, keeps the coordinate's other attributes, and the result reads and samples back with the names.
+    """
+    from databricks.labs.gbx.zarr import gbx_zarr_read
+
+    src = str(H.text_labelled_store(tmp_path / "t.zarr", fmt))
+    out = str(tmp_path / "p.zarr")
+    gbx_zarr_pyramid(
+        spark_delta, src, out, tms="native", roles={"scenario": "scenario"}
+    )
+    s = zarr.open_array(f"{out}/0/scenario", mode="r")
+    assert s.dtype == np.dtype("int32") and s.attrs["gbx:labels"] == [
+        "ssp126",
+        "ssp245",
+        "ssp585",
+    ]
+    assert s.attrs["long_name"] == "emissions scenario"
+    np.testing.assert_array_equal(s[:], [0, 1, 2])
+    dim = _cube(out)["dimensions"][0]
+    assert dim["kind"] == "label" and dim["values"] == ["ssp126", "ssp245", "ssp585"]
+    rows = gbx_zarr_read(spark_delta, out, level=0, output="table").collect()
+    assert sorted({r["scenario"] for r in rows}) == ["ssp126", "ssp245", "ssp585"]
+    pts = spark_delta.createDataFrame([("POINT (10.0 41.0)",)], "geom STRING")
+    a = sorted(
+        (r["scenario"], r["v"])
+        for r in gbx_zarr_sample(spark_delta, pts, src).collect()
+    )
+    b = sorted(
+        (r["scenario"], r["v"])
+        for r in gbx_zarr_sample(spark_delta, pts, out, level=0).collect()
+    )
+    assert a == b and len(a) == 3
+
+
+def test_selected_text_labels_are_renumbered(spark_delta, tmp_path):
+    src = str(H.text_labelled_store(tmp_path / "t.zarr"))
+    out = str(tmp_path / "p.zarr")
+    gbx_zarr_pyramid(
+        spark_delta,
+        src,
+        out,
+        tms="native",
+        sel={"scenario": ["ssp245", "ssp585"]},
+    )
+    s = zarr.open_array(f"{out}/0/scenario", mode="r")
+    assert s.attrs["gbx:labels"] == ["ssp245", "ssp585"]
+    np.testing.assert_array_equal(s[:], [0, 1])
+
+
+def test_a_lead_that_does_not_decode_is_a_store_problem_unless_roles_said_so(tmp_path):
+    from databricks.labs.gbx.zarr.errors import ZarrError, ZarrUnsupported
+
+    path = forecast_store(tmp_path / "s.zarr")
+    lead = zarr.open_array(f"{path}/lead_time", mode="r+")
+    lead.attrs.update({"units": "hours since 2024-09-24T00:00:00"})
+    with pytest.raises(ZarrUnsupported, match="lead_time.*Fix:.*days.*no 'since'") as e:
+        _plan(path)
+    assert isinstance(e.value, ZarrError)
+    # asked for with roles=, a value the caller gave: an argument error
+    plain = forecast_store(tmp_path / "p.zarr")
+    zarr.open_array(f"{plain}/lead_time", mode="r+").attrs.update({"units": "1"})
+    del zarr.open_array(f"{plain}/lead_time", mode="r+").attrs["standard_name"]
+    with pytest.raises(ValueError, match="lead_time.*Fix:.*days"):
+        _plan(plain, roles={"lead_time": "lead"})
+    # days are a duration like hours
+    days = forecast_store(tmp_path / "d.zarr")
+    zarr.open_array(f"{days}/lead_time", mode="r+").attrs.update({"units": "days"})
+    assert _plan(days).durations["lead_time"][1] == 6 * 86_400_000_000
+
+
+def test_wrap_longitude_true_on_a_projected_grid_is_refused(tmp_path):
+    path = str(H.projected_store(tmp_path / "p.zarr"))
+    with pytest.raises(ValueError, match="wrap_longitude=True.*projected.*Fix:"):
+        _plan(path, grid_crs="EPSG:5070", wrap_longitude=True)
+    assert (
+        _plan(path, grid_crs="EPSG:5070").wrap is True
+    )  # the default is not an argument
+    assert _plan(path, grid_crs="EPSG:5070", wrap_longitude=False).wrap is False

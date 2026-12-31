@@ -174,49 +174,103 @@ _LON_TOL = 1e-6  # of a cell: how far past a limit a longitude may be and still 
 _CIRCLE_TOL = 0.01  # of a cell: how far a grid's span may be from 360 degrees and still be the whole circle
 
 
-def wrap_longitudes(lon, step: float):
-    """``(index, wrapped)`` that bring the longitude centres ``lon`` (in plan order, west to east) into -180..180, or
-    ``None`` when they need nothing: they are already there, or lie outside -180..360 (which the level math refuses).
+@dataclass(frozen=True)
+class Wrapped:
+    """A longitude axis put into -180..180 (``wrap_longitudes``): ``index[p]`` is the input centre of plan column
+    ``p`` (-1 for a column the source lacks, a grid of the whole circle with gaps), ``first`` the centre of plan
+    column 0, ``periodic`` whether the columns go round the whole circle (a window past either end then reads the
+    other end) and ``centres`` the wrapped centres of a grid with no gaps (``None`` otherwise).
+    """
+
+    index: np.ndarray
+    first: float
+    periodic: bool
+    centres: np.ndarray | None = None
+
+
+def _circle(count: int, step: float) -> bool:
+    """Whether ``count`` cells of ``step`` degrees go round the whole circle."""
+    return abs(count * step - 360.0) <= step * _CIRCLE_TOL
+
+
+def wrap_longitudes(lon, step: float, *, fill: bool = False) -> Wrapped | None:
+    """The longitude centres ``lon`` (in plan order, west to east) put into -180..180, or ``None`` when they need
+    nothing (they are already there and do not go round the circle, or lie outside -180..360, which the level math
+    refuses).
 
     A centre past 180 moves 360 degrees west, so a 0..360 grid becomes -180..180 and a grid wholly east of 180 is
     shifted. A centre at exactly 180 stays there. ``lon`` may hold two arcs, the one up to the end of a stored
-    longitude axis and then the one from its start (a selection across the seam): they are joined as one run.
-    ``index`` says which input centre each wrapped centre is, in west to east order, so the columns follow the roll;
-    a grid stored 0..360 inclusive (its last centre is its first again) drops that repeat. The result must be one
-    regular grid: a source that crosses 180 without covering the whole circle leaves a gap, and is refused.
+    longitude axis and then the one from its start (a selection across the seam): they are joined as one run. A grid
+    stored 0..360 inclusive (its last centre is its first again) drops that repeat.
+
+    A source that crosses 180 without covering the circle has a gap once wrapped. With ``fill`` (a tile matrix set)
+    the grid becomes the whole circle on the source's own lattice, and ``index`` is -1 for the columns it lacks; they
+    are empty cells, and a chunk with nothing in it is not written. Without it (a native level) such a source is
+    refused. ``periodic`` is true for any grid that goes round the circle, wrapped or not: a kernel at one end of it
+    must see the cells at the other.
     """
     from databricks.labs.gbx.zarr.errors import ZarrUnsupported
 
     lon = np.asarray(lon, dtype=np.float64)
-    tol = abs(step) * _LON_TOL
+    step = abs(float(step))
+    tol = step * _LON_TOL
     if (
         lon.size < 2
         or not np.isfinite(lon).all()
         or lon.min() < -180.0 - tol
         or lon.max() > 360.0 + tol
-        or lon.max() <= 180.0 + tol
     ):
         return None
+    drops = np.diff(lon) < 0
+    if not drops.any() and lon.max() <= 180.0 + tol:
+        # inside already: only a grid that goes round the circle has something to say (its ends are neighbours)
+        if not _circle(lon.size, step):
+            return None
+        return Wrapped(np.arange(lon.size, dtype=np.int64), float(lon[0]), True)
     # the arcs of a seam selection: each drop is the seam, and what follows it is a turn further east
-    u = lon + 360.0 * np.concatenate(([0.0], np.cumsum(np.diff(lon) < 0)))
+    u = lon + 360.0 * np.concatenate(([0.0], np.cumsum(drops)))
     keep = lon.size
-    if abs(u[-1] - u[0] - 360.0) <= abs(step) * _CIRCLE_TOL:
+    if abs(u[-1] - u[0] - 360.0) <= step * _CIRCLE_TOL:
         keep -= 1  # stored 0..360 inclusive: the last centre is the first again
     u = u[:keep]
     k = np.where(u > 180.0 + tol, np.ceil((u - 180.0 - tol) / 360.0), 0.0)
     w = u - 360.0 * k
-    index = np.argsort(w, kind="stable")
-    ws = w[index]
-    if (
-        keep > 1
-        and not (np.abs(np.diff(ws) - abs(step)) <= abs(step) * _CIRCLE_TOL).all()
-    ):
+    order = np.argsort(w, kind="stable")
+    ws = w[order]
+    if keep < 2 or (np.abs(np.diff(ws) - step) <= step * _CIRCLE_TOL).all():
+        return Wrapped(order.astype(np.int64), float(ws[0]), _circle(keep, step), ws)
+    span = f"{lon.min():g} to {lon.max():g}"
+    if not fill:
         raise ZarrUnsupported(
-            f"The source's longitudes {lon.min():g} to {lon.max():g} cross 180 without covering the whole globe, "
-            "so no grid from -180 to 180 holds them.",
-            fix="select longitudes on one side of 180 with sel, or use tms='native' and leave wrap_longitude unset.",
+            f"The source's longitudes {span} cross 180 without covering the whole globe, so a native level of them "
+            "would be 360 degrees wide and mostly empty.",
+            fix="leave wrap_longitude unset to keep their longitudes, or build a tile matrix set pyramid.",
         )
-    return index.astype(np.int64), ws
+    nfull = round(360.0 / step)
+    if not _circle(nfull, step):
+        raise ZarrUnsupported(
+            f"The source's longitudes {span} cross 180 and its {step:g} degree cells do not divide the circle, so "
+            "its cells on the two sides of 180 are not one grid.",
+            fix="select longitudes on one side of 180 with sel.",
+        )
+    # the circle on the source's own lattice: centres in (-180, 180], a centre at 180 stays at 180
+    first = float(ws[0] + step * np.ceil((-180.0 + tol - ws[0]) / step))
+    exact = (ws - first) / step
+    pos = np.rint(exact)
+    if (np.abs(exact - pos) > _CIRCLE_TOL).any():
+        raise ZarrUnsupported(
+            f"The source's longitudes {span} are not on one grid once the part east of 180 is moved west.",
+            fix="select longitudes on one side of 180 with sel.",
+        )
+    pos = pos.astype(np.int64) % nfull
+    if np.unique(pos).size != pos.size:
+        raise ZarrUnsupported(
+            f"The source's longitudes {span} overlap once wrapped round the circle.",
+            fix="select less than 360 degrees of longitude with sel.",
+        )
+    index = np.full(nfull, -1, dtype=np.int64)
+    index[pos] = order
+    return Wrapped(index, first, True)
 
 
 def _first_zoom(t, res: float) -> int:

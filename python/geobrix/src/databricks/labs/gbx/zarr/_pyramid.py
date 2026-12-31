@@ -322,7 +322,9 @@ class PyramidPlan:
     ``variables`` are the output names (a multiscale source's level prefix dropped: ``t2m``, not ``0/t2m``) and
     ``paths`` the source array each is read from. ``dims`` are the dimensions of every variable in the pyramid: the
     source's non-spatial dimensions in source order, then the two spatial ones (``dims[-2:]`` is ``(y, x)``).
-    ``positions[d]`` is the source index of each cell the plan keeps along ``d``, in plan order: ascending time for
+    ``positions[d]`` is the source index of each cell the plan keeps along ``d``, in plan order (-1 for a longitude column
+    the source lacks, when a source that crosses 180 became the whole circle; ``periodic`` says the longitude columns go
+    round the circle): ascending time for
     the time-role dimension, and for the two spatial dimensions north to south and west to east, so an array stored
     south to north lists its rows backwards (the build reads them in that order and flips the block). ``steps`` are the
     kept time values (aware UTC datetimes, ascending; empty with no time-role dimension), one per
@@ -358,6 +360,7 @@ class PyramidPlan:
     kinds: dict[str, str] = field(default_factory=dict)
     labels: dict[str, list] = field(default_factory=dict)
     durations: dict[str, list] = field(default_factory=dict)
+    periodic: bool = False
     coord_paths: dict[str, str | None] = field(default_factory=dict)
     flag: bool | None = None
 
@@ -536,13 +539,17 @@ def _spatial_range(axis, dim: str, cpath, coords) -> tuple[int, int]:
     return ranges[0]
 
 
-def _source_grid(meta, ydim, xdim, axis_of, by_dim, coords, wrap: bool = False):
-    """``(src_transform, src_shape, ypos, xpos)`` of the selected cells of a regular grid: the rasterio
-    geotransform, the shape, and the source index of each row (north to south) and column (west to east).
+def _source_grid(
+    meta, ydim, xdim, axis_of, by_dim, coords, wrap: bool = False, fill: bool = False
+):
+    """``(src_transform, src_shape, ypos, xpos, periodic)`` of the selected cells of a regular grid: the rasterio
+    geotransform, the shape, the source index of each row (north to south) and of each column (west to east, -1 for a
+    column the source does not have), and whether the columns go round the whole circle.
 
     With ``wrap`` the longitudes are put into -180..180 (``_tms.wrap_longitudes``): the transform and shape are those
-    of the wrapped grid, and ``xpos`` lists the stored column of each wrapped column, so a 0..360 axis rolls and a
-    selection across its stored seam is one run.
+    of the wrapped grid and ``xpos`` lists the stored column of each wrapped column, so a 0..360 axis rolls and a
+    selection across its stored seam is one run. With ``fill`` a source that crosses 180 without covering the circle
+    becomes the whole circle, its missing columns -1.
     """
     from databricks.labs.gbx.zarr import _tiles, _tms
 
@@ -573,25 +580,28 @@ def _source_grid(meta, ydim, xdim, axis_of, by_dim, coords, wrap: bool = False):
         xpos = np.arange(xa, xb, dtype=np.int64)
         if not cx[xa] <= cx[xb - 1]:
             xpos = xpos[::-1].copy()
-    fixed = _tms.wrap_longitudes(cx[xpos], xstep) if wrap else None
+    fixed = _tms.wrap_longitudes(cx[xpos], xstep, fill=fill) if wrap else None
+    periodic = False
     if fixed is not None:
-        index, centres = fixed
-        xpos = xpos[index]
-        left = float(centres[0]) - xstep / 2.0
-        if _tiles.affine_of(cy[ylo:yhi], centres.astype(cx.dtype)) is None:
+        periodic = fixed.periodic
+        left = fixed.first - xstep / 2.0
+        if fixed.centres is not None and (
+            _tiles.affine_of(cy[ylo:yhi], fixed.centres.astype(cx.dtype)) is None
+        ):
             raise ZarrUnsupported(
                 f"the wrapped {xdim!r} coordinates of array {meta.name!r} are not a regular grid",
                 fix="select longitudes on one side of 180 with sel, or use tms='native'",
             )
+        xpos = np.where(fixed.index >= 0, xpos[np.maximum(fixed.index, 0)], -1)
     elif seam:
         raise ZarrUnsupported(
-            f"the selection of {xdim!r} crosses the antimeridian, which no grid from -180 to 180 holds",
-            fix="select longitudes on one side of 180 with sel, or use tms='native'",
+            f"the selection of {xdim!r} crosses the stored seam of longitudes outside -180..360",
+            fix="select longitudes between -180 and 360 with sel, or use tms='native'",
         )
     else:
         left = float(cx[xa:xb].min()) - xstep / 2.0
     transform = (xstep, 0.0, left, 0.0, -ystep, float(cy[ya:yb].max()) + ystep / 2.0)
-    return transform, (yb - ya, len(xpos)), ypos, xpos
+    return transform, (yb - ya, len(xpos)), ypos, xpos.astype(np.int64), periodic
 
 
 def _refuse_unwrapped(axis, cpath, coords) -> None:
@@ -608,10 +618,11 @@ def _refuse_unwrapped(axis, cpath, coords) -> None:
         )
 
 
-def _describe_dims(nonspatial, role_of, by_dim, coords, positions):
+def _describe_dims(nonspatial, role_of, by_dim, coords, positions, given=()):
     """``(kinds, labels, durations)`` of the non-spatial dimensions, for the descriptor: each one's kind, the labels
-    or numbers of a number or label dimension, and the microseconds of each kept cell of a duration dimension.
-    """
+    or numbers of a number or label dimension, and the microseconds of each kept cell of a duration dimension. A
+    ``lead`` that does not decode to durations is a store problem (``ZarrUnsupported``), or an argument one
+    (``ValueError``) when its role is one the caller ``given`` with ``roles=``."""
     kinds, labels, durations = {}, {}, {}
     for d in nonspatial:
         cpath = by_dim[d]
@@ -625,10 +636,16 @@ def _describe_dims(nonspatial, role_of, by_dim, coords, positions):
             labels[d] = (held if held is not None else positions[d]).tolist()
         elif kinds[d] == "duration":
             if held is None or held.dtype.kind != "m" or np.isnat(held).any():
-                raise ValueError(
-                    f"the lead dimension {d!r} does not decode to durations, so its lead times cannot be described. "
-                    "Fix: give its coordinate CF duration units (hours, minutes or seconds) and "
-                    "standard_name 'forecast_period', or pass roles= without 'lead' for it."
+                what = f"the lead dimension {d!r} does not decode to durations, so its lead times cannot be described"
+                units = "CF duration units (days, hours, minutes or seconds, with no 'since')"
+                if d in given:
+                    raise ValueError(
+                        f"{what}. Fix: give its coordinate {units} and standard_name 'forecast_period', "
+                        "or pass roles= without 'lead' for it."
+                    )
+                raise ZarrUnsupported(
+                    what,
+                    fix=f"give its coordinate {units}, with standard_name 'forecast_period'",
                 )
             durations[d] = held.astype("timedelta64[us]").astype(np.int64).tolist()
     return kinds, labels, durations
@@ -747,10 +764,15 @@ def plan_pyramid(
     )
     wrap = (tms != "native") if wrap_longitude is None else bool(wrap_longitude)
     geographic = bool(resolve_crs(src_crs).is_geographic)
+    if wrap_longitude and not geographic:
+        raise ValueError(
+            "wrap_longitude=True puts longitudes into -180..180, and this grid is projected, so it has none. "
+            "Fix: leave wrap_longitude unset."
+        )
     if geographic and tms != "native" and not wrap:
         _refuse_unwrapped(axis_of[xdim], by_dim[xdim], coords)
-    src_transform, src_shape, ypos, xpos = _source_grid(
-        meta, ydim, xdim, axis_of, by_dim, coords, wrap and geographic
+    src_transform, src_shape, ypos, xpos, periodic = _source_grid(
+        meta, ydim, xdim, axis_of, by_dim, coords, wrap and geographic, tms != "native"
     )
     positions[ydim], positions[xdim] = ypos, xpos
 
@@ -768,7 +790,7 @@ def plan_pyramid(
 
     # 9. what the descriptor says of each non-spatial dimension
     kinds, labels, durations = _describe_dims(
-        nonspatial, role_of, by_dim, coords, positions
+        nonspatial, role_of, by_dim, coords, positions, given=tuple(roles or ())
     )
 
     return PyramidPlan(
@@ -803,6 +825,7 @@ def plan_pyramid(
         kinds=kinds,
         labels=labels,
         durations=durations,
+        periodic=periodic,
         coord_paths={d: by_dim[d] for d in nonspatial},
         flag=flag,
     )
@@ -822,7 +845,13 @@ _GRID_MAPPING = "spatial_ref"
 # three cells of the variable's width each. The Zarr read unit target, 16 MiB, below every task budget (a
 # Serverless task's is 32 MiB or more). Not the budget itself: an atom must not depend on the cluster.
 _ATOM_BYTES = ZARR_READ_UNIT_TARGET
-_COORD_DROP = ("bounds", "coordinates", "grid_mapping", "_FillValue")
+_COORD_DROP = (
+    "bounds",
+    "coordinates",
+    "grid_mapping",
+    "_FillValue",
+    "_ARRAY_DIMENSIONS",
+)
 
 
 @dataclass(frozen=True)
@@ -857,9 +886,14 @@ class _Build:
     # the source rows kept: start, stop and whether they run south to north
     ys: tuple[int, int, bool]
     xs: tuple[int, int, bool]
-    # the source column of each plan column, only for columns that are not one run of the source: a wrapped axis
-    # (a 0..360 axis rolled into -180..180, or a selection across its stored seam)
+    # the source column of each plan column (-1 for a column the source lacks), only for columns that are not one run
+    # of the source: a wrapped axis (a 0..360 axis rolled into -180..180, or a selection across its stored seam) or
+    # one that goes round the circle
     xcols: np.ndarray | None
+    # the columns go round the whole circle: a window past either end reads the other end (modulo the columns)
+    periodic: bool
+    # some plan column is not a source column: a read fills it
+    gaps: bool
     src_crs: str
     src_transform: tuple
     src_shape: tuple[int, int]
@@ -1076,6 +1110,18 @@ def _arrays(plan, shards, codecs, budget, slots) -> dict[tuple[str, str], _Array
 # --- coordinates and documents --------------------------------------------------------
 
 
+def _coordinate_attrs(src, cpath: str) -> dict:
+    """The attributes of the coordinate array at ``cpath``: its ``ArrayMeta``'s, or for a text array (which has none)
+    those in its document (``zarr.json``, or ``.zattrs`` in a v2 store)."""
+    meta = src.arrays.get(cpath)
+    if meta is not None:
+        return dict(meta.attrs)
+    if f"{cpath}/zarr.json" in src.metas:
+        return dict(json.loads(src.metas[f"{cpath}/zarr.json"]).get("attributes") or {})
+    raw = src.metas.get(f"{cpath}/.zattrs")
+    return dict(json.loads(raw)) if raw else {}
+
+
 def _coordinate_arrays(plan) -> dict[str, tuple[dict, np.ndarray]]:
     """``{path: (document, values)}`` of every coordinate array of the pyramid: ``y`` and ``x`` of each level, the
     grid mapping of a level that has one, and the non-spatial coordinates the source has, in every level group. A
@@ -1087,15 +1133,18 @@ def _coordinate_arrays(plan) -> dict[str, tuple[dict, np.ndarray]]:
 
     src = plan.src
     found = {}
-    stored = _read._read_coordinates(
-        src, sorted({p for p in plan.coord_paths.values() if p})
-    )
+    # a text coordinate is read for its labels, which the plan holds; its values are not the stored ones, and reading
+    # it as numbers fails
+    numeric = {p for d, p in plan.coord_paths.items() if p and plan.kinds[d] != "label"}
+    stored = _read._read_coordinates(src, sorted(numeric))
     for d, cpath in plan.coord_paths.items():
         attrs = (
             {}
             if cpath is None
             else {
-                k: x for k, x in src.arrays[cpath].attrs.items() if k not in _COORD_DROP
+                k: x
+                for k, x in _coordinate_attrs(src, cpath).items()
+                if k not in _COORD_DROP
             }
         )
         if plan.kinds[d] == "label":
@@ -1249,9 +1298,15 @@ def _source_window(b: _Build, lv: Level, y0, y1, x0, x1):
     cols = sorted(((w - c0) / a0, (e - c0) / a0))
     rows = sorted(((n - f0) / e0, (s - f0) / e0))
     r0, r1 = max(0, math.floor(rows[0]) - 2), min(ny, math.ceil(rows[1]) + 2)
-    c0_, c1 = max(0, math.floor(cols[0]) - 2), min(nx, math.ceil(cols[1]) + 2)
+    c0_, c1 = math.floor(cols[0]) - 2, math.ceil(cols[1]) + 2
+    if (
+        not b.periodic
+    ):  # a grid round the circle has no end to stop at: its margin is the other end's cells
+        c0_, c1 = max(0, c0_), min(nx, c1)
     if r0 >= r1 or c0_ >= c1:
         return None
+    if b.gaps and not _x_pieces(b, c0_, c1):
+        return None  # a window of columns the source lacks holds nothing to warp
     return r0, r1, c0_, c1
 
 
@@ -1362,29 +1417,48 @@ def _source_span(span: tuple[int, int, bool], lo: int, hi: int):
     return stop - hi, stop - lo, True
 
 
-def _runs(pos) -> list[tuple[int, int, bool]]:
-    """``[(start, stop, flip)]``: the source indices ``pos`` as runs of consecutive indices, each ascending or (flip)
-    descending. A wrapped axis is two runs where it crosses the stored seam; every other window is one.
+def _runs_at(pos) -> list[tuple[int, int, int, bool]]:
+    """``[(offset, start, stop, flip)]``: the source indices ``pos`` as runs of consecutive indices, each ascending or
+    (flip) descending, and where each starts in ``pos``. A negative index is a column the source lacks and is no run.
+    A wrapped axis is two runs where it crosses the stored seam; every other window is one.
     """
     p = np.asarray(pos).tolist()
     out, i = [], 0
     while i < len(p):
+        if p[i] < 0:
+            i += 1
+            continue
         j, step = i + 1, 0
-        if j < len(p) and abs(p[j] - p[i]) == 1:
+        if j < len(p) and p[j] >= 0 and abs(p[j] - p[i]) == 1:
             step = p[j] - p[i]
-            while j < len(p) and p[j] - p[j - 1] == step:
+            while j < len(p) and p[j] >= 0 and p[j] - p[j - 1] == step:
                 j += 1
         a, z = p[i], p[j - 1]
-        out.append((min(a, z), max(a, z) + 1, step < 0))
+        out.append((i, min(a, z), max(a, z) + 1, step < 0))
         i = j
     return out
 
 
+def _runs(pos) -> list[tuple[int, int, bool]]:
+    """``_runs_at`` without the offsets."""
+    return [(a, z, f) for _, a, z, f in _runs_at(pos)]
+
+
+def _x_pieces(b: _Build, lo: int, hi: int) -> list[tuple[int, int, int, bool]]:
+    """The source column runs ``(offset, start, stop, flip)`` of plan columns ``[lo, hi)``, in plan order, ``offset``
+    being where the run starts in the window. A grid round the circle reads columns past either end from the other
+    end (modulo its columns); a column the source lacks is no run."""
+    if b.xcols is None:
+        start, stop, flip = _source_span(b.xs, lo, hi)
+        return [(0, start, stop, flip)]
+    if b.periodic:
+        return _runs_at(b.xcols[np.arange(lo, hi) % len(b.xcols)])
+    return _runs_at(b.xcols[lo:hi])
+
+
 def _x_runs(b: _Build, lo: int, hi: int) -> list[tuple[int, int, bool]]:
     """The source column runs ``(start, stop, flip)`` of plan columns ``[lo, hi)``, in plan order."""
-    if b.xcols is None:
-        return [_source_span(b.xs, lo, hi)]
-    return _runs(b.xcols[lo:hi])
+    return [(a, z, f) for _, a, z, f in _x_pieces(b, lo, hi)]
 
 
 def _source_boxes(b: _Build, v: str, lead_ranges, window) -> list[tuple]:
@@ -1555,13 +1629,32 @@ def _leads(b: _Build, v: str, lead_ranges, batch: int):
 def _read_steps(b: _Build, reader, v: str, arr: _Array, pos, rest, window):
     """The source cells of a run of steps and a window, decoded, as ``(steps, rows, columns)`` in plan order. The
     columns of a wrapped axis that cross the stored seam are read as two runs and joined in plan order, so the
-    window is the same array however it is cut."""
+    window is the same array however it is cut. A column the source lacks holds the variable's missing value (NaN, or
+    its marker); an integer with no marker has none, so a plan with such columns reads it as floating point with NaN
+    there (``_work_dtype``, as the warp then runs it)."""
     r0, r1, c0, c1 = window
     parts = [
-        _read_run(b, reader, v, arr, pos, rest, (r0, r1), run)
-        for run in _x_runs(b, c0, c1)
+        (off, _read_run(b, reader, v, arr, pos, rest, (r0, r1), (a, z, f)))
+        for off, a, z, f in _x_pieces(b, c0, c1)
     ]
-    return parts[0] if len(parts) == 1 else np.concatenate(parts, axis=2)
+    dtype = np.dtype(arr.meta.dtype)
+    work = _work_dtype(dtype, arr.missing, b.gaps)
+    if work != dtype:
+        parts = [(off, p.astype(work)) for off, p in parts]
+    width = c1 - c0
+    if len(parts) == 1 and parts[0][1].shape[2] == width:
+        return parts[0][1]
+    first = parts[0][1]
+    # a column that is not stored is NaN, or a stored integer's marker; the pieces of a grid with no gap cover it
+    gap = (
+        np.nan
+        if first.dtype.kind == "f"
+        else (0 if arr.missing is None else arr.missing)
+    )
+    out = np.full((first.shape[0], first.shape[1], width), gap, first.dtype)
+    for off, p in parts:
+        out[:, :, off : off + p.shape[2]] = p
+    return out
 
 
 def _read_run(b: _Build, reader, v: str, arr: _Array, pos, rest, rows, cols):
@@ -1632,6 +1725,11 @@ def _finest_unit(b: _Build, u: dict) -> tuple[int, int]:
     )
     written, shards = 0, set()
     src_crs, dst_crs = resolve_crs(b.src_crs), resolve_crs(lv.crs)
+    # an integer with no missing marker, from a plan with columns the source lacks, is warped as floating point with
+    # NaN for them (as a padded coarser level is reduced): a 0 there would be a class
+    work = _work_dtype(dtype, arr.missing, b.gaps)
+    floaty = work != dtype
+    nodata = float("nan") if floaty else arr.missing
     warps = (
         {}
         if native
@@ -1643,10 +1741,12 @@ def _finest_unit(b: _Build, u: dict) -> tuple[int, int]:
                 dst_transform=lv.transform_affine * _translation(a.xa, a.ya),
                 dst_crs=dst_crs,
                 resampling=Resampling[WARP[arr.method]],
-                src_nodata=arr.missing,
+                src_nodata=nodata,
                 # an integer with no missing value has no destination nodata either: GDAL would move a valid cell
                 # equal to it (0, the fill) to the next value
-                dst_nodata=None if arr.missing is None else arr.fill,
+                dst_nodata=(
+                    nodata if floaty else (None if arr.missing is None else arr.fill)
+                ),
                 **_pin(b, lv, a),
             )
             for a in atoms
@@ -1660,17 +1760,23 @@ def _finest_unit(b: _Build, u: dict) -> tuple[int, int]:
                     b, reader, arr.var, arr, pos, rest, (u0, u1, v0, v1)
                 )
                 if dst is None:
-                    dst = np.full((values.shape[0], y1 - y0, x1 - x0), arr.fill, dtype)
+                    dst = np.full(
+                        (values.shape[0], y1 - y0, x1 - x0),
+                        np.nan if floaty else arr.fill,
+                        work,
+                    )
                 if native:
                     dst[:] = values
                     continue
                 for a in members:
                     r0, r1, c0, c1 = a.window
                     piece = np.ascontiguousarray(
-                        values[:, r0 - u0 : r1 - u0, c0 - v0 : c1 - v0], dtype=dtype
+                        values[:, r0 - u0 : r1 - u0, c0 - v0 : c1 - v0], dtype=work
                     )
                     part = np.full(
-                        (values.shape[0], a.yb - a.ya, a.xb - a.xa), arr.fill, dtype
+                        (values.shape[0], a.yb - a.ya, a.xb - a.xa),
+                        np.nan if floaty else arr.fill,
+                        work,
                     )
                     how = warps[a]
                     # one step a call: GDAL's warp of several bands lets the NaNs of one step into the others
@@ -1678,6 +1784,8 @@ def _finest_unit(b: _Build, u: dict) -> tuple[int, int]:
                     for j in range(values.shape[0]):
                         reproject(piece[j], part[j], **how)
                     dst[:, a.ya - y0 : a.yb - y0, a.xa - x0 : a.xb - x0] = part
+            if floaty:
+                dst = np.where(np.isnan(dst), arr.fill, dst).astype(dtype)
             w, s = _emit(sink, arr, lead_index, dst, y0, x0)
             written += w
             shards |= s
@@ -1859,6 +1967,7 @@ def _build_of(
 
     def span(d):
         pos = plan.positions[d]
+        pos = pos[pos >= 0]
         rev = bool(len(pos) > 1 and pos[0] > pos[-1])
         return int(pos.min()), int(pos.max()) + 1, rev
 
@@ -1868,7 +1977,13 @@ def _build_of(
         lead={d: plan.positions[d] for d in plan.dims[:-2]},
         ys=span(ydim),
         xs=span(xdim),
-        xcols=None if len(_runs(plan.positions[xdim])) == 1 else plan.positions[xdim],
+        xcols=(
+            plan.positions[xdim]
+            if plan.periodic or len(_runs(plan.positions[xdim])) != 1
+            else None
+        ),
+        periodic=plan.periodic,
+        gaps=bool((plan.positions[xdim] < 0).any()),
         src_crs=plan.src_crs,
         src_transform=plan.src_transform,
         src_shape=plan.src_shape,
@@ -1993,11 +2108,15 @@ def gbx_zarr_pyramid(
       too, ``valid`` (the first and last valid time).
     - ``grid_crs``: the CRS of a grid whose store names none.
     - ``wrap_longitude``: put longitudes into -180..180. The default is ``True`` for a tile matrix set and ``False``
-      for ``"native"``. A global 0..360 source is rolled (a window across its stored seam is read as two runs of
-      columns and joined, so the seam has no gap and the result does not depend on how the work is cut), a regional
-      one east of 180 is shifted, and a selection across the seam of a 0..360 axis is one block. A source that
-      crosses 180 without covering the whole globe is refused. ``False`` with a tile matrix set on a 0..360 source is
-      refused; ``True`` with ``"native"`` makes level ``"0"`` the source rolled to -180..180.
+      for ``"native"``. A source that goes round the globe is a periodic grid: a global 0..360 source is rolled, and
+      the cells at the edges are read with their neighbours from the other side (a window past an edge is read from
+      the other end, as two runs of columns joined in order), so the dateline has no gap, in any resampling method,
+      and the result does not depend on how the work is cut. A regional source east of 180 is shifted. A source that
+      crosses 180 without covering the globe (170 to 200, the Pacific) is built on the whole circle on a tile matrix
+      set, its own cells where it has them and the fill value where it has none, and chunks with nothing in them are
+      not written; ``"native"`` refuses it, since its level would be 360 degrees wide and mostly empty. ``False``
+      with a tile matrix set on a 0..360 source is refused, as is ``True`` for a projected grid (it has no
+      longitudes); ``True`` with ``"native"`` makes level ``"0"`` the source rolled to -180..180.
     - ``shards``: ``None`` (computed, cut so a task fits its memory), ``False`` (one object per chunk) or a dict of
       dimension to shard size. ``codecs``: a Zarr v3 codec chain for each chunk.
     - ``access``, ``use_zarr_fill_value_as_mask``: as ``gbx_zarr_read``.
@@ -2010,8 +2129,9 @@ def gbx_zarr_pyramid(
     an unknown ``tms``, or ``min_zoom``/``max_zoom``/``levels`` for the other kind; ``max_zoom`` finer than the
     data; variables on different grids or CRS; a grid with no regular cells or no CRS; a ``resampling`` that is
     unknown or that a categorical variable cannot take; ``time`` or ``retain`` with no time dimension;
-    ``wrap_longitude=False`` for a tile matrix set on longitudes past 180; longitudes that cross 180 without
-    covering the globe, or that pass 360.
+    ``wrap_longitude=False`` for a tile matrix set on longitudes past 180; ``wrap_longitude=True`` for a projected
+    grid; longitudes that cross 180 without covering the globe on ``"native"``, or that pass 360; a lead
+    dimension with no CF duration units.
 
     A build writes files, so it runs in a notebook or a job and not in a SQL warehouse. A warehouse reads the
     pyramid's files through the tables built over it: the descriptor, with its roles and values, reaches SQL in

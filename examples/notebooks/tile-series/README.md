@@ -90,7 +90,7 @@ The box is the same for every size.
 | `default` | 100,000 points of 2015-01-15, chosen by a hash |
 | `day` | every pickup of 2015-01-15 |
 
-On Serverless environment 6, notebook 03 takes about 8 minutes at `default` and about 12 minutes at `day`. At `day` the pickups are 442,319 points, and the timing of the two cuts takes 3.5 minutes. At z10 the six GeoJSON tiles hold 55 MB between them, so a tree of the whole day suits a high zoom only.
+On Serverless environment 6, notebook 03 takes about 8 minutes at `default` and about 13 minutes at `day`. At `day` the pickups are 442,319 points, and the timing of the two cuts takes 3.5 minutes. At z10 the largest GeoJSON tile weighs 52 MB, or 2.3 MB gzipped. No zoom meets the 50,000-point rule, so the tree starts at z14, where the busiest tile holds 73,844 points.
 
 On Serverless environment 6, notebook 02 takes about 10 minutes at `default` and about 19 minutes at `year`. At `year` the counts take 2.5 minutes, the pyramids take 9 minutes to write, and the export of 8,760 archives takes 2.5 minutes after the pyramids, and 4 minutes from a pool that has not grown.
 

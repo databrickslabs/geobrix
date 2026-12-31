@@ -122,11 +122,11 @@ It takes 100,000 points through eight steps:
 7. **Keep the low zooms usable.** Count the points in the busiest tile of each zoom. Write a tree from the first zoom where it holds at most 50,000.
 8. **Load** the tree in OpenLayers and Leaflet, with the same time filter.
 
-The GeoJSON tiles are 5.0 times larger than the MVT tiles raw, and 0.8 times the size gzipped. The GeoJSON cut takes about half the time of the MVT cut. See [GeoJSON tile trees](../writers/tile-series#geojson).
+The 100,000 points are a 23% sample of the day. The GeoJSON tiles are 5.0 times larger than the MVT tiles raw, and 0.8 times the size gzipped. The whole day gives 5.6 and 0.84. The GeoJSON cut takes about half the time of the MVT cut. See [GeoJSON tile trees](../writers/tile-series#geojson).
 
 ![The fare of each of 100,000 New York taxi pickups on 2015-01-15](../../../resources/images/tile-series/taxi-points-fare.png)
 
-On Serverless environment 6, the default run takes about 8 minutes, and the whole day about 12. The busiest z10 tile holds 94,288 points and weighs 11.8 MB, or 582 KB gzipped. The MVT archive holds the same points in 2.4 MB for that zoom.
+On Serverless environment 6, the default run takes about 8 minutes, and the whole day about 13. The busiest z10 tile holds 94,288 points and weighs 11.8 MB, or 582 KB gzipped. The MVT archive holds the same points in 2.4 MB for that zoom.
 
 :::tip View on GitHub
 **[examples/notebooks/tile-series](https://github.com/databrickslabs/geobrix/tree/main/examples/notebooks/tile-series)** — download `03_vector_time_geojson.ipynb` and `config_nb.ipynb`, and import both into your Databricks workspace to run.

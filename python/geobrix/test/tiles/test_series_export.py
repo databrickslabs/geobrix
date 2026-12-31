@@ -617,3 +617,76 @@ def test_the_fan_out_follows_the_sessions_shuffle_partitions_when_numeric():
     assert PM._series_fan_out(Session("8"), 3) == 3  # never more partitions than steps
     assert PM._series_fan_out(Session("auto"), 8760) == C.SPREAD_DEFAULT
     assert PM._series_fan_out(Session(RuntimeError("no")), 8760) == C.SPREAD_DEFAULT
+
+
+def test_an_overwrite_of_a_big_series_is_cleared_on_the_cluster(
+    spark, hourly, tmp_path, monkeypatch
+):
+    """A Volume deletes about 27 files a second on one node: an overwrite of thousands of steps would clear for minutes
+    before its first archive, so from a size on the tasks remove the old steps, each on its own node.
+    """
+    from databricks.labs.gbx.tiles import _pmtiles as PM
+
+    root = str(tmp_path / "s")
+    tf.gbx_tiles_to_pmtiles(spark, hourly, root, time="all")
+    old = sorted(n for n in os.listdir(root) if n.endswith(".pmtiles"))
+    assert len(old) == 6
+    monkeypatch.setattr(PM, "_PARALLEL_CLEAR_MIN", 3)
+    gone = []
+    real = PM._clear_old_steps
+
+    def spy(*a, **k):
+        gone.append(real(*a, **k))
+        return gone[-1]
+
+    monkeypatch.setattr(PM, "_clear_old_steps", spy)
+    tf.gbx_tiles_to_pmtiles(spark, hourly, root, time="all")
+    assert gone == [
+        6
+    ]  # the job removed the six old steps; the writer then had none to clear
+    assert len(series_doc(root)["time"]["tokens"]) == 6
+    assert sorted(n for n in os.listdir(root) if n.endswith(".pmtiles")) == old
+
+
+def test_a_small_series_is_cleared_by_the_writer(spark, hourly, tmp_path, monkeypatch):
+    from databricks.labs.gbx.tiles import _pmtiles as PM
+
+    root = str(tmp_path / "s")
+    tf.gbx_tiles_to_pmtiles(spark, hourly, root, time="all")
+    called = []
+    monkeypatch.setattr(
+        PM, "_old_steps", lambda *a, **k: called.append(1) or ["a.pmtiles"]
+    )
+    tf.gbx_tiles_to_pmtiles(spark, hourly, root, time="all")  # below the threshold
+    assert called and len(series_doc(root)["time"]["tokens"]) == 6
+
+
+def test_a_refused_overwrite_leaves_the_old_series_whole(
+    spark, hourly, tmp_path, monkeypatch
+):
+    """The options the writer refuses are checked before the cluster removes a step."""
+    from databricks.labs.gbx.tiles import _pmtiles as PM
+
+    root = str(tmp_path / "s")
+    tf.gbx_tiles_to_pmtiles(spark, hourly, root, time="all")
+    before = sorted(os.listdir(root))
+    monkeypatch.setattr(PM, "_PARALLEL_CLEAR_MIN", 3)
+    with pytest.raises(Exception):
+        tf.gbx_tiles_to_pmtiles(spark, hourly, root, time="all", retain="nonsense")
+    assert sorted(os.listdir(root)) == before
+
+
+def test_a_folder_that_is_no_series_is_never_cleared_by_the_job(
+    spark, hourly, tmp_path, monkeypatch
+):
+    from databricks.labs.gbx.tiles import _pmtiles as PM
+
+    monkeypatch.setattr(PM, "_PARALLEL_CLEAR_MIN", 1)
+    stray = tmp_path / "s"
+    stray.mkdir()
+    for i in range(4):
+        (stray / f"keep{i}.pmtiles").write_bytes(b"x")  # no series marker: not ours
+    assert PM._old_steps(str(stray), "pmtiles") == []
+    with pytest.raises(Exception):
+        tf.gbx_tiles_to_pmtiles(spark, hourly, str(stray), time="all")
+    assert len(list(stray.glob("keep*.pmtiles"))) == 4

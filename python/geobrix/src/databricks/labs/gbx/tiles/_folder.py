@@ -49,7 +49,16 @@ def to_folder(
         frame = frame.repartition(
             _FOLDER_PARTITIONS, F.col(_q(info["time_col"])), "z", "x", "y"
         )
-        return _write_series(spark, "xyz_gbx", frame, opts, mode, path)
+        return _write_series(
+            spark,
+            "xyz_gbx",
+            frame,
+            opts,
+            mode,
+            path,
+            layout="folder",
+            kind=sel.kind,
+        )
     for cond in conds:
         frame = frame.where(cond)
     mode = str(options.pop("mode", "append"))

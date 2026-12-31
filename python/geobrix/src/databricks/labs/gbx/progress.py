@@ -265,8 +265,10 @@ class _SparkProgress:
 
 def _spark_text(stages, inflight, quiet: float, stall_after: float) -> str:
     """The Spark part of a beat from one report. ``quiet`` is the seconds since a task last finished."""
-    live = [s for s in stages if not s.done] or list(stages)
-    s = max(live, key=lambda x: x.stage_id)
+    live = [s for s in stages if not s.done]
+    # a stage that has run all its tasks is not the one still working, even when a report keeps it not-done
+    working = [s for s in live if s.num_completed_tasks < s.num_tasks]
+    s = max(working or live or list(stages), key=lambda x: x.stage_id)
     text = (
         f"Spark: stage {s.stage_id}, {s.num_completed_tasks:,} of {s.num_tasks:,} tasks"
     )

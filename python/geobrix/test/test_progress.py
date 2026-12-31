@@ -403,6 +403,17 @@ def test_spark_text_for_a_running_stage():
     )
 
 
+def test_spark_text_skips_a_stage_whose_tasks_all_finished():
+    """A stage can stay not-done in a report after its last task ended; it must not stand for the stage still working."""
+    stages = [Stage(220, 1, 1, 67_200_000), Stage(146, 128, 40, 0)]
+    assert P._spark_text(stages, 8, 5, 300).startswith(
+        "Spark: stage 146, 40 of 128 tasks"
+    )
+    assert P._spark_text([Stage(220, 1, 1, 0)], 0, 5, 300).startswith(
+        "Spark: stage 220, 1 of 1 tasks"
+    )  # nothing else to show
+
+
 def test_spark_text_says_when_no_task_finished_for_a_long_time():
     stages = [Stage(41, 864, 212, 0)]
     got = P._spark_text(stages, 8, 310, 300)

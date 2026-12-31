@@ -270,11 +270,97 @@ def _series_frame(
     return frame, opts, mode
 
 
-def _write_series(spark, writer_format: str, frame, opts, mode, path: str) -> str:
+#: An overwrite clears the old series first. A Volume deletes about 27 files a second on one node (8 or 32 threads gave the
+#: same, and a rename costs as much as a delete), so a series of thousands of steps would clear for minutes before its first
+#: archive. From this many old steps the clear is a Spark job: each task removes a share, on its own node.
+_PARALLEL_CLEAR_MIN = 1000
+
+
+def _old_steps(root: str, layout: str):
+    """The steps a series root holds, by entry name, or [] when ``root`` is no series root (the writer refuses that)."""
+    from databricks.labs.gbx.tiles import _series as S
+
+    try:
+        if not os.path.isfile(os.path.join(root, S.MARKER)):
+            return []
+        entries = list(os.scandir(root))
+    except OSError:
+        return []
+    if layout == "pmtiles":
+        return sorted(
+            e.name
+            for e in entries
+            if e.name.endswith(_SUFFIX) and not e.name.startswith(".")
+        )
+    return sorted(e.name for e in entries if e.is_dir() and not e.name.startswith("."))
+
+
+def _clear_old_steps(
+    spark, path: str, layout: str, opts: Dict[str, Any], kind: str
+) -> int:
+    """Remove the steps of the series an overwrite replaces, on the cluster, when there are many (see
+    ``_PARALLEL_CLEAR_MIN``); returns how many it removed. The writer clears what is left. The options the writer checks
+    first are checked here first, so a write it would refuse leaves the old series whole. Best effort: a failure here
+    leaves the writer to clear it all, one file at a time.
+    """
+    from databricks.labs.gbx.ds._listing import to_local_path
+    from databricks.labs.gbx.tiles import _series as S
+
+    root = to_local_path(path).rstrip("/")
+    names = _old_steps(root, layout)
+    if len(names) < _PARALLEL_CLEAR_MIN:
+        return 0
+    try:
+        S.check_options(
+            kind,
+            period=opts.get("period"),
+            retain=opts.get("retain"),
+            catalog=str(opts.get("catalog", "none")).lower(),
+            unit=opts.get("timeUnit"),
+        )
+        folder = layout != "pmtiles"
+        parts = max(1, min(C.spread_cap(spark), len(names) // 50))
+
+        def remove(batches):
+            import shutil
+
+            import pyarrow as pa
+
+            for batch in batches:
+                gone = 0
+                for name in batch.column(0).to_pylist():
+                    target = os.path.join(root, name)
+                    try:
+                        shutil.rmtree(target) if folder else os.remove(target)
+                        gone += 1
+                    except FileNotFoundError:
+                        pass
+                yield pa.RecordBatch.from_pydict({"gone": [gone]})
+
+        frame = spark.createDataFrame([(n,) for n in names], "name string")
+        rows = frame.repartition(parts).mapInArrow(remove, "gone long").collect()
+        return sum(r["gone"] for r in rows)
+    except Exception:  # noqa: BLE001 - the writer clears the root itself
+        return 0
+
+
+def _write_series(
+    spark,
+    writer_format: str,
+    frame,
+    opts,
+    mode,
+    path: str,
+    *,
+    layout: str = "pmtiles",
+    kind: Optional[str] = None,
+) -> str:
     """One write of every selected step; returns the series root ``path``."""
     from databricks.labs.gbx import manager
 
     manager.register_sources(spark, only=[writer_format])
+    if mode == "overwrite" and kind is not None:
+        _clear_old_steps(spark, path, layout, opts, kind)
     writer = frame.write.format(writer_format).mode(mode)
     for key, value in opts.items():
         writer = writer.option(key, str(value))
@@ -304,7 +390,9 @@ def to_pmtiles(
         frame, opts, mode = _series_frame(
             spark, table, info, sel, conds, options, layout="pmtiles"
         )
-        return _write_series(spark, "pmtiles_gbx", frame, opts, mode, path)
+        return _write_series(
+            spark, "pmtiles_gbx", frame, opts, mode, path, kind=sel.kind
+        )
 
     opts: Dict[str, Any] = {}
     if info["tile_type"] is not None:

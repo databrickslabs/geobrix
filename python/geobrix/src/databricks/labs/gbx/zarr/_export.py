@@ -206,6 +206,22 @@ def _check_copy_target(path: str, to: str) -> None:
         )
 
 
+def _zip_path(to: str) -> str:
+    """The local path of a zip target, normalised as a source is (``/dbfs/Volumes/x`` is ``/Volumes/x``, so the
+    check that the zip does not lie inside its own store sees it). A DBFS path outside Volumes and a remote
+    URI are refused here, with where a snapshot goes."""
+    from databricks.labs.gbx.zarr._register import _local_root
+
+    try:
+        return _local_root(to)
+    except ZarrUnsupported as exc:
+        raise ValueError(
+            f"{to} is not a place a zip snapshot is written: a DBFS path outside Volumes, or a remote URI. "
+            "Fix: pass a Unity Catalog Volume path such as /Volumes/<catalog>/<schema>/<volume>/snapshot.zip, "
+            "or a local path."
+        ) from exc
+
+
 def _check_zip_target(path: str, to: str) -> None:
     if os.path.exists(path):
         raise ValueError(
@@ -687,7 +703,6 @@ def _geozarr_attributes(src, geozarr) -> dict[str, dict]:
 # --- the zip snapshot -------------------------------------------------------------------
 
 _DOC_NAMES = frozenset({"zarr.json", ".zarray", ".zgroup", ".zattrs", ".zmetadata"})
-_ZIP_THREADS = 8
 
 
 def _entry_name(array: str, key: str) -> str:
@@ -748,7 +763,9 @@ def _table_entries(src, units: list[dict], stores: list) -> list[tuple]:
                 return _stream(shard, reader)
 
         if u["size"] <= _zip.INLINE:
-            out.append((name, lambda parts=parts: b"".join(parts())))
+            out.append(
+                (name, _zip.Sized(u["size"], lambda parts=parts: b"".join(parts())))
+            )
         else:
             out.append((name, _zip.Streamed(u["size"], parts)))
     return out
@@ -847,7 +864,7 @@ def _zip_export(spark, source: str, to: str, path: str, version_as_of, geozarr) 
             ) from exc
         try:
             with raw:
-                entries_n, size = _zip.write_zip(raw, entries, threads=_ZIP_THREADS)
+                entries_n, size = _zip.write_zip(raw, entries)
         except BaseException as exc:
             _remove_partial(path, to, exc)
             raise
@@ -986,14 +1003,11 @@ def gbx_zarr_export(
     _check_arguments(source, to, method, version_as_of, access, geozarr)
     if method == "publish":
         return publish(spark, source)
-    path = to_local_path(to)
     if method == "zip":
-        from databricks.labs.gbx.zarr._register import _local_root
-
-        # the same normalisation as the source: /dbfs/Volumes/x is /Volumes/x, so the self-listing check sees it
-        path = _local_root(to)
+        path = _zip_path(to)
         _check_zip_target(path, to)
         return _zip_export(spark, source, to, path, version_as_of, geozarr)
+    path = to_local_path(to)
     if method == "copy":
         _check_shared_target(spark, path, to)
         _check_copy_target(path, to)

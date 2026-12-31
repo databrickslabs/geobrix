@@ -575,10 +575,37 @@ def test_a_task_counts_the_width_of_the_line_columns_in_its_bound(
     ]
     monkeypatch.setattr(_lines, "_batch_bytes", lambda: 40_000)
     got = _task_batches(lines, _lines._lines_task(grid, None, "cells", None, "geom"))
-    assert len(got) >= 6 and all(
-        b.num_rows * 5_000 <= 40_000 * 1.5 for b in got
-    )  # a line makes about 5 samples
+    assert len(got) >= 6
+    assert all(b.nbytes <= 40_000 for b in got), [b.nbytes for b in got]
     assert sum(b.num_rows for b in got) > 40
+
+
+def test_one_long_line_is_cut_across_batches_under_the_bound(tmp_path, monkeypatch):
+    """A single line is not a floor on the batch: its samples are independent rows (``sample`` and ``distance_m`` count
+    along the whole line), so a line of many samples with a wide column comes out as several batches, each under the
+    byte bound, and together the rows of the unsplit run."""
+    grid = _grid_of_box(tmp_path)
+    rows = [
+        {
+            "line": 1,
+            "note": "x" * 5_000,
+            "geom": "LINESTRING (-99.0 20.1, -98.5 20.6, -97.0 20.1)",
+        }
+    ]
+
+    def task():
+        return _lines._lines_task(grid, None, "spacing", 2_000.0, "geom")
+
+    one = _task_batches(rows, task())
+    assert len(one) == 1 and one[0].num_rows > 100
+    monkeypatch.setattr(_lines, "_batch_bytes", lambda: 100_000)
+    got = _task_batches(rows, task())
+    assert len(got) > 5
+    assert all(b.nbytes <= 100_000 for b in got), [b.nbytes for b in got]
+    assert [r for b in got for r in b.to_pylist()] == one[0].to_pylist()
+    assert [r["sample"] for b in got for r in b.to_pylist()] == list(
+        range(one[0].num_rows)
+    )
 
 
 def _grid_of_box(tmp_path):

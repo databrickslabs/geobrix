@@ -408,8 +408,8 @@ def _expand(grid, crs, at: str, spacing, values, widths):
     """Yield ``(take, columns)`` for each group of the lines ``values``: their rows as samples, ``take`` the position in
     ``values`` of each row's line, ``columns`` its ``sample``, ``distance_m``, ``length_m``, ``sample_geom`` and the read
     position (Arrow). A group holds at most ``_BATCH_SAMPLES`` samples and ``_batch_bytes()`` bytes by the estimate of
-    each line's samples (``widths``: the bytes of each line's own columns, which every sample repeats); a line over
-    the bound is a group of its own. A line that is missing, empty, unmovable or has no sample is one row with ``NULL``
+    each line's samples (``widths``: the bytes of each line's own columns, which every sample repeats), and a group is
+    cut again by its real rows (a long line is cut across batches, each row standing alone). A line that is missing, empty, unmovable or has no sample is one row with ``NULL``
     in all five, in the last group.
     """
     import shapely
@@ -431,13 +431,24 @@ def _expand(grid, crs, at: str, spacing, values, widths):
         )
         take = live[lo:hi][line]
         done[take] = True
-        yield take, [
+        new = [
             pa.array(sample.astype(np.int32)),
             pa.array(dist),
             pa.array(length),
             _wkb_4326(grid, x, y),
             _wkb_grid(x, y),
         ]
+        # the estimate cut the lines into groups; the samples are known now, so a group (a single long line too) is
+        # cut again where its real rows reach the bound. Each row stands alone, so a line may be cut anywhere.
+        cost = np.maximum(
+            1.0 / _BATCH_SAMPLES,
+            (np.asarray(widths)[take] + _ROW_BYTES) / _batch_bytes(),
+        )
+        if cost.sum() <= 1.0:
+            yield take, new
+            continue
+        for a, b in _zonal._groups(cost, 1.0):
+            yield take[a:b], [col.slice(a, b - a) for col in new]
     empty = np.flatnonzero(~done)
     if empty.size or not groups:
         types = (pa.int32(), pa.float64(), pa.float64(), pa.binary(), pa.binary())
@@ -564,7 +575,7 @@ def gbx_zarr_sample_lines(
       ``SUM(v * length_m) / SUM(length_m)``, and ``SUM(length_m)`` is the line's length. A line that leaves a cell
       and comes back has a sample for each visit. A part of the line off the grid is one sample with no value, so
       ``length_m`` still adds up to the line. Each segment of the line is taken as straight in the grid's x and y (in
-      lon/lat on a geographic grid, after the quarter-cell densify), which is how it crosses the cells; only the
+      lon/lat on a geographic grid; for a line moved from another CRS, after the quarter-cell densify), which is how it crosses the cells; only the
       lengths are geodesic.
     - ``"spacing"``: a sample every ``spacing_m`` metres from the start of each part, along the geodesic of a geographic
       grid (the shortest path on the ellipsoid, which is not the straight lon/lat line ``"cells"`` follows) and the
@@ -594,11 +605,11 @@ def gbx_zarr_sample_lines(
     Refusals are a ``ValueError`` that ends in ``Fix:`` (an argument: ``at``, ``spacing_m``, ``method``, a geometry that is
     not a line, a column the result adds) or a ``ZarrError`` (the store).
 
-    A task builds the samples of a group of lines at a time, not of all its lines: a group is cut so that its samples
+    A task builds the samples of a group of lines at a time, not of all its lines, and hands them on in batches that
     stay under a bound (200,000 samples, and an eighth of the memory budget counting the bytes of every column of the
-    line, which each of its samples repeats). A single line whose samples alone are over the bound cannot be split,
-    so with a very long ``geom`` and many samples a line, drop ``geom`` (and any wide column the result does not
-    need) from ``lines_df`` before the call and join it back after.
+    line, which each of its samples repeats). A long line is cut across batches, its ``sample`` and ``distance_m``
+    still counting along the whole line. Only one sample whose own row is wider than the bound (a ``geom`` of that
+    size) is a batch over it.
 
     Up to 100,000 lines are collected, checked, and cut into samples by one Spark job. Above that, ``lines_df`` is read
     more than once, so it must be deterministic. The samples are read as ``gbx_zarr_sample`` reads points: one read a

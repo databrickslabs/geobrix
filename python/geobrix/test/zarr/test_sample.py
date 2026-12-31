@@ -477,10 +477,23 @@ def test_a_refusal_in_any_text_format_is_still_a_refusal():
                 raise _Wrapped(text)
 
 
+def test_a_marked_refusal_converts_whatever_text_follows_the_mark():
+    """The mark decides, not the text around it: a traceback (or any trailer) printed after it does not make the
+    refusal another error."""
+    msg = _raised_by_a_task(ValueError("bad. Fix: do it."))
+    for text in (
+        f"{msg}\nTraceback (most recent call last):\n  File x, line 1\nValueError: again",
+        f"Traceback (most recent call last):\n  File x\n{msg}\nTraceback (most recent call last):\n",
+    ):
+        with pytest.raises(ValueError, match=r"^bad\. Fix: do it\.$") as got:
+            with _sample._refusals_as_value_errors():
+                raise _Wrapped(text)
+        assert got.value.__cause__ is not None
+
+
 def test_a_store_error_a_runtime_error_and_a_plain_value_error_surface_as_themselves():
     from databricks.labs.gbx.zarr.errors import ZarrGridMismatch, ZarrUnsupported
 
-    marked = str(_raised_by_a_task(ValueError("quoted. Fix: x.")))
     cases = [
         # a ZarrError subclass is not an argument error: the task lets it out unmarked, whatever its text quotes
         _arrives_as(
@@ -489,12 +502,6 @@ def test_a_store_error_a_runtime_error_and_a_plain_value_error_surface_as_themse
             )
         ),
         _arrives_as(_raised_by_a_task(ZarrGridMismatch("grids differ", fix="f"))),
-        # a refusal the task met, then a store error ended the task (chained: a second traceback follows)
-        _Wrapped(
-            f"Traceback (most recent call last):\nValueError: {marked}\n\nThe above exception was the direct cause "
-            "of the following exception:\n\nTraceback (most recent call last):\n"
-            "databricks.labs.gbx.zarr.errors.ZarrUnsupported: the store broke. Fix: f\n"
-        ),
         _arrives_as(
             _raised_by_a_task(RuntimeError("boom. ValueError: nope. Fix: yes."))
         ),

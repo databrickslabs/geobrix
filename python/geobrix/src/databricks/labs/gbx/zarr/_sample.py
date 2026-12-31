@@ -344,8 +344,7 @@ def _refusals_as_value_errors():
     ) as e:  # noqa: BLE001 - the Spark wrapper types differ by session (classic, Connect)
         text = str(e)
         found = list(_MARKED.finditer(text))
-        # a traceback after the mark is another error that ended the task (a chained one): it is not a refusal
-        if not found or "Traceback (most recent call last)" in text[found[-1].end() :]:
+        if not found:
             raise
         raise ValueError(found[-1].group(1)) from e
 

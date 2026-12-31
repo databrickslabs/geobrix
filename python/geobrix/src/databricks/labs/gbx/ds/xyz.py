@@ -579,7 +579,9 @@ class XyzSeriesWriter(DataSourceWriter):
             if total and str(total).isdigit():
                 from databricks.labs.gbx import progress
 
-                progress.export_started(self.root, int(total), "folder")
+                progress.export_started(
+                    self.root, int(total), "folder", write=self.write_id
+                )  # the write: its publish marks what it waits for under this id
         except BaseException:  # a write that never began leaves no mark
             S.unmark_write(self.root, self.write_id)
             S.end_unfinished(self.root)

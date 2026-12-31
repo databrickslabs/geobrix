@@ -861,6 +861,9 @@ class _Record:
     retain_n: int = (
         0  # how many windows were set before it, along the parents (see ``_record``)
     )
+    retain_by: str = (
+        ""  # the publish that set it: two windows set at once (one ``retain_n``) are ranked by it
+    )
     unreadable: List[str] = field(
         default_factory=list
     )  # version files that did not parse on any read
@@ -882,8 +885,9 @@ def _record(root: str) -> _Record:
 
     The window comes from the head with the highest ``retain_n``. A write that names a window gives it one more than the
     heads it read, and one that names none carries the number on, so a window set after another one wins whatever the
-    machines' clocks say. Two windows set at once (neither publish read the other) have the same number: the version id
-    picks one, the same one on every machine.
+    machines' clocks say. Two windows set at once (neither publish read the other) have the same number: the id of the
+    publish that set it (``retain_by``) picks one, the same one on every machine, and each of the two publishes then
+    applies that one (see ``_Publish._window``), so they agree.
     """
     d = _log_dir(root)
     for _ in range(_MARKER_READS):
@@ -934,8 +938,8 @@ def _record(root: str) -> _Record:
     if not docs:
         m = read_marker(root) or {}
         return _Record(
-            _safe_steps(m.get("steps"), os.path.join(root, MARKER)), [], [], set(), m.get("retain"), 0, unreadable,
-            set(), temps,
+            _safe_steps(m.get("steps"), os.path.join(root, MARKER)), [], [], set(), retain=m.get("retain"),
+            unreadable=unreadable, temps=temps,
         )  # fmt: skip
     named = {str(p) for doc in docs.values() for p in doc.get("parents") or ()}
     heads = sorted(
@@ -950,12 +954,18 @@ def _record(root: str) -> _Record:
             steps[tok] = (
                 e  # the newest head's entry; a conflict is checked against the disk anyway
             )
-    last = max(heads, key=lambda r: (int(docs[r].get("retain_n") or 0), r))
+    last = max(heads, key=lambda r: _window_rank(docs[r]) + (r,))
     deleted = {str(t) for r in heads for t in docs[r].get("deleted") or ()}
+    n, by = _window_rank(docs[last])
     return _Record(
-        steps, heads, [r for r in docs if r in named], conflicts,
-        docs[last].get("retain"), int(docs[last].get("retain_n") or 0), unreadable, deleted, temps,
+        steps, heads, [r for r in docs if r in named], conflicts, retain=docs[last].get("retain"), retain_n=n,
+        retain_by=by, unreadable=unreadable, deleted=deleted, temps=temps,
     )  # fmt: skip
+
+
+def _window_rank(doc: dict) -> Tuple[int, str]:
+    """How a version's window ranks: ``(retain_n, retain_by)``. The higher wins, the same on every machine."""
+    return int(doc.get("retain_n") or 0), str(doc.get("retain_by") or "")
 
 
 def recorded_steps(root: str) -> Dict[str, dict]:
@@ -970,6 +980,7 @@ def _write_version(
     retain: Any,
     retain_n: int,
     deleted: List[str],
+    retain_by: str = "",
 ) -> str:
     """Add a version to the record (a new name: nothing is written over); returns its id."""
     rev = uuid.uuid4().hex
@@ -977,7 +988,7 @@ def _write_version(
     write_json(
         os.path.join(_log_dir(root), f"{rev}.json"),
         {"rev": rev, "parents": parents, "steps": steps, "retain": retain,
-         "retain_n": retain_n, "deleted": sorted(deleted), "at": time.time()},
+         "retain_n": retain_n, "retain_by": retain_by, "deleted": sorted(deleted), "at": time.time()},
     )  # fmt: skip
     return rev
 
@@ -1045,7 +1056,7 @@ def publish(
     record again: when another publish added a version meanwhile (the union of the heads is not what this round wrote),
     it merges and goes round again, after a random pause that grows each time. That goes on while the record keeps
     changing, up to ``CHANGE_WAIT`` seconds. A round whose listing finds a step the round did not see counts against
-    ``attempts``. Either limit raises: every step written so far is on disk and a rerun lists it.
+    ``attempts``. Either limit raises: the write then fails, and a rerun writes its steps again.
 
     A recorded step the listing does not show is looked up by its path (see ``_carry``), so a file another machine's
     listing shows late stays in the record (a rebuild, which names no write, takes the disk as it is). This write's own
@@ -1084,7 +1095,7 @@ def publish(
                     f"{CHANGE_WAIT:.0f} s of publishing",
                     f"rerun the write to {root}: it rebuilds the root from the steps on disk",
                 )
-            p.wait()
+            p.wait(_WAIT_PUBLISH)
     finally:
         p.done_waiting()
 
@@ -1094,8 +1105,8 @@ def _unpublished(root: str, missing: Set[str]):
         f"the series at {root} does not name the steps {sorted(missing)[:5]} this write made, after "
         f"{CHANGE_WAIT:.0f} s of publishing: this cluster does not show their files, or another write keeps "
         "replacing the root",
-        f"rerun the write to {root} once its files show on this cluster; every step written so far is on disk and "
-        "the rerun lists it",
+        f"rerun the write to {root} once its files show on this cluster; "
+        "the rerun lists the steps the record names and writes this write's steps again",
     )
 
 
@@ -1111,11 +1122,19 @@ class _Publish:
             write_id,
         )
         self.explicit = retain is not None
-        self.window = None if retain == "all" else retain
-        self.window_n = 0
-        self.tokens_ok: Set[str] = (
+        self.asked = (
+            None if retain == "all" else retain
+        )  # the window this write names, if any
+        self.window, self.window_n, self.window_by = self.asked, 0, ""
+        self.by = (
+            uuid.uuid4().hex
+        )  # ranks this publish's window against one set at the same time
+        self.rank: Optional[Tuple[int, str]] = (
+            None  # this write's window's rank, fixed in its first round
+        )
+        self.tokens_ok: Set[Tuple[str, str]] = (
             set()
-        )  # recorded tokens that ``_read`` checked against their values
+        )  # (token, value) entries ``_read`` checked
         self.rec = self._read()
         self.seen = dict(
             self.rec.steps
@@ -1144,11 +1163,14 @@ class _Publish:
         self.deadline = time.monotonic() + CHANGE_WAIT
         self.unsettled = 0
         self.k = 0
-        self.waiting = False
+        self.waiting = ""  # what the last back-off waited for
         self.names: List[str] = []
         self.doc: Dict[str, Any] = {}
         self.dropped: List[str] = []
         self.keep: Dict[str, dict] = {}
+        self.gone: Set[str] = (
+            set()
+        )  # steps this publish deleted: never kept unseen, and named as deleted
         self.steps: Dict[str, dict] = (
             {}
         )  # the last round's steps: the listing's, and those ``_carry`` kept
@@ -1160,14 +1182,15 @@ class _Publish:
         rec = _record(self.root)
         bad = []
         for tok, e in list(rec.steps.items()):
-            if tok in self.tokens_ok:
+            key = (tok, str(e.get("value")))
+            if key in self.tokens_ok:
                 continue
             try:
                 ok = step_token(T.from_iso(e["value"]), self.s) == tok
             except Exception:  # noqa: BLE001 - no value, or one this series cannot hold
                 ok = False
             if ok:
-                self.tokens_ok.add(tok)
+                self.tokens_ok.add(key)
             else:
                 bad.append(tok)
                 del rec.steps[tok]
@@ -1187,10 +1210,8 @@ class _Publish:
             same = (
                 rec.steps == json.loads(json.dumps(self.keep))
                 and not rec.conflicts
-                and (
-                    self.explicit
-                    or (rec.retain, rec.retain_n) == (self.window, self.window_n)
-                )
+                and (rec.retain, rec.retain_n, rec.retain_by)
+                == (self.window, self.window_n, self.window_by)
             )
             unseen = self.own - set(self.steps) - rec.deleted
             if same and not unseen:
@@ -1200,7 +1221,7 @@ class _Publish:
                 if self.unsettled >= self.attempts:
                     raise _refuse(
                         f"the series at {self.root} kept changing: another writer added steps in each of {self.attempts} rounds, so the root may miss one",
-                        "rerun the write (another writer kept changing the series); every step written so far is on disk and the rerun lists it",
+                        "rerun the write (another writer kept changing the series); the rerun lists the steps the record names and writes this write's steps again",
                     )
                 continue
             # another publish added a version since this round read the record (merge it), or this write's own step
@@ -1210,9 +1231,9 @@ class _Publish:
                     raise _unpublished(self.root, unseen)
                 raise _refuse(
                     f"the series at {self.root} kept changing: other writers published for {CHANGE_WAIT:.0f} s, so the root may miss one",
-                    "rerun the write (other writers kept changing the series); every step written so far is on disk and the rerun lists it",
+                    "rerun the write (other writers kept changing the series); the rerun lists the steps the record names and writes this write's steps again",
                 )
-            self.wait()
+            self.wait(_WAIT_FILES if same else _WAIT_PUBLISH)
 
     def _round(self) -> Dict[str, dict]:
         """One round: merge what the record changed, list, apply the window, write a version, the marker and the root.
@@ -1227,10 +1248,7 @@ class _Publish:
         if self.check is not None:
             self.check |= changed
         self.seen = dict(rec.steps)
-        if self.explicit:
-            self.window_n = rec.retain_n + 1  # set after every window this round read
-        else:
-            self.window, self.window_n = rec.retain, rec.retain_n
+        self._window(rec)
         self.ignored = {}
         listed: Set[str] = set()
         found = list_steps(
@@ -1247,23 +1265,42 @@ class _Publish:
             self.own |= {t for t, e in found.items() if e.get("write") == self.write_id}
         steps = self.steps = {t: _seen_entry(e) for t, e in found.items()}
         _carry(
-            root, s, rec, steps, self.cache, self.own, listed, self.write_id is not None
+            root,
+            s,
+            rec,
+            steps,
+            self.cache,
+            self.own,
+            listed,
+            set(self.guards),
+            self.write_id is not None,
+            self.gone,
         )
+        # the window counts the steps whose files show: one kept unseen (see ``_carry``) holds no slot, so a lost file
+        # never makes the window delete a real step. It stays outside the window until ``UNSEEN_KEEP`` ends.
         by_value: Dict[int, str] = {}
         for t in sorted(steps):
-            by_value.setdefault(T.micros(T.from_iso(steps[t]["value"])), t)
+            if _UNSEEN not in steps[t]:
+                by_value.setdefault(T.micros(T.from_iso(steps[t]["value"])), t)
         keep_v, drop_v = T.retain(
             [T.from_iso(steps[t]["value"]) for t in by_value.values()], self.window
         )
         self.keep = {
             by_value[T.micros(v)]: steps[by_value[T.micros(v)]] for v in keep_v
         }
+        self.keep.update({t: e for t, e in steps.items() if _UNSEEN in e})
         self.dropped = sorted(by_value[T.micros(v)] for v in drop_v)
         self.doc = _root_doc(s, self.keep, self.base)
         # the version is the commit: a new name, so it never overwrites another publish's. Then the versions it merged
         # go, and the marker and the root (views of it) are written.
         _write_version(
-            root, rec.heads, self.keep, self.window, self.window_n, self.dropped
+            root,
+            rec.heads,
+            self.keep,
+            self.window,
+            self.window_n,
+            sorted(set(self.dropped) | self.gone),
+            self.window_by,
         )
         _drop_versions(root, rec.heads + rec.merged)
         write_json(os.path.join(root, MARKER), {
@@ -1273,6 +1310,26 @@ class _Publish:
         write_json(os.path.join(root, ROOT[s.layout]), self.doc)
         self.cache = {**self.cache, **steps}
         return found
+
+    def _window(self, rec: _Record) -> None:
+        """The window this round applies. A write that names none carries the record's. A write that names one ranks it
+        once, after every window it read (``retain_n`` one more); when another publish set a window at the same time
+        and it ranks higher, both apply that one, so two writes with different windows agree instead of taking turns.
+        """
+        if not self.explicit:
+            self.window, self.window_n, self.window_by = (
+                rec.retain,
+                rec.retain_n,
+                rec.retain_by,
+            )
+            return
+        if self.rank is None:
+            self.rank = (rec.retain_n + 1, self.by)
+        other = (rec.retain_n, rec.retain_by)
+        if other > self.rank:
+            self.window, (self.window_n, self.window_by) = rec.retain, other
+        else:
+            self.window, (self.window_n, self.window_by) = self.asked, self.rank
 
     def _settled(self, found: Dict[str, dict]) -> bool:
         """No step showed up since the round's listing (the settle check lists the names only: no stat, no open)."""
@@ -1295,6 +1352,7 @@ class _Publish:
         _clean_stale_partials(root, names)
         _clean_orphans(root, s, self.ignored, names, self.rec)
         _delete_steps(root, s, self.dropped)
+        self.gone |= set(self.dropped)
 
     def confirm(self) -> Tuple[Set[str], Set[str]]:
         """``(this write's kept steps the root or the record misses, deleted steps the record still names)``, read back
@@ -1308,23 +1366,32 @@ class _Publish:
         self.rec = rec
         return mine - tokens | mine - set(rec.steps), set(self.dropped) & set(rec.steps)
 
-    def wait(self) -> None:
-        """Back off before the next round; the export's status says it waits on another write."""
-        if not self.waiting:
-            self.waiting = True
-            _say_waiting(self.root, True)
+    def wait(self, reason: str = "") -> None:
+        """Back off before the next round; the export's status says what it waits for (``_WAIT_PUBLISH`` or
+        ``_WAIT_FILES``)."""
+        reason = reason or _WAIT_PUBLISH
+        if self.waiting != reason:
+            self.waiting = reason
+            _say_waiting(self.root, reason, self.write_id)
         self.k = _back_off(self.k)
 
     def done_waiting(self) -> None:
         if self.waiting:
-            _say_waiting(self.root, False)
+            _say_waiting(self.root, None, self.write_id)
 
 
-def _say_waiting(root: str, on: bool) -> None:
+_WAIT_PUBLISH = "publish"  # another write published meanwhile: this one merges
+_WAIT_FILES = "files"  # this write's own step files do not show on this cluster yet
+
+
+def _say_waiting(root: str, reason: Optional[str], write: Optional[str]) -> None:
     from databricks.labs.gbx import progress
 
+    text = {_WAIT_PUBLISH: progress.WAIT_PUBLISH, _WAIT_FILES: progress.WAIT_FILES}.get(
+        reason or ""
+    )
     try:
-        progress.export_waiting(root, on)
+        progress.export_waiting(root, text, write)
     except OSError:  # a status is a courtesy: never stop the write
         pass
 
@@ -1344,22 +1411,27 @@ def _carry(
     cache: Dict[str, dict],
     own: Set[str],
     listed: Set[str],
+    guarded: Set[str] = frozenset(),
     wait: bool = True,
+    gone: Set[str] = frozenset(),
 ) -> None:
-    """Add to ``steps`` the recorded steps whose names the listing did not show and that are still there. A Volume can
-    show another machine's file late in a listing: each such step is looked up by its path (no cost when the listing
-    shows every step). A name the listing showed that is no complete step (a replace cut short) is not kept. One the
-    path shows is kept. One the path does not show either is kept, marked with the time it was first missed, for
-    ``UNSEEN_KEEP`` seconds: a file another machine has just written may take that long to show. After that, and at once
-    for a step a version dropped by its window, it leaves the record. This write's own steps are never kept unseen: the
+    """Add to ``steps`` the recorded steps the listing did not find complete and that may still be there. A Volume can
+    show another machine's file late: a name the listing did not show is looked up by its path (no cost when the
+    listing shows every step), and one the path shows is kept. One the path does not show either is kept, marked with
+    the time it was first missed, for ``UNSEEN_KEEP`` seconds: a file another machine has just written may take that
+    long to show. A name the listing showed that opens as no complete step is kept the same way when no guard names it
+    (another machine's replace whose content shows late here); with a guard it is a replace that is running or was cut
+    short, and it is not kept. After ``UNSEEN_KEEP``, and at once for a step a version dropped by its window, it leaves
+    the record; a step this publish deleted (``gone``) leaves at once too, whatever window another write set meanwhile.
+    An unseen step holds no slot of the window (see ``_Publish._round``). This write's own steps are never kept unseen: the
     publish looks again until their files show. A rebuild (``wait`` False: no write names its steps) takes the disk as it
     is, so a step whose file was removed leaves at once."""
     now = time.time()
-    for tok in sorted((set(rec.steps) | own) - set(steps) - listed):
+    for tok in sorted((set(rec.steps) | own) - set(steps) - (listed & guarded)):
         entry = cache.get(tok) or rec.steps.get(tok)
-        if entry is None or (tok in rec.deleted and tok not in own):
+        if entry is None or (tok in rec.deleted | gone and tok not in own):
             continue
-        if os.path.exists(step_path(root, s, tok)):
+        if tok not in listed and os.path.exists(step_path(root, s, tok)):
             steps[tok] = _seen_entry(entry)
             continue
         if tok in own or not wait:
@@ -1460,8 +1532,8 @@ def _sweep_dotfiles(
         path = os.path.join(root, n)
         if n.endswith(_WRITING) and n[1 : -len(_WRITING)] in gone:
             _remove_quietly(path)
-        elif n.startswith(".gbx-progress.") or _TMP in n:
-            limit = ORPHAN_AGE if n.startswith(".gbx-progress.") else stale
+        elif n.startswith((".gbx-progress.", ".gbx-export-waiting.")) or _TMP in n:
+            limit = stale if _TMP in n else ORPHAN_AGE
             if now - (_mtime(path) or now) >= limit:
                 _remove_quietly(path)
     if rec is None:

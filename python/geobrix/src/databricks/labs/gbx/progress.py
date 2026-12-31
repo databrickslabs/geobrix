@@ -512,15 +512,50 @@ def export_phase(root: str, name: str) -> None:
     _write_export(root, doc)
 
 
-def export_waiting(root: str, on: bool) -> None:
-    """Mark that the export under ``root`` is waiting on another write's publish to the same series (``on``), or no longer
-    is. The status line says so, with how long it has waited. No error when no export is recorded.
+WAITING = ".gbx-export-waiting."  # ``.gbx-export-waiting.{write id}.json``: what a write's publish waits for
+WAIT_PUBLISH = (
+    "on another write's publish"  # another write published to the series meanwhile
+)
+WAIT_FILES = "for this write's steps to show"  # its own step files do not show on this cluster yet
+
+
+def export_waiting(
+    root: str, reason: Optional[str], write: Optional[str] = None
+) -> None:
+    """Mark that the publish of write ``write`` under ``root`` waits (``reason``, for example :data:`WAIT_PUBLISH`), or
+    no longer does (``None``). The status line says so, with how long it has waited. The mark is a small file of its own
+    (never a rewrite of the export record, so it cannot undo a stage :func:`export_phase` wrote meanwhile).
     """
-    doc = read_export(root)
-    if doc is None or bool(doc.get("waiting")) == bool(on):
+    path = os.path.join(root, f"{WAITING}{write or 'write'}.json")
+    if not reason:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
         return
-    doc["waiting"] = bool(on)
-    _write_export(root, doc)
+    with open(path, "w") as fh:
+        json.dump({"for": str(reason)}, fh)
+
+
+def _waiting_for(root: str, write: Optional[str]) -> Optional[str]:
+    """What the publish of ``write`` (any write's, when the export names none) waits for, or None."""
+    try:
+        names = (
+            [f"{WAITING}{write}.json"]
+            if write
+            else [n for n in os.listdir(root) if n.startswith(WAITING)]
+        )
+    except OSError:
+        return None
+    for n in names:
+        try:
+            with open(os.path.join(root, n)) as fh:
+                return str(json.load(fh).get("for") or WAIT_PUBLISH)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):  # being written: it waits all the same
+            return WAIT_PUBLISH
+    return None
 
 
 def export_finished(root: str) -> None:
@@ -602,7 +637,8 @@ def series_status(root: str, now: Callable[[], float] = time.time) -> Callable[[
     seconds, so one still being written is not counted. No Spark call.
 
     While the export waits on another write's publish to the same series, the line ends with ``waiting 12 s on another
-    write's publish`` (the time since a call first saw it wait).
+    write's publish``, and ``waiting 12 s for this write's steps to show`` while its own files do not show on this
+    cluster yet (the time since a call first saw it wait).
 
     A Volume answers a ``stat`` in tens of milliseconds, and a beat may find thousands of new steps, so a call stats
     at most ``STAT_PER_CALL`` of them. The others count once their name has been listed for a few seconds, and the
@@ -759,10 +795,11 @@ class _StepCount:
                 text += f", about {_approx(left)} to the last step, then the root"
         if phase == PHASE_ROOT:
             text += f", {phase}"
-        if rec.get("waiting"):
+        waits = _waiting_for(self.root, rec.get("write"))
+        if waits:
             if self.waiting is None:
                 self.waiting = clock
-            text += f", waiting {format_elapsed(clock - self.waiting)} on another write's publish"
+            text += f", waiting {format_elapsed(clock - self.waiting)} {waits}"
         else:
             self.waiting = None
         return text

@@ -1117,10 +1117,12 @@ def test_the_local_budget_is_half_the_free_disk_unless_set(monkeypatch):
     assert pm_mod.local_stage_budget() == 2 << 20
 
 
-def test_a_failed_write_of_a_new_step_leaves_no_file_under_its_name(
+def test_a_failed_write_of_a_new_step_leaves_no_step_under_its_name(
     tmp_path, monkeypatch
 ):
-
+    """The copy of a new step fails after 50 bytes: too short to carry this write's stamp, so the file is not proved
+    this write's and stays. It is no step: no root names it, and the sweep removes it once it is an hour old.
+    """
     from databricks.labs.gbx.ds import pmtiles as pm_mod
 
     root = tmp_path / "s"
@@ -1135,7 +1137,13 @@ def test_a_failed_write_of_a_new_step_leaves_no_file_under_its_name(
     with pytest.raises(OSError, match="went away"):
         w.commit([msg])
     monkeypatch.undo()
-    assert not [n for n in os.listdir(root) if n.endswith(".pmtiles")]
+    left = [n for n in os.listdir(root) if n.endswith(".pmtiles")]
+    assert all(S.pmtiles_step(str(root / n)) is None for n in left)
+    for n in left:
+        _age_file(root / n, 2 * 3600)
+    later = _pm_writer(root, period="PT1H")
+    later.commit([later.write(iter(steps([5])))])
+    assert _on_disk(root) == ["20260601T05Z"] and _published(root) == ["20260601T05Z"]
 
 
 def test_a_step_another_writer_made_meanwhile_is_checked_before_it_is_replaced(
@@ -2017,7 +2025,10 @@ def test_a_write_whose_own_step_never_shows_raises_with_a_fix(tmp_path, monkeypa
     monkeypatch.setattr(S, "CHANGE_WAIT", 0.3)
     from databricks.labs.gbx.tiles._contract import TileTableError
 
-    with pytest.raises(TileTableError, match=r"Fix:.*" + str(root)):
+    with pytest.raises(
+        TileTableError,
+        match=r"Fix:.*" + str(root) + ".*writes this write's steps again",
+    ):
         w.commit([msg])
 
 
@@ -2351,3 +2362,147 @@ def test_a_version_whose_id_is_not_its_name_is_never_merged(tmp_path):
     later.commit([later.write(iter(steps([1])))])
     assert (tmp_path / "victim.json").read_text() == "keep me"
     assert _published(root) == ["20260601T00Z", "20260601T01Z"]
+
+
+# ---- after round 5: an unseen step holds no window slot, and the narrow cases of the review ----
+
+
+def test_a_lost_step_holds_no_place_in_the_window(tmp_path):
+    """A series keeps three steps. Step 02's file is lost. The record keeps 02 unseen for a while, but it holds no slot
+    of the window, so the next two publishes delete only what a window of three real steps drops.
+    """
+    root = tmp_path / "s"
+    w = _pm_writer(root, timeUnit="hour", stepsWhole="true", retain=3)
+    w.commit([w.write(iter(steps([0, 1, 2])))])
+    os.remove(root / "20260601T02Z.pmtiles")
+    w3 = _pm_writer(root, timeUnit="hour", stepsWhole="true", retain=3)
+    w3.commit([w3.write(iter(steps([3])))])
+    assert _on_disk(root) == ["20260601T00Z", "20260601T01Z", "20260601T03Z"]
+    w4 = _pm_writer(root, timeUnit="hour", stepsWhole="true", retain=3)
+    w4.commit([w4.write(iter(steps([4])))])
+    assert _on_disk(root) == ["20260601T01Z", "20260601T03Z", "20260601T04Z"]
+    assert set(_on_disk(root)) <= set(_published(root))
+
+
+def test_a_failed_copy_never_removes_another_machines_empty_file(tmp_path, monkeypatch):
+    """Another machine's file of the same new step is still empty when this copy fails: it carries no stamp, so it
+    stays (and is no step: no root names it)."""
+    root = tmp_path / "s"
+    final = root / "20260601T02Z.pmtiles"
+    w = _whole(root)
+    os.makedirs(root, exist_ok=True)
+    _two_machine_create(monkeypatch, final, b"", fail=True)
+    with pytest.raises(OSError, match="part way"):
+        w.write(iter(steps([2])))
+    monkeypatch.undo()
+    assert final.exists() and final.read_bytes() == b""
+
+
+def test_a_read_back_that_never_settles_lets_publish_open_the_step(
+    tmp_path, monkeypatch
+):
+    """The read-back never settles (another machine's file lands while this task reads it). The task does not pair its
+    own extent with the other file's size and time: publish opens the step and records the file that is there.
+    """
+    other = tmp_path / "other"
+    o = _whole(other)
+    o.commit([o.write(iter(steps([2], tiles=((3, 1, 1),))))])
+    winner = (other / "20260601T02Z.pmtiles").read_bytes()
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0])))])
+    final = str(root / "20260601T02Z.pmtiles")
+    real = S.pmtiles_step
+    landed = []
+
+    def unsettled(path):
+        if str(path) == final:
+            if not landed:
+                landed.append(1)
+                with open(final, "wb") as fh:
+                    fh.write(winner)
+            return None
+        return real(path)
+
+    w = _whole(root)
+    monkeypatch.setattr(S, "pmtiles_step", unsettled)
+    msg = w.write(iter(steps([2])))
+    monkeypatch.undo()
+    w.commit([msg])
+    rec = S.recorded_steps(str(root))["20260601T02Z"]
+    on_disk = S.pmtiles_step(final)
+    assert (rec["bounds"], rec["maxzoom"]) == (on_disk["bounds"], on_disk["maxzoom"])
+
+
+def test_a_replace_whose_content_shows_late_stays_in_the_record(tmp_path, monkeypatch):
+    """B replaces step 01 and publishes while A lists. On A's machine 01's new content shows late: its name lists, the
+    file opens as no complete archive, and no guard says a write is still replacing it. A keeps 01 in the record.
+    """
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1])))])
+    a = _whole(root)
+    a_msg = a.write(iter(steps([2])))
+    b = _whole(root)
+    b_msg = b.write(iter(steps([1], tiles=((3, 1, 1),))))
+    p = root / "20260601T01Z.pmtiles"
+    real = S.list_steps
+    whole = []
+
+    def b_then_late(*a_, **k):
+        if not whole:
+            monkeypatch.setattr(S, "list_steps", real)
+            b.commit([b_msg])
+            whole.append(p.read_bytes())
+            p.write_bytes(
+                whole[0][: len(whole[0]) // 2]
+            )  # what A's machine shows of B's file
+            monkeypatch.setattr(S, "list_steps", b_then_late)
+        return real(*a_, **k)
+
+    monkeypatch.setattr(S, "list_steps", b_then_late)
+    a.commit([a_msg])
+    monkeypatch.undo()
+    assert "20260601T01Z" in S.recorded_steps(str(root))
+    p.write_bytes(whole[0])  # the content shows
+    last = _whole(root)
+    last.commit([last.write(iter(steps([3])))])
+    assert _published(root) == [
+        "20260601T00Z",
+        "20260601T01Z",
+        "20260601T02Z",
+        "20260601T03Z",
+    ]
+
+
+def test_a_write_waiting_for_its_own_late_file_says_so(tmp_path, monkeypatch):
+    from databricks.labs.gbx import progress
+
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0])))])
+    w = _whole(root)
+    msg = w.write(iter(steps([3])))
+    hidden = os.path.join(str(root), "20260601T03Z.pmtiles")
+    real_exists = os.path.exists
+    looks = []
+
+    def late(p):
+        if str(p) == hidden:
+            looks.append(1)
+            return len(looks) > 2 and real_exists(p)
+        return real_exists(p)
+
+    said = []
+    real_wait = progress.export_waiting
+    monkeypatch.setattr(
+        progress,
+        "export_waiting",
+        lambda r, why, write=None: said.append(why) or real_wait(r, why, write),
+    )
+    _hide_from_listing(monkeypatch, root, ["20260601T03Z.pmtiles"])
+    monkeypatch.setattr(os.path, "exists", late)
+    w.commit([msg])
+    monkeypatch.undo()
+    assert said == [progress.WAIT_FILES, None]
+    assert not [n for n in os.listdir(root) if n.startswith(progress.WAITING)]

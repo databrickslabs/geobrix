@@ -782,7 +782,8 @@ def test_the_first_beat_shows_an_about_time_left_from_the_status_creation(tmp_pa
 
 def test_the_status_says_when_the_export_waits_on_another_writes_publish(tmp_path):
     """Another write is publishing to the same series: the line says the export waits on it, and for how long on the
-    status's own clock, and stops saying so when the wait ends."""
+    status's own clock, and stops saying so when the wait ends. A wait for this write's own late files says that.
+    """
     root = str(tmp_path)
     P.export_started(root, 10, "pmtiles", P.PHASE_ROOT, write="w1")
     started = P.read_export(root)["started"]
@@ -791,7 +792,7 @@ def test_the_status_says_when_the_export_waits_on_another_writes_publish(tmp_pat
     _task_count(root, "w1", "a", 10, 10_000)
     clock[0] = started + 30
     assert status() == "10 of 10 steps written, 10.0 KB, writing the root"
-    P.export_waiting(root, True)
+    P.export_waiting(root, P.WAIT_PUBLISH, "w1")
     clock[0] = started + 32
     assert (
         status()
@@ -802,6 +803,23 @@ def test_the_status_says_when_the_export_waits_on_another_writes_publish(tmp_pat
         status()
         == "10 of 10 steps written, 10.0 KB, writing the root, waiting 12 s on another write's publish"
     )
-    P.export_waiting(root, False)
+    P.export_waiting(root, None, "w1")
     clock[0] = started + 46
     assert status() == "10 of 10 steps written, 10.0 KB, writing the root"
+    P.export_waiting(root, P.WAIT_FILES, "w1")
+    assert status().endswith("waiting 0 s for this write's steps to show")
+    P.export_waiting(
+        root, P.WAIT_PUBLISH, "other"
+    )  # another write's wait is not this export's
+    P.export_waiting(root, None, "w1")
+    assert status() == "10 of 10 steps written, 10.0 KB, writing the root"
+
+
+def test_a_stage_marked_while_the_export_waits_is_kept(tmp_path):
+    """The wait mark is a file of its own: a stage the writer marks meanwhile is not undone by it."""
+    root = str(tmp_path)
+    P.export_started(root, 10, "pmtiles", P.PHASE_ARCHIVES, write="w1")
+    P.export_waiting(root, P.WAIT_PUBLISH, "w1")
+    P.export_phase(root, P.PHASE_ROOT)
+    P.export_waiting(root, None, "w1")
+    assert P.read_export(root)["phases"][-1][0] == P.PHASE_ROOT

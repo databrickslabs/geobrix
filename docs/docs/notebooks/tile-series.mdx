@@ -95,7 +95,7 @@ The pickups of that Monday peak at 22,764 an hour at 08:00 and fall to 295 at 23
 
 ![Taxi pickups per H3 cell at 23:00 on 2015-01-26](../../../resources/images/tile-series/taxi-h3-2300.png)
 
-On Serverless environment 6, the default run takes about 10 minutes and the year about 19. The year writes 754,657 tiles in 9 minutes. It exports 8,760 archives in 2.5 minutes in the full run, once the pool has grown. From a pool that has not, it takes 4 minutes. An hour added later takes 11 seconds to export at 744 steps and 24 seconds at 8,760, most of it Spark reading the table.
+On Serverless environment 6, the default run takes about 10 minutes and the year about 19. The year writes 754,657 tiles in 9 minutes. It exports 8,760 archives in 2.5 minutes in the full run, once the pool has grown. From a pool that has not, it takes 4 minutes. An hour added later takes 11 seconds to export at 744 steps and 26 to 27 seconds at 8,760, most of it Spark reading the table.
 
 :::tip View on GitHub
 **[examples/notebooks/tile-series](https://github.com/databrickslabs/geobrix/tree/main/examples/notebooks/tile-series)** — download `02_taxi_h3_hourly.ipynb` and `config_nb.ipynb`, and import both into your Databricks workspace to run.

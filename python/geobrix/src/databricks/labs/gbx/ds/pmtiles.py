@@ -488,19 +488,12 @@ def _counted(counter, got: dict) -> dict:
     return got
 
 
-def _signed(got: dict, path: str) -> dict:
-    """The archive info ``got`` with the size and modification time of the file just put at ``path``, as ``S.list_steps``
-    keeps them: publish then trusts the step by name, and needs no stat for it on the driver.
-    """
-    st = os.stat(path)
-    return {**got, "sig": [st.st_size, st.st_mtime_ns]}
-
-
 def _read_back(got: dict, path: str) -> dict:
     """The step at ``path`` as the file is now, with its size and modification time. Another machine's write of the same
     new step can land on a Volume after this one's (an exclusive create holds on one machine only), so publish records
     the file that won, not the one this task meant to write. The header is read between two stats that agree, so the
-    extent and the ``sig`` are of one file. ``got`` (this task's archive) is the fallback when no read settles.
+    extent and the ``sig`` are of one file. When no read settles (another write is still copying), ``got`` goes with a
+    ``sig`` no file has, so publish stats the step and opens it again.
     """
     from databricks.labs.gbx.tiles import _series as S
 
@@ -511,7 +504,7 @@ def _read_back(got: dict, path: str) -> dict:
         sig = [b.st_size, b.st_mtime_ns]
         if info is not None and [a.st_size, a.st_mtime_ns] == sig:
             return {**info, "sig": sig}
-    return _signed(got, path)
+    return {**got, "sig": []}
 
 
 def _stamp(path: str) -> Optional[str]:
@@ -942,7 +935,8 @@ class PMTilesSeriesWriter(DataSourceWriter):
     ) -> None:
         """Put the assembled archive ``local`` at ``final``. A new step is created under its final name in one exclusive
         write: it is no step until the file is whole (``S.pmtiles_step`` checks where it ends), so a kill leaves nothing
-        a listing takes, and no rename is needed. A write that fails part way removes the file it made. A step that exists
+        a listing takes, and no rename is needed. A write that fails part way removes the file when it holds this write's
+        stamp (see ``_ours``); a shorter one stays for the sweep. A step that exists
         is replaced the careful way (``_replace_step``)."""
         size = os.path.getsize(local)
         try:
@@ -965,30 +959,19 @@ class PMTilesSeriesWriter(DataSourceWriter):
         except BaseException:
             # the exclusive create holds on one machine only: another machine's write of this step may have landed since,
             # so the file goes only when it is this write's (see ``_ours``)
-            if self._ours(final, local):
+            if self._ours(final):
                 try:
                     os.remove(final)
                 except OSError:
                     pass
             raise
 
-    def _ours(self, final: str, local: str) -> bool:
-        """Whether the file at ``final`` is this write's: it carries this write's stamp, or it is no complete step and its
-        bytes are the start of this write's archive ``local`` (so no other write's archive landed there whole).
+    def _ours(self, final: str) -> bool:
+        """Whether the file at ``final`` is this write's: it carries this write's stamp. A file too short to hold its
+        metadata proves nothing (another machine's file can be empty or just begun, with the same first bytes), so it
+        stays; it is no complete step, so no root names it, and the sweep removes it after an hour.
         """
-        from databricks.labs.gbx.tiles import _series as S
-
-        if _stamp(final) == self.write_id:
-            return True
-        if S.pmtiles_step(final) is not None:
-            return False
-        try:
-            with open(final, "rb") as fh:
-                there = fh.read()
-            with open(local, "rb") as fh:
-                return fh.read(len(there)) == there
-        except OSError:
-            return False
+        return _stamp(final) == self.write_id
 
     def _replace_step(self, partial: str, final: str, tok: str, recheck=None) -> None:
         """Move the whole archive ``partial`` over ``final``. A guard stays while a step the root may name is replaced,

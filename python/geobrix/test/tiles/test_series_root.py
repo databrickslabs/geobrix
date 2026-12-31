@@ -729,3 +729,36 @@ def test_the_sweep_after_a_publish_stats_no_step(tmp_path, monkeypatch):
     monkeypatch.setattr(S.os.path, "getmtime", spy)
     S._clean_orphans(str(tmp_path), s, {}, sorted(os.listdir(tmp_path)))
     assert seen == []
+
+
+def test_two_writes_with_different_windows_agree_instead_of_taking_turns(tmp_path):
+    """Two publishes name different windows and both read the record before either wrote. They run in turns, as two
+    machines that keep finding each other's version do: from the second turn on, both apply the same window.
+    """
+    s = settings()
+    publish(tmp_path, s, dict(archive(tmp_path, v, s) for v in H[:5]))
+    root = str(tmp_path)
+    x = S._Publish(root, s, BASE, {}, 2, 8, "aaaaaaaaaaaa")
+    y = S._Publish(root, s, BASE, {}, 3, 8, "bbbbbbbbbbbb")
+    windows = []
+    for _ in range(3):
+        for p in (x, y):
+            p.rounds()
+            windows.append(S._record(root).retain)
+    assert len(set(windows[1:])) == 1, windows
+    assert x.window == y.window == windows[-1]
+
+
+def test_an_entry_whose_value_changes_is_checked_again(tmp_path):
+    """A publish checked step 00 against its value. A hand edit then gives 00 the value of 05:00: the next read drops it."""
+    s = settings()
+    publish(tmp_path, s, dict(archive(tmp_path, v, s) for v in H[:2]))
+    root = str(tmp_path)
+    p = S._Publish(root, s, BASE, {}, None, 8, None)
+    assert "20260601T00Z" in p.rec.steps
+    log = os.path.join(root, S._LOG)
+    (name,) = os.listdir(log)
+    doc = json.load(open(os.path.join(log, name)))
+    doc["steps"]["20260601T00Z"]["value"] = "2026-06-01T05:00:00Z"
+    json.dump(doc, open(os.path.join(log, name), "w"))
+    assert "20260601T00Z" not in p._read().steps

@@ -115,7 +115,7 @@ def _aware(idx, sites, sim, out, rng):
         if not left.any():
             break
         wait = _wait_min(sim, site)
-        cost = np.where(left[pos], choice.aware_cost(detour, wait, div[pos]), np.inf)
+        cost = np.where(left[pos], choice.aware_cost(detour, wait, div[pos]) - sim.attract_min[site], np.inf)
         order = np.lexsort((cost, pos))
         first = np.r_[True, pos[order][1:] != pos[order][:-1]]
         best = order[first]
@@ -173,7 +173,7 @@ def _optimal(idx, sites, sim, out):
     div = np.broadcast_to(np.asarray(sim.divisor, dtype=float), (n,))
     for p, s, dt in zip(pos, site, detour):
         m = slots_site == col_of[int(s)]
-        cost[p, m] = choice.aware_cost(dt, slots_wait[m], div[p])
+        cost[p, m] = choice.aware_cost(dt, slots_wait[m], div[p]) - sim.attract_min[int(s)]
     got = min_cost_assign(cost, np.ones(len(slots_site), np.int64))
     for p in np.flatnonzero(got >= 0):
         s = int(used[slots_site[got[p]]])

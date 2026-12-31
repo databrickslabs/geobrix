@@ -47,7 +47,7 @@ def test_the_part_of_the_observed_load_the_agents_do_not_explain_is_what_a_held_
     resid = cal.residual_by_hour(obs, agents)
     assert resid.to_dict() == pytest.approx({0: (0.6 + 0.4) / 2, 1: (0.0 + 0.8) / 2})     # an hour where the agents exceed the observation leaves nothing
     ho = pd.DataFrame({"site_id": [9, 9], "hour": [0, 1], "p_agents": [0.3, 0.2]})
-    pred = cal.predict_held_out(ho, resid)
+    pred = cal.predict_held_out(pd.DataFrame({"site_id": [9, 9], "hour": [0, 1]}), ho, resid)
     assert pred["p_sim"].tolist() == pytest.approx([0.3 + 0.5, 0.2 + 0.4]) and set(pred.columns) == {"site_id", "hour", "p_sim"}
 
 
@@ -56,3 +56,16 @@ def test_the_held_out_check_reports_correlation_error_and_bias_of_the_prediction
     pred = obs.assign(p_obs=obs["p_obs"] + 0.1).rename(columns={"p_obs": "p_sim"})
     r = cal.compare(obs, pred)
     assert r["r"] == pytest.approx(1.0) and r["mae"] == pytest.approx(0.1) and r["bias"] == pytest.approx(0.1) and r["sites"] == 2 and r["site_hours"] == 4
+
+
+def test_a_site_hour_the_agents_never_touched_counts_as_no_agents_there_not_as_a_missing_row():
+    obs = pd.DataFrame({"site_id": [1, 1, 2, 2], "hour": [0, 1, 0, 1], "p_obs": [0.8, 0.6, 0.5, 0.9]})
+    agents = pd.DataFrame({"site_id": [1], "hour": [0], "p_agents": [0.2]})              # site 2 and hour 1 of site 1 hold no agent rows
+    resid = cal.residual_by_hour(obs, agents)
+    assert resid.to_dict() == pytest.approx({0: (0.6 + 0.5) / 2, 1: (0.6 + 0.9) / 2})
+    profile = pd.DataFrame({"site_id": [1, 1, 2, 2], "hour": [0, 1, 0, 1], "p_profile": [0.8, 0.6, 0.5, 0.9]})
+    assert cal.background_share(obs, agents, profile) == pytest.approx((0.6 + 0.6 + 0.5 + 0.9) / (0.8 + 0.6 + 0.5 + 0.9))
+    r = cal.compare(obs, agents.rename(columns={"p_agents": "p_sim"}))
+    assert r["site_hours"] == 4 and r["bias"] == pytest.approx(((0.2 - 0.8) + (0 - 0.6) + (0 - 0.5) + (0 - 0.9)) / 4)
+    ho = cal.predict_held_out(obs, agents, resid)
+    assert len(ho) == 4 and ho["p_sim"].min() >= 0.0

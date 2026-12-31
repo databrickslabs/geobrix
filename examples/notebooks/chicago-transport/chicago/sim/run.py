@@ -400,6 +400,9 @@ class Sim:
         s = prep.sites
         S = s.n
         self.res = choice.Reservations(s.cap)
+        # what a site is worth to a driver beyond the drive and the wait, in minutes: a public rest area, and the log of the places against a lot of 24
+        self.attract_min = (float(params.get("attract_public_min", 0.0)) * (s.cls_code == 1)
+                            + float(params.get("attract_cap_min", 0.0)) * np.log(np.maximum(s.cap, 1) / 24.0) * (s.kind == st.TRUCK))
         self.agents = st.Agents(0)
         self.tt = choice.TT(prep.tt_table, prep.net, self.agents, prep.cell_cov)
         self.pidx = 0

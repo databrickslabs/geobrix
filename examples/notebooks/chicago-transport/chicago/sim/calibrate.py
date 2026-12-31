@@ -31,13 +31,16 @@ def observed_window(occ):
 
 def residual_by_hour(obs, agents):
     """For each hour, the mean over sites of what was observed and the agents do not carry: `max(p_obs - p_agents, 0)`."""
-    d = obs.merge(agents, on=["site_id", "hour"])
+    d = obs.merge(agents, on=["site_id", "hour"], how="left").fillna({"p_agents": 0.0})  # a site-hour with no agent row had no agent
     return (d["p_obs"] - d["p_agents"]).clip(lower=0.0).groupby(d["hour"]).mean()
 
 
-def predict_held_out(agents, resid):
-    """`site_id`, `hour`, `p_sim`: a site's own agents plus the residual of its hour, as a share of its stalls (at most 1)."""
-    d = agents.copy()
+def predict_held_out(obs, agents, resid):
+    """`site_id`, `hour`, `p_sim`: a site's own agents plus the residual of its hour, as a share of its stalls (at most 1).
+
+    One row for each site-hour of `obs`; a site-hour with no agent row had no agent.
+    """
+    d = obs[["site_id", "hour"]].merge(agents, on=["site_id", "hour"], how="left").fillna({"p_agents": 0.0})
     d["p_sim"] = (d["p_agents"] + d["hour"].map(resid).fillna(0.0)).clip(upper=1.0)
     return d[["site_id", "hour", "p_sim"]]
 
@@ -58,14 +61,14 @@ def pick_cordon(cands, observed_rise):
 
 def background_share(obs, agents, profile):
     """The share of the occupancy profile the sites still carry besides the agents: `(observed - agents) / profile`, kept in 0 to 1."""
-    d = obs.merge(agents, on=["site_id", "hour"]).merge(profile, on=["site_id", "hour"])
+    d = obs.merge(agents, on=["site_id", "hour"], how="left").fillna({"p_agents": 0.0}).merge(profile, on=["site_id", "hour"])
     gap = (d["p_obs"] - d["p_agents"]).clip(lower=0.0).sum()
     return float(np.clip(gap / max(d["p_profile"].sum(), 1e-9), 0.0, 1.0))
 
 
 def compare(obs, pred):
     """How well `pred` (`site_id`, `hour`, `p_sim`) follows `obs` (`site_id`, `hour`, `p_obs`): correlation, mean absolute error, bias."""
-    d = obs.merge(pred, on=["site_id", "hour"])
+    d = obs.merge(pred, on=["site_id", "hour"], how="left").fillna({"p_sim": 0.0})  # a site-hour the agents never touched is empty of them
     r = float(np.corrcoef(d["p_obs"], d["p_sim"])[0, 1]) if len(d) > 2 and d["p_obs"].std() > 0 and d["p_sim"].std() > 0 else float("nan")
     return {"r": r, "mae": float((d["p_sim"] - d["p_obs"]).abs().mean()), "bias": float((d["p_sim"] - d["p_obs"]).mean()),
             "sites": int(d["site_id"].nunique()), "site_hours": int(len(d))}

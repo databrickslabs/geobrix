@@ -35,9 +35,9 @@ def test_min_cost_assign_skips_a_pair_that_is_not_allowed():
     assert arms.min_cost_assign(cost, np.array([2, 2])).tolist() == [0, 1]
 
 
-def _sim(arm, truck_cap=2, n=3, **kw):
+def _sim(arm, truck_cap=2, n=3, params=None, **kw):
     prep = run.prepare(toy_inputs(truck_cap=truck_cap, **kw), arm)
-    sim = run.Sim(prep, {"arm": arm, "seed": 1, "shock": "none", "hours": 1.0, "start_h": 10.0})
+    sim = run.Sim(prep, {"arm": arm, "seed": 1, "shock": "none", "hours": 1.0, "start_h": 10.0, **(params or {})})
     ag = state.Agents(n)
     ag.cls[:] = state.TRUCK
     ag.edge[:] = 2 * 5
@@ -145,3 +145,22 @@ def test_a_truck_at_f_1_with_no_free_site_overflows():
     p = {"arm": "A3", "seed": 3, "shock": "none", "hours": 5.0, "start_h": 10.0, "hos0": {"T3": 1.0}}  # departs inside TOD5, 10:00 to 14:00
     m = run.run_one(p, inp)["metrics"]
     assert m["overflow"] == 1 and m["n_agents"] == 1
+
+
+def test_a_site_that_attracts_drivers_wins_over_a_nearer_one_in_the_cost_rule_by_the_minutes_it_is_worth():
+    plain = _sim("A3", truck_cap=5, n=1)
+    out = arms.assign("A3", np.arange(1), plain.prep.sites, plain.tt, plain, np.random.default_rng(1))
+    assert plain.prep.sites.site_id[out[0]] == 11                               # the nearest, a truck stop
+    pull = _sim("A3", truck_cap=5, n=1, params={"attract_public_min": 600.0})
+    assert pull.attract_min[pull.prep.sites.index[12]] == 600.0 and pull.attract_min[pull.prep.sites.index[11]] == 0.0
+    out = arms.assign("A3", np.arange(1), pull.prep.sites, pull.tt, pull, np.random.default_rng(1))
+    assert pull.prep.sites.site_id[out[0]] == 12                                # the public site, which the minutes make cheaper
+    big = _sim("A3", truck_cap=5, n=1, params={"attract_cap_min": 5.0})
+    s = big.prep.sites
+    assert big.attract_min[s.index[11]] == pytest.approx(5.0 * np.log(s.cap[s.index[11]] / 24.0))
+
+
+def test_the_system_optimum_counts_the_pull_of_a_site_too():
+    sim = _sim("A4", truck_cap=5, n=1, params={"attract_public_min": 600.0})
+    out = arms.assign("A4", np.arange(1), sim.prep.sites, sim.tt, sim, np.random.default_rng(1))
+    assert sim.prep.sites.site_id[out[0]] == 12

@@ -15,7 +15,8 @@ its name key, search text and 1,024-dimension embedding), the same family and pr
   provider, cut to the radius after (without a vector index this is an exact scan).
 * `approx_nearest_indexed_sql`: the same join over the whole table, in the one shape that reads the Delta vector index
   (`enable_vector_index_sql`, `vector_index_state`, `index_use`): overfetch, then the block's filters after.
-* `ai_search_query`: AI Search through the SDK (a hybrid query with an H3 filter, optionally reranked).
+* `ai_search_query`, `ai_search_ensure`, `ai_search_source_sql`: AI Search through the SDK (a hybrid query with a block filter,
+  optionally reranked; the endpoint and the Delta Sync index made when missing; the table the index syncs from).
 * `judge_sql`: the language-model judge for the pairs either side of the threshold, at temperature 0, with its verdicts
   kept by pair (`judge_todo_sql`, `judge_cached_sql`).
 * `fixed_sample`, `judge_decisions`, `lift_report`, `judge_cost_s`, `plan_scan_nodes`: the sample every engine is
@@ -425,34 +426,149 @@ def recall_at_k(cands_pdf, oracle_pdf, k=K):
 
 # ---- AI Search ---------------------------------------------------------------
 
+AI_SEARCH_COLUMNS = ["poi_key", "provider", "category_family", "h3_r8_str", "lon", "lat", "search_text"]
+AI_SEARCH_RING_K = 5  # the resolution 8 cells around a query's own that cover the block: 3 km plus the size of two cells
 
-def ai_search_query(index, text, vector, h3_ring, k=K, rerank_columns=None):
-    """One hybrid query of an AI Search index: keyword text plus vector, filtered to the H3 resolution 9 cells.
 
-    `index` is the index object from the SDK's `get_index`. `h3_ring` is a list of BIGINT cells (the query's cell and
-    its neighbours). With `rerank_columns` the reranker reorders the hits on those columns. Returns a list of dicts,
-    the best first: the requested columns and `score`.
+def ai_search_source_sql(table="poi_serve"):
+    """SELECT for the table the AI Search index syncs from: `table` with a STRING key and a STRING cell.
+
+    The service returns a number as a double, which loses digits of a 64-bit id, so the key and the H3 cell of the
+    index are strings. The cell is the resolution 8 parent of the record's cell (`h3_r8_str`): the block of 3 km is
+    `ai_search_ring_sql` cells wide. The longitude and latitude (doubles, exact enough) let the notebook cut the hits
+    to the radius. The embedding is the one every engine reads, so the index adds no embedding call of its own.
+    """
+    return (
+        "SELECT CAST(poi_id AS STRING) AS poi_key, provider, category_family, "
+        "h3_h3tostring(h3_toparent(h3_r9, 8)) AS h3_r8_str, lon, lat, search_text, emb "
+        f"FROM {table}"
+    )
+
+
+def ai_search_ring_sql(cell_col="h3_r9"):
+    """The expression for the filter of a query: its resolution 8 cell and the cells around it, as strings."""
+    return f"transform(h3_kring(h3_toparent({cell_col}, 8), {AI_SEARCH_RING_K}), c -> h3_h3tostring(c))"
+
+
+def haversine_m(lon1, lat1, lon2, lat2):
+    """The distance in metres between two longitude/latitude points (the sphere of 6,371,008.8 m)."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * 6371008.8 * math.asin(min(1.0, math.sqrt(a)))
+
+
+def ai_search_query(index, text, vector, h3_ring, family=None, provider=None, k=K, rerank_columns=None, mode="hybrid"):
+    """One query of an AI Search index: keyword text plus vector, filtered to the block.
+
+    `index` is the index object from the SDK's `get_index`. `h3_ring` is a list of resolution 8 cell strings (the
+    query's cell and the cells around it). `family` keeps one category family and `provider` leaves one provider out,
+    as the block of every engine does. `mode="ann"` sends the vector alone (the service takes a text only in a hybrid
+    query). With `rerank_columns` the reranker reorders the hits on those columns. Returns a list of dicts, the best
+    first: `poi_id` (the record's id as an integer, read from the string key), the other columns and `score`.
     """
     kwargs = {}
-    columns = ["poi_id", "provider", "category_family", "h3_r9"]
+    columns = ["poi_key", "provider", "category_family", "lon", "lat"]
     if rerank_columns:
         # the package that is installed is `databricks-vectorsearch`, whose module is `databricks.vector_search`
         from databricks.vector_search.reranker import DatabricksReranker
 
         kwargs["reranker"] = DatabricksReranker(columns_to_rerank=list(rerank_columns))
         columns += [c for c in rerank_columns if c not in columns]  # the reranker reads these columns of the hits
+    if mode == "hybrid":
+        kwargs["query_text"] = text
+    filters = {"h3_r8_str": [str(c) for c in h3_ring]}
+    if family is not None:
+        filters["category_family"] = family
+    if provider is not None:
+        filters["provider NOT"] = provider
     res = index.similarity_search(
-        query_text=text,
         query_vector=[float(x) for x in vector],
         columns=columns,
-        filters={"h3_r9": [int(c) for c in h3_ring]},
+        filters=filters,
         num_results=int(k),
-        query_type="hybrid",
+        query_type=mode,
         **kwargs,
     )
     cols = [c["name"] for c in res["manifest"]["columns"]]
     rows = res.get("result", {}).get("data_array", [])
-    return [dict(zip(cols, r)) for r in rows]
+    out = [dict(zip(cols, r)) for r in rows]
+    for h in out:
+        h["poi_id"] = int(h["poi_key"])
+    return out
+
+
+def _missing(exc):
+    """Whether an error of the vector search client says the endpoint or index does not exist (read by name and text)."""
+    return type(exc).__name__ in ("NotFound", "ResourceDoesNotExist") or "does not exist" in str(exc) or "not found" in str(exc).lower()
+
+
+def ai_search_ensure(client, endpoint, index_name, source_table, dim=1024, resync=False, log=print, sleep=time.sleep, ready_wait_s=600, poll_s=10):
+    """Make the AI Search endpoint and the Delta Sync index when they are missing; reuse them when they are there.
+
+    `source_table` is the table of `ai_search_source_sql` with its change data feed on. The endpoint is STANDARD. The
+    index is TRIGGERED (it syncs when asked, so a table that does not change costs nothing) and takes the embedding as
+    it is (`emb`, `dim` dimensions). With `resync` a reused index syncs the table's changes and waits for them. A new
+    index is online before it serves, so the last step asks it for one hit until it answers (for at most `ready_wait_s`).
+    Returns the index and `{endpoint_created, index_created, endpoint_s, index_s}` (seconds waited for each).
+    """
+    out = {"endpoint_created": False, "index_created": False, "endpoint_s": 0.0, "index_s": 0.0}
+    names = {e["name"] for e in client.list_endpoints().get("endpoints", [])}
+    if endpoint not in names:
+        t0 = time.time()
+        log(f"... AI Search endpoint {endpoint}: creating (STANDARD)")
+        client.create_endpoint_and_wait(name=endpoint, endpoint_type="STANDARD")
+        out.update(endpoint_created=True, endpoint_s=time.time() - t0)
+    else:
+        log(f"... AI Search endpoint {endpoint}: reused")
+    try:
+        index = client.get_index(endpoint_name=endpoint, index_name=index_name)
+        index.describe()
+        log(f"... AI Search index {index_name}: reused")
+        if resync:
+            index.sync()
+            index.wait_until_ready()
+    except Exception as exc:  # noqa: BLE001 - only "does not exist" means "make it"
+        if not _missing(exc):
+            raise
+        t0 = time.time()
+        log(f"... AI Search index {index_name}: creating (Delta Sync on {source_table}; the first index of an endpoint waits for its compute)")
+        client.create_delta_sync_index_and_wait(
+            endpoint_name=endpoint,
+            index_name=index_name,
+            primary_key="poi_key",
+            source_table_name=source_table,
+            pipeline_type="TRIGGERED",
+            embedding_dimension=int(dim),
+            embedding_vector_column="emb",
+            columns_to_sync=list(AI_SEARCH_COLUMNS),
+        )
+        out.update(index_created=True, index_s=time.time() - t0)
+        index = client.get_index(endpoint_name=endpoint, index_name=index_name)
+    t0, waited = time.time(), 0
+    while True:
+        try:
+            index.similarity_search(query_vector=[0.0] * int(dim), columns=["poi_key"], num_results=1, query_type="ann")
+            break
+        except Exception as exc:  # noqa: BLE001 - only "not ready" means "wait"
+            if "not ready" not in str(exc).lower() or waited >= ready_wait_s:
+                raise
+            sleep(poll_s)
+            waited += poll_s
+    out["index_s"] += time.time() - t0 if out["index_created"] else 0.0
+    return index, out
+
+
+def ai_search_cleanup_text(endpoint, index_name):
+    """The instruction that removes what the AI Search engine made: the index, then the endpoint it lived on."""
+    return (
+        "AI Search bills while its endpoint exists. To remove what this notebook made, delete the index and then the endpoint:\n"
+        "    from databricks.vector_search.client import VectorSearchClient\n"
+        "    c = VectorSearchClient()\n"
+        f"    c.delete_index(endpoint_name={endpoint!r}, index_name={index_name!r})   # delete_index\n"
+        f"    c.delete_endpoint({endpoint!r})   # delete_endpoint\n"
+        "or in Catalog Explorer delete the index, then the endpoint under Compute > AI Search."
+    )
 
 
 # ---- SQL only ----------------------------------------------------------------------------------------------------

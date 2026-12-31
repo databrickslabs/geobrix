@@ -582,32 +582,68 @@ class FakeIndex:
         return {
             "manifest": {
                 "columns": [
-                    {"name": "poi_id"},
+                    {"name": "poi_key"},
                     {"name": "provider"},
                     {"name": "category_family"},
-                    {"name": "h3_r9"},
+                    {"name": "lon"},
+                    {"name": "lat"},
                     {"name": "score"},
                 ]
             },
-            "result": {"row_count": 2, "data_array": [[5, "osm", "fuel", 1, 0.9], [6, "overture", "fuel", 2, 0.5]]},
+            "result": {
+                "row_count": 2,
+                "data_array": [["-5000000000000000005", "osm", "fuel", -87.6, 41.9, 0.9], ["6", "overture", "fuel", -87.7, 41.8, 0.5]],
+            },
         }
 
 
 def test_ai_search_query_sends_text_vector_and_the_h3_ring_as_a_hybrid_query():
     idx = FakeIndex()
-    hits = engines.ai_search_query(idx, "shell fuel", [0.1, 0.2], [1, 2, 3], k=7)
+    hits = engines.ai_search_query(idx, "shell fuel", [0.1, 0.2], ["89a", "89b", "89c"], k=7)
     kw = idx.kwargs
     assert kw["query_type"] == "hybrid" and kw["query_text"] == "shell fuel" and kw["num_results"] == 7
-    assert kw["query_vector"] == [0.1, 0.2] and kw["filters"] == {"h3_r9": [1, 2, 3]}
-    assert [h["poi_id"] for h in hits] == [5, 6] and hits[0]["score"] == 0.9 and "reranker" not in kw
+    assert kw["query_vector"] == [0.1, 0.2] and kw["filters"] == {"h3_r8_str": ["89a", "89b", "89c"]}
+    assert [h["poi_id"] for h in hits] == [-5000000000000000005, 6] and hits[0]["score"] == 0.9 and "reranker" not in kw
+
+
+def test_ai_search_query_filters_to_the_family_and_leaves_the_query_provider_out():
+    idx = FakeIndex()
+    engines.ai_search_query(idx, "x", [0.0], ["89a"], family="fuel", provider="osm")
+    assert idx.kwargs["filters"] == {"h3_r8_str": ["89a"], "category_family": "fuel", "provider NOT": "osm"}
+    assert {"lon", "lat"} <= set(idx.kwargs["columns"])
+
+
+def test_haversine_is_a_distance_in_metres():
+    assert engines.haversine_m(-87.6, 41.9, -87.6, 41.9) == 0.0
+    d = engines.haversine_m(-87.6, 41.9, -87.6, 41.927)   # 0.027 degrees of latitude
+    assert 2990 < d < 3010
+
+
+def test_ai_search_ring_sql_is_the_parent_cell_and_its_neighbours_as_strings():
+    sql = engines.ai_search_ring_sql("s.h3_r9")
+    assert "h3_toparent(s.h3_r9, 8)" in sql and f"h3_kring(h3_toparent(s.h3_r9, 8), {engines.AI_SEARCH_RING_K})" in sql and "h3_h3tostring" in sql
+
+
+def test_ai_search_ids_are_read_as_exact_integers_from_the_string_key():
+    """A BIGINT key comes back from the service as a double and loses digits, so the index keys on a string."""
+    hits = engines.ai_search_query(FakeIndex(), "x", [0.0], ["89a"])
+    assert hits[0]["poi_id"] == -5000000000000000005 and isinstance(hits[0]["poi_id"], int)
+
+
+def test_ai_search_vector_only_query_sends_no_text():
+    """The service refuses a query that has both a text and a vector unless it is hybrid."""
+    idx = FakeIndex()
+    engines.ai_search_query(idx, "shell fuel", [0.1], ["89a"], mode="ann")
+    kw = idx.kwargs
+    assert kw["query_type"] == "ann" and "query_text" not in kw and kw["query_vector"] == [0.1]
 
 
 def test_ai_search_query_returns_nothing_for_an_empty_result():
     class Empty(FakeIndex):
         def similarity_search(self, **kwargs):
-            return {"manifest": {"columns": [{"name": "poi_id"}]}, "result": {"row_count": 0}}
+            return {"manifest": {"columns": [{"name": "poi_key"}]}, "result": {"row_count": 0}}
 
-    assert engines.ai_search_query(Empty(), "x", [0.0], [1]) == []
+    assert engines.ai_search_query(Empty(), "x", [0.0], ["89a"]) == []
 
 
 def test_ai_search_reranks_with_the_reranker_of_the_installed_package():
@@ -616,10 +652,120 @@ def test_ai_search_reranks_with_the_reranker_of_the_installed_package():
     from databricks.vector_search.reranker import DatabricksReranker
 
     idx = FakeIndex()
-    engines.ai_search_query(idx, "shell fuel", [0.1], [1], k=5, rerank_columns=["search_text"])
+    engines.ai_search_query(idx, "shell fuel", [0.1], ["89a"], k=5, rerank_columns=["search_text"])
     kw = idx.kwargs
     assert isinstance(kw["reranker"], DatabricksReranker) and kw["reranker"].columns_to_rerank == ["search_text"]
     assert "search_text" in kw["columns"]  # the reranker reads the column, so the index must return it
+
+
+def test_ai_search_source_keys_the_index_on_a_string_with_a_string_cell():
+    sql = engines.ai_search_source_sql("poi_serve")
+    assert "CAST(poi_id AS STRING) AS poi_key" in sql and "h3_toparent(h3_r9, 8)" in sql and "search_text" in sql and "emb" in sql
+    assert "lon" in sql and "lat" in sql
+    assert "poi_id," not in sql.replace("CAST(poi_id AS STRING) AS poi_key", "")  # no BIGINT key leaves the table
+
+
+class NotFound(Exception):
+    """Named as the service's own error is: the helper reads the name, so it needs no import."""
+
+
+class FakeClient:
+    """A stand-in for the vector search client: it keeps endpoints and indexes in two sets and logs its calls."""
+
+    def __init__(self, endpoints=(), indexes=()):
+        self.endpoints, self.indexes, self.calls = set(endpoints), set(indexes), []
+        self.not_ready = 0   # how many queries are refused as "not ready" before one is answered
+
+    def list_endpoints(self):
+        return {"endpoints": [{"name": n} for n in sorted(self.endpoints)]}
+
+    def create_endpoint_and_wait(self, name, endpoint_type="STANDARD", **kw):
+        self.calls.append(("create_endpoint", name, endpoint_type))
+        self.endpoints.add(name)
+
+    def get_index(self, endpoint_name=None, index_name=None):
+        if index_name not in self.indexes:
+            raise NotFound(f"[RESOURCE_DOES_NOT_EXIST] {index_name} does not exist")
+        client = self
+
+        class Idx:
+            def describe(self_inner):
+                return {"status": {"ready": True}}
+
+            def sync(self_inner):
+                client.calls.append(("sync", index_name))
+
+            def wait_until_ready(self_inner, **kw):
+                client.calls.append(("wait", index_name))
+
+            def similarity_search(self_inner, **kw):
+                client.calls.append(("query", kw["num_results"]))
+                if client.not_ready:
+                    client.not_ready -= 1
+                    raise RuntimeError(f"[BAD_REQUEST] Vector index {index_name} is not ready.")
+                return {"result": {}}
+
+        return Idx()
+
+    def create_delta_sync_index_and_wait(self, **kw):
+        self.calls.append(("create_index", kw))
+        self.indexes.add(kw["index_name"])
+
+
+ENSURE = dict(source_table="c.s.poi_serve_vs", dim=1024)
+
+
+def test_ai_search_ensure_makes_the_endpoint_and_the_index_when_both_are_missing():
+    client = FakeClient()
+    _, out = engines.ai_search_ensure(client, "ep", "c.s.idx", **ENSURE, log=lambda *a: None)
+    kinds = [c[0] for c in client.calls if c[0] != "query"]
+    assert kinds == ["create_endpoint", "create_index"] and out["endpoint_created"] and out["index_created"]
+    kw = client.calls[1][1]
+    assert kw["endpoint_name"] == "ep" and kw["primary_key"] == "poi_key" and kw["pipeline_type"] == "TRIGGERED"
+    assert kw["embedding_vector_column"] == "emb" and kw["embedding_dimension"] == 1024
+    assert kw["columns_to_sync"] == ["poi_key", "provider", "category_family", "h3_r8_str", "lon", "lat", "search_text"]
+    assert kw["source_table_name"] == "c.s.poi_serve_vs"
+
+
+def test_ai_search_ensure_reuses_what_exists_and_makes_nothing():
+    client = FakeClient(endpoints={"ep"}, indexes={"c.s.idx"})
+    _, out = engines.ai_search_ensure(client, "ep", "c.s.idx", **ENSURE, log=lambda *a: None)
+    assert [c[0] for c in client.calls] == ["query"] and not out["endpoint_created"] and not out["index_created"]
+
+
+def test_ai_search_ensure_syncs_a_reused_index_when_asked():
+    client = FakeClient(endpoints={"ep"}, indexes={"c.s.idx"})
+    engines.ai_search_ensure(client, "ep", "c.s.idx", **ENSURE, resync=True, log=lambda *a: None)
+    assert [c[0] for c in client.calls] == ["sync", "wait", "query"]
+
+
+def test_ai_search_ensure_waits_until_the_index_answers_a_query():
+    """A new index is online before it serves: the first queries are refused as not ready."""
+    client = FakeClient(endpoints={"ep"}, indexes={"c.s.idx"})
+    client.not_ready = 2
+    engines.ai_search_ensure(client, "ep", "c.s.idx", **ENSURE, log=lambda *a: None, sleep=lambda s: None)
+    assert [c[0] for c in client.calls] == ["query", "query", "query"]
+
+
+def test_ai_search_ensure_gives_up_when_the_index_never_answers():
+    client = FakeClient(endpoints={"ep"}, indexes={"c.s.idx"})
+    client.not_ready = 10**6
+    with pytest.raises(RuntimeError, match="not ready"):
+        engines.ai_search_ensure(client, "ep", "c.s.idx", **ENSURE, log=lambda *a: None, sleep=lambda s: None, ready_wait_s=3, poll_s=1)
+
+
+def test_ai_search_ensure_does_not_swallow_other_errors():
+    class Broken(FakeClient):
+        def get_index(self, endpoint_name=None, index_name=None):
+            raise PermissionError("denied")
+
+    with pytest.raises(PermissionError):
+        engines.ai_search_ensure(Broken(endpoints={"ep"}), "ep", "c.s.idx", **ENSURE, log=lambda *a: None)
+
+
+def test_ai_search_cleanup_text_names_the_index_and_the_endpoint():
+    text = engines.ai_search_cleanup_text("ep", "c.s.idx")
+    assert "delete_index" in text and "c.s.idx" in text and "delete_endpoint" in text and "ep" in text
 
 
 # ---- Lakebase Search setup ----------------------------------------------------------------------------------------

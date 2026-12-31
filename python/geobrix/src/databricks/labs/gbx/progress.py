@@ -585,7 +585,7 @@ def series_status(root: str, now: Callable[[], float] = time.time) -> Callable[[
     ``"1,204 of 8,760 steps written, 3.1 GB, ~14 min left"``. It counts the steps this export has created (names the root did not hold when it began), so a step an
     append replaces is not counted. The time left comes from the steps counted since the first call that saw one, over
     the time since then, once that is five steps and 20 seconds (``~14 min left``). Before that it is ``about``: all the
-    steps done over the time since ``series_status`` was called, gathering the tiles included, so it errs long. Every
+    steps done over the time since ``series_status`` was called: the gathering of the tiles is in it, the root write is not. Every
     time is this process's clock. A step counts once its file has not changed for a few seconds, so one still being
     written is not counted. No Spark call.
 
@@ -728,8 +728,8 @@ class _StepCount:
             text += f", {size}"
         # The rate is the steps counted since this status first saw a count, over the time of this process's own clock
         # since then; a rate from a few steps in a few seconds is a guess, so it waits for enough of both. Until then the
-        # time left is ``about``: every step done over the time since the status was made (gathering the tiles is in it,
-        # so it errs long). Both come from this process's clock alone.
+        # time left is ``about``: every step done over the time since the status was made (the gathering of the tiles is in
+        # it, the root written after the last step is not). Both come from this process's clock alone.
         c0, d0 = self.mark
         if done < total:
             if done - d0 >= ETA_MIN_STEPS and clock - c0 >= ETA_MIN_SECONDS:

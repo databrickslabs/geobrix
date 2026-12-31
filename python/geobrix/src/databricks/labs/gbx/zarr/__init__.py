@@ -34,6 +34,10 @@ _EXPORTS = {
         "databricks.labs.gbx.zarr.functions",
         "gbx_zarr_zonal_stats",
     ),
+    "gbx_zarr_sample_lines": (
+        "databricks.labs.gbx.zarr.functions",
+        "gbx_zarr_sample_lines",
+    ),
     "gbx_zarr_sync": ("databricks.labs.gbx.zarr.functions", "gbx_zarr_sync"),
     "gbx_zarr_write": ("databricks.labs.gbx.zarr.functions", "gbx_zarr_write"),
     "gbx_zarr_optimize": ("databricks.labs.gbx.zarr.functions", "gbx_zarr_optimize"),

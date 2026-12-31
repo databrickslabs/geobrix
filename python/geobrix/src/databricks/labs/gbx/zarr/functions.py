@@ -1,7 +1,7 @@
 """Python API for GeoBrix transactional Zarr stores.
 
 The functions are added to this module as each capability lands: ``gbx_zarr_read``,
-``gbx_zarr_sample``, ``gbx_zarr_zonal_stats``, ``gbx_zarr_write``, ``gbx_zarr_register``, ``gbx_zarr_sync``,
+``gbx_zarr_sample``, ``gbx_zarr_sample_lines``, ``gbx_zarr_zonal_stats``, ``gbx_zarr_write``, ``gbx_zarr_register``, ``gbx_zarr_sync``,
 ``gbx_zarr_optimize``, ``gbx_zarr_vacuum``, ``gbx_zarr_tag``, ``gbx_zarr_untag``,
 ``gbx_zarr_history``, ``gbx_zarr_restore``, ``gbx_zarr_export`` and ``gbx_zarr_pyramid``. Import them from
 ``databricks.labs.gbx.zarr``. They run in the light tier and need no JAR.
@@ -11,6 +11,7 @@ The functions are added to this module as each capability lands: ``gbx_zarr_read
 """
 
 from databricks.labs.gbx.zarr._export import gbx_zarr_export
+from databricks.labs.gbx.zarr._lines import gbx_zarr_sample_lines
 from databricks.labs.gbx.zarr._maint import (
     gbx_zarr_history,
     gbx_zarr_optimize,
@@ -44,6 +45,7 @@ __all__ = [
     "gbx_zarr_register",
     "gbx_zarr_restore",
     "gbx_zarr_sample",
+    "gbx_zarr_sample_lines",
     "gbx_zarr_sync",
     "gbx_zarr_tag",
     "gbx_zarr_untag",

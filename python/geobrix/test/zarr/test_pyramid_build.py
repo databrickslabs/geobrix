@@ -3,6 +3,7 @@
 import dataclasses
 import json
 import os
+import types
 
 import numpy as np
 import pytest
@@ -17,6 +18,7 @@ from databricks.labs.gbx.zarr import (  # noqa: E402
     gbx_zarr_pyramid,
     gbx_zarr_read,
 )
+from databricks.labs.gbx.zarr._pyramid import RESAMPLING  # noqa: E402
 
 FIX = os.path.join(os.path.dirname(__file__), "fixtures", "geozarr")
 
@@ -422,50 +424,147 @@ def _dense(plan, rows=20000):
     )
 
 
-def test_a_chunk_of_a_dense_source_is_warped_in_strips_that_fit_the_budget(tmp_path):
+def test_atoms_are_chunks_until_a_dense_source_makes_them_bands(tmp_path):
     from databricks.labs.gbx.zarr import _pyramid as P
 
     src = str(H.era5_box_store(tmp_path / "box.zarr"))
     budget = 64 << 20
     plan = P.plan_pyramid(None, src, **{**P.defaults(), "max_zoom": 2})
+    var = "mean_sea_level_pressure"
 
-    def strips(p):
+    def atoms(p, y0=0, y1=256, x0=0, x1=512):
         arrays = P._arrays(p, None, None, budget, 1)
         b = P._build_of(p, arrays, str(tmp_path / "x"), budget)
-        return P._strips(b, b.levels["2"], 0, 256, 0, 256, 12)
+        return P._atoms(b, arrays[("2", var)], b.levels["2"], y0, y1, x0, x1, 12)
 
-    assert len(strips(plan)) == 1
-    dense = strips(_dense(plan))
-    assert len(dense) > 1
-    assert all(s[1] <= t[0] for s, t in zip(dense, dense[1:]))  # in order, apart
-    for ya, yb, (r0, r1, c0, c1) in dense:
-        assert 12 * (256 * 256 + (yb - ya) * 256 + (r1 - r0) * (c1 - c0)) <= budget
+    ordinary = atoms(plan)
+    assert [(a.ya, a.yb) for a in ordinary] == [(0, 256)] * len(ordinary)
+    dense = atoms(_dense(plan))
+    assert len(dense) > len(ordinary)
+    for a in dense:
+        r0, r1, c0, c1 = a.window
+        cells = (a.yb - a.ya) * (a.xb - a.xa) + (r1 - r0) * (c1 - c0)
+        assert 12 * cells <= P._ATOM_BYTES or a.yb - a.ya == 1
+    # a one-row band is the least, however little memory an atom is given
+    arrays = P._arrays(plan, None, None, budget, 1)
+    tiny = P._build_of(plan, arrays, str(tmp_path / "x"), budget, atom_bytes=1)
+    rows = P._atoms(tiny, arrays[("2", var)], tiny.levels["2"], 0, 256, 0, 256, 12)
+    assert {a.yb - a.ya for a in rows} == {1}
+    # the atoms of a chunk do not depend on the block around it
+    by_chunk = [a for x in (0, 256) for a in atoms(_dense(plan), 0, 256, x, x + 256)]
+    assert by_chunk == dense
 
 
-def test_the_values_do_not_depend_on_how_a_chunk_is_cut_into_strips(
-    spark_delta, ida, tmp_path, monkeypatch
-):
-    from databricks.labs.gbx.zarr import _read
+def test_a_block_the_layout_accepts_is_read_whole(tmp_path):
+    from databricks.labs.gbx.zarr import _pyramid as P
 
-    full = str(tmp_path / "full.zarr")
-    gbx_zarr_pyramid(spark_delta, str(ida), full, max_zoom=0)
-    # the warped chunk alone is 786 KB: the budget lets a strip of a few rows and its source window in beside it
-    monkeypatch.setattr(_read, "_budget_bytes", lambda: 800 << 10)
-    cut = str(tmp_path / "cut.zarr")
-    gbx_zarr_pyramid(spark_delta, str(ida), cut, max_zoom=0)
+    src = str(H.era5_box_store(tmp_path / "box.zarr", lon0=-170.0, nx=600))
+    plan = P.plan_pyramid(None, src, **{**P.defaults()})
     var = "mean_sea_level_pressure"
-    cut_values = zarr.open_array(f"{cut}/0/{var}", mode="r")[:]
-    full_values = zarr.open_array(f"{full}/0/{var}", mode="r")[:]
-    both = ~np.isnan(cut_values) & ~np.isnan(full_values)
-    np.testing.assert_array_equal(cut_values[both], full_values[both])
-    # GDAL's approximate transformer follows the window it is given, so the one row of cells the source's southern
-    # edge cuts through (a fifth covered) may be valid in one cut and empty in the other; no other cell may differ
-    rows = {
-        int(r) for r in np.argwhere(np.isnan(cut_values) != np.isnan(full_values))[:, 1]
-    }
-    assert len(rows) <= 1
-    # (17 cells a step here, 6 steps)
-    assert (np.isnan(cut_values) != np.isnan(full_values)).sum() <= 32 * 6
+    for budget in (4 << 20, 16 << 20, 64 << 20):
+        arrays = P._arrays(plan, None, None, budget, 1)
+        arr = arrays[("3", var)]
+        b = P._build_of(plan, arrays, str(tmp_path / "x"), budget)
+        y1, x1 = arr.block[-2:]
+        atoms = P._atoms(b, arr, b.levels["3"], 0, y1, 0, x1, 12)
+        groups = P._groups(atoms, y1 * x1, 12, budget)
+        assert P._level_bytes(plan, 0, var, y1 * x1) <= budget or (y1, x1) == (256, 256)
+        assert len(groups) == 1, (budget, arr.block, len(groups))
+
+
+def _methods_store(path):
+    """The Ida box over 150 degrees of longitude (two chunks of zoom 2 wide, ties and all) with a noisy copy of its
+    variable for each resampling method."""
+    src = H.era5_box_store(path, hours=2, lon0=-170.0, nx=600)
+    g = zarr.open_group(str(src), mode="r+")
+    base = g["mean_sea_level_pressure"]
+    rng = np.random.default_rng(3)
+    for m in RESAMPLING:
+        a = g.create_array(
+            f"v_{m}",
+            shape=base.shape,
+            chunks=base.chunks,
+            dtype="f4",
+            fill_value=float("nan"),
+            dimension_names=("time", "latitude", "longitude"),
+        )
+        a[:] = base[:] + 5 * rng.random(base.shape).astype("f4")
+    return src
+
+
+@pytest.mark.parametrize("atom_bytes", [None, 1 << 17], ids=["chunks", "bands"])
+def test_the_pyramid_is_the_same_bytes_however_the_work_is_cut(
+    spark_delta, tmp_path, monkeypatch, atom_bytes
+):
+    """Every method, at every zoom (a ratio of 5.6, 2.8 and 1.4 source cells a level cell, and 0.7): one build, and
+    one cut into a unit a chunk with a small budget, give identical bytes. (GDAL's own answer changes with the
+    window it is given, sum and bilinear included, even for windows of whole chunks.)"""
+    from databricks.labs.gbx.zarr import _pyramid, _read
+
+    src = _methods_store(tmp_path / "m.zarr")
+    names = [f"v_{m}" for m in RESAMPLING]
+    kw = {"variables": names, "resampling": {f"v_{m}": m for m in RESAMPLING}}
+    if atom_bytes:
+        monkeypatch.setattr(_pyramid, "_ATOM_BYTES", atom_bytes)
+    whole = str(tmp_path / "whole.zarr")
+    got = gbx_zarr_pyramid(spark_delta, str(src), whole, **kw)
+    cut = str(tmp_path / "cut.zarr")
+    with monkeypatch.context() as m:
+        m.setattr(_read, "_budget_bytes", lambda: 2 << 20)
+        gbx_zarr_pyramid(spark_delta, str(src), cut, shards=False, **kw)
+    assert list(got["levels"]) == ["3", "2", "1", "0"]
+    for lv in got["levels"]:
+        for n in names:
+            np.testing.assert_array_equal(
+                zarr.open_array(f"{cut}/{lv}/{n}", mode="r")[:],
+                zarr.open_array(f"{whole}/{lv}/{n}", mode="r")[:],
+                err_msg=f"{n} at zoom {lv}",
+            )
+    # the cut made more than one unit of the zoom 2 level, and the bands cut the chunks
+    sharded = zarr.open_array(f"{whole}/2/v_sum", mode="r")
+    assert (
+        sharded.shards is not None
+        and zarr.open_array(f"{cut}/2/v_sum", mode="r").shards is None
+    )
+
+
+@pytest.mark.parametrize("method", RESAMPLING)
+@pytest.mark.parametrize("zoom", [0, 1])
+def test_a_one_chunk_level_equals_a_whole_level_warp(
+    spark_delta, tmp_path, method, zoom
+):
+    """The finest level of one chunk (here 5.6 and 2.8 source cells a level cell) is one atom: a whole-level warp of
+    the whole source with the scale pinned, bit for bit."""
+    from rasterio.warp import Resampling, reproject
+
+    from databricks.labs.gbx.core.crs import resolve_crs
+    from databricks.labs.gbx.zarr import _pyramid as P
+
+    src = H.era5_box_store(tmp_path / "ida.zarr", hours=1)
+    out = str(tmp_path / "pyr.zarr")
+    gbx_zarr_pyramid(spark_delta, str(src), out, max_zoom=zoom, resampling=method)
+    plan = P.plan_pyramid(None, str(src), **{**P.defaults(), "max_zoom": zoom})
+    lv = plan.levels[0]
+    assert lv.shape[0] == lv.shape[1] == 256 and lv.name == str(zoom)
+    values = zarr.open_array(f"{src}/mean_sea_level_pressure", mode="r")[:1]
+    ref = np.full((1, *lv.shape), np.nan, "f4")
+    atom = P._Atom(0, 256, 0, 256, (0, 80, 0, 100))
+    b = types.SimpleNamespace(src_crs=plan.src_crs, src_transform=plan.src_transform)
+    reproject(
+        values,
+        ref,
+        src_transform=H.ERA5_BOX_AFFINE,
+        src_crs=resolve_crs("EPSG:4326"),
+        dst_transform=lv.transform_affine,
+        dst_crs=resolve_crs(lv.crs),
+        resampling=Resampling[P.WARP[method]],
+        src_nodata=np.nan,
+        dst_nodata=np.nan,
+        **P._pin(b, lv, atom),
+    )
+    np.testing.assert_array_equal(
+        zarr.open_array(f"{out}/{zoom}/mean_sea_level_pressure", mode="r")[:], ref
+    )
 
 
 def test_a_multiscale_source_builds_bare_variable_names(spark_delta, tmp_path):

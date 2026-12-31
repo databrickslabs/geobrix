@@ -401,3 +401,39 @@ def test_the_cost_model_covers_a_padded_integer_with_no_missing_value(method):
     budget = 1 << 30
     per_cell = budget // P.window_cells(method, work, budget)
     assert peak <= per_cell * block.size
+
+
+def test_a_coarser_level_is_laid_out_at_the_float_cost_of_an_integer_with_no_missing_value(
+    tmp_path,
+):
+    src = str(H.categorical_store(tmp_path / "c.zarr", fill_attr=False, flags=False))
+    plan = P.plan_pyramid(None, src, **{**P.defaults(), "resampling": "mode"})
+    assert plan.dtypes["land_cover"] == "uint8" and plan.missing["land_cover"] is None
+    work = np.dtype("float32")
+    assert P._level_bytes(plan, 1, "land_cover", 1000) == 1000 * (
+        4 * (work.itemsize + P.reduce_cost("mode", work)) + 1
+    )
+    assert P._level_bytes(plan, 1, "land_cover", 1000) > 1000 * (
+        4 * (1 + P.reduce_cost("mode", "uint8")) + 1
+    )
+
+
+def test_the_source_ratio_is_the_most_under_a_cell_not_the_mean():
+    """A geographic source on Web Mercator has the most cells under a level cell at the equator; the level's extent
+    over its cells gives about half of that."""
+    import types
+
+    from databricks.labs.gbx.zarr import _tms
+
+    t = (0.25, 0.0, -180.0, 0.0, -0.25, 90.0)
+    (lv,) = _tms.tile_levels(
+        "WebMercatorQuad", "EPSG:4326", t, (720, 1440), min_zoom=0, max_zoom=0
+    )
+    plan = types.SimpleNamespace(
+        src_crs="EPSG:4326", src_transform=t, src_shape=(720, 1440)
+    )
+    rx, ry = P._cells_under(lv, "EPSG:4326", t, 0.0, 0.0)  # the equator
+    assert rx == pytest.approx(5.6, rel=0.02) and ry == pytest.approx(5.6, rel=0.02)
+    mean = 1440 * 720 / (256 * 256)
+    assert mean < 0.6 * rx * ry
+    assert P._source_ratio(plan, lv) == pytest.approx(rx * ry, rel=0.05)

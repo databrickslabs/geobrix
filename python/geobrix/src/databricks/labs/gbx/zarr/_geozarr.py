@@ -193,9 +193,8 @@ def _spatial_axes(metas) -> tuple[dict[str, tuple], dict[str, str]]:
         try:
             meta = parse_v3(path, doc)
         except ZarrUnsupported as e:
-            skipped[path] = (
-                e.message
-            )  # the real reason (its data type, its chunk grid, ...), without the nested Fix:
+            # the real reason (its data type, its chunk grid, ...), without the nested Fix:
+            skipped[path] = e.message
             continue
         parent = path.rpartition("/")[0]
 

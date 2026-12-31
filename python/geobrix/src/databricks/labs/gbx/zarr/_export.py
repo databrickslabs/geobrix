@@ -99,10 +99,6 @@ _REPORT = pa.schema(
 _REPORT_DDL = "array STRING, key STRING, nbytes BIGINT"
 _OPTIMIZE_FIX = 'run gbx_zarr_optimize first, or use method="copy"'
 
-# a test hook: runs on the driver after the objects are written, before the documents
-_AFTER_OBJECTS = None
-
-
 # --- arguments --------------------------------------------------------------------------
 
 
@@ -574,8 +570,6 @@ def _copy(spark, src, units, docs, to_path: str, write_id: str) -> None:
                 _copy_task(cfg), _REPORT_DDL
             )
             _verify(to_path, units, frame.toArrow())
-        if _AFTER_OBJECTS is not None:
-            _AFTER_OBJECTS()
         _write_documents(to_path, docs, write_id)
     except BaseException:
         _discard(to_path, remove_dir=not existed)

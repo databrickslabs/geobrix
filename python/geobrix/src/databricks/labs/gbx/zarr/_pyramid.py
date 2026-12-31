@@ -26,6 +26,7 @@ from typing import Any
 import numpy as np
 import pyarrow as pa
 
+from databricks.labs.gbx.pyrx.core.budget import ZARR_READ_UNIT_TARGET
 from databricks.labs.gbx.tiles import _time
 from databricks.labs.gbx.zarr import _meta, _read
 from databricks.labs.gbx.zarr._geozarr import (  # noqa: F401
@@ -765,6 +766,10 @@ _REPORT = pa.schema(
     [("level", pa.string()), ("objects", pa.int64()), ("bytes", pa.int64())]
 )
 _GRID_MAPPING = "spatial_ref"
+# The most a finest-level atom holds: one band of a chunk, its warped cells and the source window under them, at
+# three cells of the variable's width each. The Zarr read unit target, 16 MiB, below every task budget (a
+# Serverless task's is 32 MiB or more). Not the budget itself: an atom must not depend on the cluster.
+_ATOM_BYTES = ZARR_READ_UNIT_TARGET
 _COORD_DROP = ("bounds", "coordinates", "grid_mapping", "_FillValue")
 
 
@@ -811,36 +816,76 @@ class _Build:
     src_dims: dict[str, tuple[str, ...]]
     reader: Any  # the source's _read._TaskConfig
     budget: int
+    atom_bytes: int
 
 
 # --- the layout ----------------------------------------------------------------------
 
 
-def _source_ratio(plan: PyramidPlan, lv: Level) -> float:
-    """The source cells under one cell of finest level ``lv`` where the source has data (at least 1): the level's
-    extent in the source CRS, in source cells, over the level's cells. A level far coarser than its source (a
-    ``max_zoom`` well below the data's own) reads many source cells for each of its own.
+def _cells_under(lv: Level, src_crs: str, src_transform, X: float, Y: float):
+    """``(rx, ry)``: the source cells along a row and along a column of the level under one cell of level ``lv`` at
+    the point ``(X, Y)`` of the level's CRS (``(1.0, 1.0)`` where the CRSs cannot be related there).
     """
-    ny, nx = lv.shape
-    t = lv.transform_affine
     from databricks.labs.gbx.core.crs import get_transformer
 
-    w, s, e, n = get_transformer(lv.crs, plan.src_crs).transform_bounds(
-        t.c, t.f + t.e * ny, t.c + t.a * nx, t.f, densify_pts=21
-    )
-    a, e0 = plan.src_transform[0], plan.src_transform[4]
-    cells = abs((e - w) / a) * abs((n - s) / e0)
-    if not math.isfinite(cells):
-        return 1.0
-    return max(1.0, cells / (ny * nx))
+    dx, dy = abs(lv.transform[0]), abs(lv.transform[4])
+    a, e = abs(src_transform[0]), abs(src_transform[4])
+    t = get_transformer(lv.crs, src_crs)
+    try:
+        west = t.transform(X - dx / 2, Y)
+        east = t.transform(X + dx / 2, Y)
+        north = t.transform(X, Y + dy / 2)
+        south = t.transform(X, Y - dy / 2)
+    except Exception:  # noqa: BLE001 - a point the CRS cannot place
+        return 1.0, 1.0
+    rx = math.hypot((east[0] - west[0]) / a, (east[1] - west[1]) / e)
+    ry = math.hypot((north[0] - south[0]) / a, (north[1] - south[1]) / e)
+    if not (math.isfinite(rx) and math.isfinite(ry)) or rx <= 0 or ry <= 0:
+        return 1.0, 1.0
+    return rx, ry
+
+
+def _source_ratio(plan, lv: Level) -> float:
+    """The most source cells under one cell of finest level ``lv`` anywhere the source has data (at least 1): the
+    cells under a level cell at a grid of points over the source's footprint in the level. The mean over the level
+    (its extent over its cells) is up to two times lower near the equator for a geographic source on Web Mercator.
+    """
+    from databricks.labs.gbx.core.crs import get_transformer
+
+    ny, nx = lv.shape
+    t = lv.transform_affine
+    left, top = t.c, t.f
+    right, bottom = left + t.a * nx, top + t.e * ny
+    c0, f0 = plan.src_transform[2], plan.src_transform[5]
+    sy, sx = plan.src_shape
+    ex = (c0, c0 + plan.src_transform[0] * sx)
+    ey = (f0, f0 + plan.src_transform[4] * sy)
+    try:
+        w, s, e, n = get_transformer(plan.src_crs, lv.crs).transform_bounds(
+            min(ex), min(ey), max(ex), max(ey), densify_pts=21
+        )
+    except Exception:  # noqa: BLE001
+        w = s = e = n = float("nan")
+    lo_x, hi_x = max(min(left, right), w), min(max(left, right), e)
+    lo_y, hi_y = max(min(top, bottom), s), min(max(top, bottom), n)
+    if not (lo_x < hi_x and lo_y < hi_y):  # no overlap, or a bound that is not a number
+        return max(1.0, math.prod(plan.src_shape) / (ny * nx))
+    worst = 1.0
+    for i in range(5):
+        for j in range(5):
+            X = lo_x + (hi_x - lo_x) * (i + 0.5) / 5
+            Y = lo_y + (hi_y - lo_y) * (j + 0.5) / 5
+            rx, ry = _cells_under(lv, plan.src_crs, plan.src_transform, X, Y)
+            worst = max(worst, rx * ry)
+    return worst
 
 
 def _level_bytes(plan: PyramidPlan, i: int, v: str, cells: int) -> int:
-    """Bytes a task holds for one step of a block of ``cells`` cells of level ``i`` of ``v``. For the finest level,
-    as ``_finest_unit`` counts it: the warped block and its source window, about three cells of the variable's width
-    each (the window is the source cells under the block, never more than the source). For a coarser one, four
-    finer cells with what ``reduce2x`` holds beside them (``reduce_cost``, measured) and the output.
-    """
+    """Bytes a task holds for one step of a block of ``cells`` cells of level ``i`` of ``v``. For the finest level, as
+    ``_finest_unit`` holds it: the warped block, the source window under it (never more than the source) and one
+    atom (at most a chunk), about three cells of the variable's width each. For a coarser one, four finer cells with
+    what ``reduce2x`` holds beside them (``reduce_cost``, measured; an integer with no missing value reduces as
+    float at the edge, ``_work_dtype``) and the output."""
     dtype = np.dtype(plan.dtypes[v])
     if i == 0:
         window = cells
@@ -849,9 +894,10 @@ def _level_bytes(plan: PyramidPlan, i: int, v: str, cells: int) -> int:
                 math.prod(plan.src_shape),
                 math.ceil(cells * _source_ratio(plan, plan.levels[0])),
             )
-        return 3 * max(dtype.itemsize, 4) * (cells + window)
+        return 3 * max(dtype.itemsize, 4) * (cells + window + min(cells, TILE * TILE))
     m = coarse_method(plan.resampling[v])
-    return cells * (4 * (dtype.itemsize + reduce_cost(m, dtype)) + dtype.itemsize)
+    work = _work_dtype(dtype, plan.missing[v], True)
+    return cells * (4 * (work.itemsize + reduce_cost(m, work)) + dtype.itemsize)
 
 
 def _fit_block(
@@ -859,8 +905,8 @@ def _fit_block(
 ) -> tuple[int, ...]:
     """The unit block of one array: the automatic shard, cut so one step of it fits ``budget`` (the spatial counts
     halve, in whole chunks, the larger first) and, while there are fewer units than ``slots``, so does the run of
-    steps (not below ``_MIN_STEPS_PER_SHARD``). A finest-level chunk of a very dense source can still pass the
-    budget; ``_finest_unit`` warps it in strips."""
+    steps (not below ``_MIN_STEPS_PER_SHARD``). A chunk is the least a block can be: ``_finest_unit`` warps a chunk
+    of a very dense source in bands, each held to ``_ATOM_BYTES``."""
     n = len(shape)
     count = [max(1, a // c) for a, c in zip(auto, chunks)]
     if n > 2:
@@ -1142,28 +1188,87 @@ def _source_window(b: _Build, lv: Level, y0, y1, x0, x1):
     return r0, r1, c0_, c1
 
 
-def _strips(b: _Build, lv: Level, y0, y1, x0, x1, width: int):
-    """``[(ya, yb, window)]``: the rows ``[y0, y1)`` of a finest-level block cut so that one step holds at most
-    ``b.budget`` bytes: the whole warped block and, for the largest strip, its cells and its source window, each
-    ``width`` bytes a cell. A strip off the source is left out; a native level is one strip (it is not warped).
+@dataclass(frozen=True)
+class _Atom:
+    """The least part of a finest-level level a warp is run on: rows ``[ya, yb)`` and columns ``[xa, xb)`` of the
+    level, and ``window`` = the source rows and columns ``(r0, r1, c0, c1)`` it reads.
+    """
+
+    ya: int
+    yb: int
+    xa: int
+    xb: int
+    window: tuple[int, int, int, int]
+
+
+def _chunk_atoms(b: _Build, lv: Level, ya, yb, xa, xb, width: int) -> list[_Atom]:
+    """The atoms of one chunk: the chunk itself, or bands of it (rows halved) while a band's cells and its source
+    window pass ``b.atom_bytes``; a one-row band is the least. A band off the source is left out. Depends on the
+    chunk, the level and the source only."""
+    rows = yb - ya
+    while True:
+        atoms, worst = [], 0
+        for a in range(ya, yb, rows):
+            e = min(a + rows, yb)
+            w = _source_window(b, lv, a, e, xa, xb)
+            if w is not None:
+                worst = max(worst, (e - a) * (xb - xa) + (w[1] - w[0]) * (w[3] - w[2]))
+                atoms.append(_Atom(a, e, xa, xb, w))
+        if rows == 1 or width * worst <= b.atom_bytes:
+            return atoms
+        rows = -(-rows // 2)
+
+
+def _atoms(b: _Build, arr: _Array, lv: Level, y0, y1, x0, x1, width: int):
+    """The atoms of a block, chunk by chunk in raster order. The result of a warp depends on the window it is run on
+    (GDAL sets its resampling scale and rounds coordinates from it, and decides ties on those), so the warp is run on
+    atoms that depend only on the chunk grid, never on how the block was cut: the same call gives the same bytes
+    whatever the budget, the number of slots or ``shards=``. A native finest level is not warped: one atom.
     """
     if b.native and lv.name == b.order[0]:
-        return [(y0, y1, (y0, y1, x0, x1))]
-    block = (y1 - y0) * (x1 - x0)
-    rows = y1 - y0
-    while True:
-        out, worst = [], 0
-        for ya in range(y0, y1, rows):
-            yb = min(ya + rows, y1)
-            w = _source_window(b, lv, ya, yb, x0, x1)
-            if w is not None:
-                worst = max(
-                    worst, (yb - ya) * (x1 - x0) + (w[1] - w[0]) * (w[3] - w[2])
-                )
-                out.append((ya, yb, w))
-        if rows == 1 or width * (block + worst) <= b.budget:
-            return out
-        rows = -(-rows // 2)
+        return [_Atom(y0, y1, x0, x1, (y0, y1, x0, x1))]
+    cy, cx = arr.meta.chunks[-2:]
+    out = []
+    for ya in range(y0, y1, cy):
+        for xa in range(x0, x1, cx):
+            out += _chunk_atoms(
+                b, lv, ya, min(ya + cy, y1), xa, min(xa + cx, x1), width
+            )
+    return out
+
+
+def _groups(atoms: list[_Atom], block: int, width: int, budget: int):
+    """``[(atoms, union window)]``: consecutive atoms read together, as many as keep ``block`` (the warped block),
+    their union window and the largest atom within ``budget``. One atom is the least a read takes.
+    """
+    cap = max(1, budget // width)
+    out, cur, box, biggest = [], [], None, 0
+    for a in atoms:
+        r0, r1, c0, c1 = a.window
+        new = (
+            (r0, r1, c0, c1)
+            if box is None
+            else (min(box[0], r0), max(box[1], r1), min(box[2], c0), max(box[3], c1))
+        )
+        mine = max(biggest, (a.yb - a.ya) * (a.xb - a.xa))
+        if cur and block + (new[1] - new[0]) * (new[3] - new[2]) + mine > cap:
+            out.append((cur, box))
+            cur, new, mine = [], (r0, r1, c0, c1), (a.yb - a.ya) * (a.xb - a.xa)
+        cur.append(a)
+        box, biggest = new, mine
+    if cur:
+        out.append((cur, box))
+    return out
+
+
+def _pin(b: _Build, lv: Level, a: _Atom) -> dict:
+    """The warp's ``XSCALE`` and ``YSCALE`` of an atom, from the level and the source at the atom's centre: level cells
+    per source cell along each axis, 1 at most. GDAL otherwise takes them from the sizes of the window it is given,
+    which changes with the cut and, for an atom the source covers little of, gives upsampling for a level that
+    downsamples."""
+    X, Y = lv.transform_affine * ((a.xa + a.xb) / 2, (a.ya + a.yb) / 2)
+    rx, ry = _cells_under(lv, b.src_crs, b.src_transform, X, Y)
+    return {"XSCALE": repr(min(1.0, 1.0 / rx)), "YSCALE": repr(min(1.0, 1.0 / ry))}
 
 
 def _translation(x, y):
@@ -1384,11 +1489,15 @@ def _finest_unit(b: _Build, u: dict) -> tuple[int, int]:
     lead_ranges = [tuple(r) for r in u["lead"]]
     dtype = np.dtype(arr.meta.dtype).newbyteorder("=")
     width = 3 * max(dtype.itemsize, 4)
-    strips = _strips(b, lv, y0, y1, x0, x1, width)
-    if not strips:
+    atoms = _atoms(b, arr, lv, y0, y1, x0, x1, width)
+    if not atoms:
         return 0, 0
-    held = (y1 - y0) * (x1 - x0) + max(
-        (yb - ya) * (x1 - x0) + (w[1] - w[0]) * (w[3] - w[2]) for ya, yb, w in strips
+    block = (y1 - y0) * (x1 - x0)
+    groups = _groups(atoms, block, width, b.budget)
+    held = block + max(
+        (box[1] - box[0]) * (box[3] - box[2])
+        + max((a.yb - a.ya) * (a.xb - a.xa) for a in members)
+        for members, box in groups
     )
     batch = max(1, b.budget // (width * held))
     sink = PlainSink(b.root, stream=True)
@@ -1399,29 +1508,38 @@ def _finest_unit(b: _Build, u: dict) -> tuple[int, int]:
     try:
         for lead_index, pos, rest in _leads(b, arr.var, lead_ranges, batch):
             dst = None
-            for ya, yb, window in strips:
-                block = _read_steps(b, reader, arr.var, arr, pos, rest, window)
-                if dst is None:
-                    dst = np.full((block.shape[0], y1 - y0, x1 - x0), arr.fill, dtype)
-                if b.native and lv.name == b.order[0]:
-                    dst[:] = block
-                    continue
-                part = np.full((block.shape[0], yb - ya, x1 - x0), arr.fill, dtype)
-                reproject(
-                    block.astype(dtype, copy=False),
-                    part,
-                    src_transform=_affine(b.src_transform)
-                    * _translation(window[2], window[0]),
-                    src_crs=resolve_crs(b.src_crs),
-                    dst_transform=lv.transform_affine * _translation(x0, ya),
-                    dst_crs=resolve_crs(lv.crs),
-                    resampling=Resampling[WARP[arr.method]],
-                    src_nodata=arr.missing,
-                    # an integer with no missing value has no destination nodata either: GDAL would move a valid
-                    # cell equal to it (0, the fill) to the next value
-                    dst_nodata=None if arr.missing is None else arr.fill,
+            for members, (u0, u1, v0, v1) in groups:
+                values = _read_steps(
+                    b, reader, arr.var, arr, pos, rest, (u0, u1, v0, v1)
                 )
-                dst[:, ya - y0 : yb - y0, :] = part
+                if dst is None:
+                    dst = np.full((values.shape[0], y1 - y0, x1 - x0), arr.fill, dtype)
+                if b.native and lv.name == b.order[0]:
+                    dst[:] = values
+                    continue
+                for a in members:
+                    r0, r1, c0, c1 = a.window
+                    piece = np.ascontiguousarray(
+                        values[:, r0 - u0 : r1 - u0, c0 - v0 : c1 - v0], dtype=dtype
+                    )
+                    part = np.full(
+                        (values.shape[0], a.yb - a.ya, a.xb - a.xa), arr.fill, dtype
+                    )
+                    reproject(
+                        piece,
+                        part,
+                        src_transform=_affine(b.src_transform) * _translation(c0, r0),
+                        src_crs=resolve_crs(b.src_crs),
+                        dst_transform=lv.transform_affine * _translation(a.xa, a.ya),
+                        dst_crs=resolve_crs(lv.crs),
+                        resampling=Resampling[WARP[arr.method]],
+                        src_nodata=arr.missing,
+                        # an integer with no missing value has no destination nodata either: GDAL would move a
+                        # valid cell equal to it (0, the fill) to the next value
+                        dst_nodata=None if arr.missing is None else arr.fill,
+                        **_pin(b, lv, a),
+                    )
+                    dst[:, a.ya - y0 : a.yb - y0, a.xa - x0 : a.xb - x0] = part
             w, s = _emit(sink, arr, lead_index, dst, y0, x0)
             written += w
             shards |= s
@@ -1570,7 +1688,9 @@ def _source_info(plan, version_as_of) -> dict:
     }
 
 
-def _build_of(plan, arrays, root: str, budget: int) -> _Build:
+def _build_of(
+    plan, arrays, root: str, budget: int, atom_bytes: int | None = None
+) -> _Build:
     from databricks.labs.gbx.zarr._meta import NODE_DOCS
 
     src = plan.src
@@ -1620,6 +1740,7 @@ def _build_of(plan, arrays, root: str, budget: int) -> _Build:
         src_dims={v: src.arrays[plan.paths[v]].dims for v in plan.variables},
         reader=reader,
         budget=budget,
+        atom_bytes=_ATOM_BYTES if atom_bytes is None else atom_bytes,
     )
 
 
@@ -1702,6 +1823,12 @@ def gbx_zarr_pyramid(
     GDAL 3.13, QGIS and the web map clients that read GeoZarr open it directly. The root attribute ``gbx:cube``
     describes the cube (its variables, dimensions and time steps) and ``gbx:tms`` the tile offsets of each level.
     Chunks that hold only fill are not written.
+
+    The same call gives the same bytes however the work is cut (the cluster, the budget, ``shards=``): the warp runs
+    on one chunk of the level at a time, with the resampling scale taken from the level and the source at the chunk's
+    centre. A chunk of a source far denser than the level is warped in bands, whose height depends on the chunk and
+    the source and not on memory; a band of one row is the least, so a single row whose source window alone passes
+    the task budget is held as it is.
 
     Parameters:
 

@@ -1084,3 +1084,108 @@ def test_the_sample_is_the_vessel_hour_exposure_table_a_warehouse_queries(
     assert {r["cube_version"] for r in spark_delta.table(table).collect()} == {
         None
     }  # a plain store has no version
+
+
+def test_a_read_across_the_seam_of_a_descending_global_longitude_is_continuous(
+    spark_delta, tmp_path
+):
+    """The two ranges of the slice come out in its own walk, so the longitudes of the rows a read returns run on."""
+    import zarr
+
+    from databricks.labs.gbx.zarr import gbx_zarr_read
+
+    g = zarr.open_group(str(tmp_path / "w.zarr"), mode="w", zarr_format=3)
+    lon = (0.5 + np.arange(360.0))[::-1]  # 359.5 .. 0.5, stored east to west
+    for name, vals, units in (
+        ("latitude", [1.0], "degrees_north"),
+        ("longitude", lon, "degrees_east"),
+    ):
+        a = g.create_array(name, shape=(len(vals),), chunks=(len(vals),), dtype="f8", dimension_names=(name,), attributes={"units": units})  # fmt: skip
+        a[:] = vals
+    v = g.create_array("v", shape=(1, 360), chunks=(1, 360), dtype="f8", fill_value=float("nan"),
+                       dimension_names=("latitude", "longitude"))  # fmt: skip
+    v[:] = lon[None, :]  # the value is the longitude
+    df = gbx_zarr_read(
+        spark_delta,
+        str(tmp_path / "w.zarr"),
+        output="table",
+        sel={"longitude": slice(10, -10)},
+    )
+    walk = [
+        r["v"] for r in df.collect()
+    ]  # a single chunk: the rows are in the order the ranges give
+    assert walk == list(np.arange(9.5, 0, -1)) + list(np.arange(359.5, 350, -1))
+
+
+@pytest.mark.parametrize("method", ["nearest", "linear"])
+def test_a_unit_that_straddles_an_arrow_batch_is_still_opened_once(
+    spark_delta, box, monkeypatch, method
+):
+    """A partition now holds many units; the batches a task is fed (here 100 rows each) must not cut a unit in two."""
+    import pyarrow as pa
+
+    from databricks.labs.gbx.zarr import _read
+
+    monkeypatch.setattr(_sample, "_DRIVER_BYTES", -1)
+    seen = {}
+    through = "_through_spark" if method == "nearest" else "_bilinear_through_spark"
+    inner = getattr(_sample, through)
+
+    def tap(df, cfg, units, schema):
+        seen.update(df=df, cfg=cfg, units=units, schema=schema)
+        return inner(df, cfg, units, schema)
+
+    monkeypatch.setattr(_sample, through, tap)
+    rows = [
+        (i, _wkt(20 + i % 5, 39 + i % 7), _h(i % 5, (7 * i) % 60)) for i in range(600)
+    ]  # 5 hours, one chunk each
+    want = _by_id(_sample_at(spark_delta, box, rows, at_method=method))
+    cfg, units, df = seen["cfg"], seen["units"], seen["df"]
+    # what a task is fed: the stage's rows sorted by unit, cut into batches of 100 (a unit holds about 120 rows)
+    table = _sample._fan_out(df, cfg.n_slabs).toArrow().sort_by([(_sample._UID, "ascending"), (_sample._KEY, "ascending")] if method == "linear" else [(_sample._UID, "ascending")])  # fmt: skip
+    batches = table.to_batches(max_chunksize=100)
+    assert len(batches) >= 6
+
+    built, real = [], _read._UnitReader.__init__
+
+    def counting(self, cfg_, unit, *a, **k):
+        built.append(unit.to_json())
+        return real(self, cfg_, unit, *a, **k)
+
+    monkeypatch.setattr(_read._UnitReader, "__init__", counting)
+    task = {"nearest": _sample._sample_task, "linear": _sample._seam_task}[method](
+        cfg, units
+    )
+    out = list(task(iter(batches)))
+    made = pa.Table.from_batches(out).num_rows
+    assert made == len(want) if method == "nearest" else made > 0  # nearest: a row each
+    assert len(built) == len(set(built)) == len(units)  # a reader a unit, none a batch
+
+
+def test_stitching_keeps_a_unit_whole_and_a_huge_unit_is_cut_at_a_point():
+    import pyarrow as pa
+
+    U, K, K2 = _sample._UID, _sample._KEY, _sample._KEY2
+
+    def batch(uid, key):
+        return pa.record_batch([pa.array(uid, pa.int64()), pa.array(key, pa.int64()), pa.array([0] * len(uid), pa.int64())], names=[U, K, K2])  # fmt: skip
+
+    # unit 1 straddles the cut at row 4, unit 2 follows: the pieces are cut at unit boundaries
+    out = list(
+        _sample._stitched(
+            [batch([0, 0, 1, 1], [0, 1, 2, 3]), batch([1, 1, 2, 2], [4, 5, 6, 7])], (U,)
+        )
+    )
+    assert [b.column(U).to_pylist() for b in out] == [[0, 0], [1, 1, 1, 1], [2, 2]]
+    # a unit as long as the limit is let go at the point boundary (the last point waits), never inside a point
+    big = [batch([1, 1, 1, 1], [0, 0, 1, 1]), batch([1, 1, 1, 1], [1, 2, 2, 3])]
+    out = list(_sample._stitched(big, (U,), 4, (U, K, K2)))
+    assert [b.column(K).to_pylist() for b in out] == [
+        [0, 0],
+        [1, 1, 1, 2, 2],
+        [3],
+    ]  # whole points only
+    assert [b.column(K).to_pylist() for b in _sample._stitched(big, (U,), 4)] == [
+        [0, 0, 1, 1],
+        [1, 2, 2, 3],
+    ]  # cut anywhere

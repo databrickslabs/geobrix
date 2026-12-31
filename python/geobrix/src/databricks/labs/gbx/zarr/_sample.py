@@ -1357,7 +1357,7 @@ def _sample_task(cfg: _SampleConfig, units: dict[int, str]):
     """The ``mapInArrow`` function that samples the points of a partition sorted by chunk."""
 
     def run(batches):
-        for batch in batches:
+        for batch in _whole_units(cfg, batches):
             carry = batch.select([n for n in batch.schema.names if _carried(n)])
             at = (
                 None
@@ -1593,9 +1593,12 @@ def _carry_of(batch):
     return batch.select([n for n in batch.schema.names if _carried(n)])
 
 
-def _stitched(batches):
-    """``batches`` (rows sorted by ``_UID``, ``_KEY``, ``_KEY2``) re-cut so that no point's rows are split: the
-    trailing point of a batch waits for the next one. A point is finished from all its rows at once.
+def _stitched(batches, keys=(_UID, _KEY, _KEY2), limit: int | None = None, safe=()):
+    """``batches`` (rows sorted by ``keys``) re-cut so that no group of rows with one ``keys`` value is split: the
+    trailing group of a batch waits for the next one. A point is finished from all its rows at once (``keys`` the unit,
+    the point's key and its second key), and with ``at_cols`` a unit is read once whole (``keys`` just the unit). A group
+    that grows to ``limit`` rows is no longer held whole (one very large unit must not pile up in memory): it is cut at
+    the ``safe`` keys instead (``()``: anywhere), the groups a consumer cannot take in pieces.
     """
     held = None
     for batch in batches:
@@ -1604,17 +1607,36 @@ def _stitched(batches):
             held = None
         if not batch.num_rows:
             continue
-        last = [batch.column(n)[-1] for n in (_UID, _KEY, _KEY2)]
-        same = np.ones(batch.num_rows, bool)
-        for n, v in zip((_UID, _KEY, _KEY2), last):
-            same &= batch.column(n).to_numpy(zero_copy_only=False) == v.as_py()
-        other = np.flatnonzero(~same)
-        cut = int(other[-1]) + 1 if other.size else 0
+        cut = _group_start(batch, keys)
+        if limit is not None and batch.num_rows - cut >= limit:
+            cut = _group_start(batch, safe) if safe else batch.num_rows
         held = batch.slice(cut)
         if cut:
             yield batch.slice(0, cut)
     if held is not None and held.num_rows:
         yield held
+
+
+def _group_start(batch, keys) -> int:
+    """The row where the last group of ``keys`` values of ``batch`` starts (0: the whole batch is one group)."""
+    same = np.ones(batch.num_rows, bool)
+    for n in keys:
+        col = batch.column(n)
+        same &= col.to_numpy(zero_copy_only=False) == col[-1].as_py()
+    other = np.flatnonzero(~same)
+    return int(other[-1]) + 1 if other.size else 0
+
+
+def _whole_units(cfg: _SampleConfig, batches):
+    """``batches`` as a task of ``cfg`` takes them: with ``at_cols`` a partition holds many units (a few KiB each) and
+    up to ``_ROWS_A_TASK`` rows, more than a batch of the default size, so the batches are re-cut at unit boundaries
+    and a unit is not opened once for each batch it straddles. Otherwise they are as they came.
+    """
+    if cfg.at is None:
+        return batches
+    return _stitched(
+        batches, (_UID,), 4 * _ROWS_A_TASK
+    )  # a sample task takes its rows in any pieces
 
 
 def _solo_task(cfg: _SampleConfig, units: dict[int, str]):
@@ -1625,7 +1647,11 @@ def _solo_task(cfg: _SampleConfig, units: dict[int, str]):
 
     def run(batches):
         dims = _dimension_columns(cfg, 1)  # one row per selected step
-        for batch in _stitched(batches):
+        for batch in (
+            _stitched(batches)
+            if cfg.at is None
+            else _stitched(batches, (_UID,), 4 * _ROWS_A_TASK, (_UID, _KEY, _KEY2))
+        ):  # a point is never split
             carry = _carry_of(batch)
             _, first, ids = _dense_keys(batch)
             for keys, steps, state in sample_weighted(
@@ -1670,7 +1696,7 @@ def _seam_task(cfg: _SampleConfig, units: dict[int, str]):
 
     def run(batches):
         dims = _dimension_columns(cfg, 1)
-        for batch in batches:
+        for batch in _whole_units(cfg, batches):
             carry = _carry_of(batch)
             points, first, ids = _dense_keys(batch)
             for keys, steps, state in sample_weighted(

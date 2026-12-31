@@ -340,7 +340,8 @@ def test_on_databricks_a_plain_driver_path_is_refused(monkeypatch, runtime):
     [
         "/Volumes/main/geo/v/pyr",
         "/mnt/geo/pyr",
-        "/mnt",
+        "//Volumes/main/geo/v/pyr",
+        "///mnt/geo/pyr",
         "dbfs:/Volumes/main/geo/v/pyr",
         "dbfs:///Volumes/main/geo/v/pyr",
         "/dbfs/Volumes/main/geo/v/pyr",
@@ -368,6 +369,35 @@ def test_on_databricks_a_driver_mount_is_not_a_place_for_the_claim(monkeypatch, 
     monkeypatch.setattr(os.path, "ismount", lambda p: True)
     with pytest.raises(ZarrError, match=r"DBFS.*Fix: .*/Volumes/.*/mnt"):
         G._check_claimable(path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/Volumes",
+        "/Volumes/",
+        "//Volumes",
+        "/mnt",
+        "/mnt/",
+        "dbfs:/Volumes",
+        "/dbfs/Volumes",
+    ],
+)
+def test_on_databricks_a_bare_volumes_or_mnt_root_is_no_pyramid_path(monkeypatch, path):
+    """``/Volumes`` and ``/mnt`` are the roots of every Volume and mount, not a place for one pyramid."""
+    monkeypatch.setenv("DATABRICKS_RUNTIME_VERSION", "17.3")
+    with pytest.raises(
+        ZarrError, match=r"names no Volume or mount.*Fix: .*/Volumes/<catalog>"
+    ):
+        G._check_claimable(path)
+    with pytest.raises(ZarrError, match="Fix:"):
+        G.acquire(None, path, source="s")  # refused before any session is used
+
+
+def test_off_databricks_a_bare_root_is_left_to_the_caller(monkeypatch):
+    monkeypatch.delenv("DATABRICKS_RUNTIME_VERSION", raising=False)
+    monkeypatch.delenv("DATABRICKS_ENV_VERSION", raising=False)
+    G._check_claimable("/Volumes")
 
 
 # --- an interrupt between the claim and the lease -------------------------------------
@@ -639,3 +669,85 @@ def test_a_restore_removes_only_the_journal_it_applied(tmp_path, monkeypatch):
     assert G._load(root)["write_id"] == other  # not removed
     assert G.clear(root, mine) is True and os.path.exists(f"{root}/{G.JOURNAL}")
     assert G.clear(root, other) is True and not os.path.exists(f"{root}/{G.JOURNAL}")
+
+
+# --- a restore's clear touches only the temp files of its own write --------------------------------------
+
+
+def _temps(root, write_id):
+    """The temp files ``_atomic_write`` leaves while it writes the journal and the mark of ``write_id``."""
+    names = [f".{G.JOURNAL}.{write_id}.tmp", f".{G.COMMITTED}.{write_id}.tmp"]
+    for n in names:
+        open(os.path.join(root, n), "wb").write(b"half")
+    return names
+
+
+def test_clear_leaves_the_temp_files_of_another_append(tmp_path):
+    root = _pyramid(tmp_path)
+    mine, other = uuid.uuid4().hex, uuid.uuid4().hex
+    G.save(root, ["zarr.json"], [], mine)
+    own, theirs = _temps(root, mine), _temps(root, other)
+    assert G.clear(root, mine) is True
+    assert all(not os.path.exists(os.path.join(root, n)) for n in own)
+    assert all(
+        os.path.exists(os.path.join(root, n)) for n in theirs
+    )  # another append's save is in flight
+
+
+def test_clear_without_a_write_id_removes_every_temp_file(tmp_path):
+    """The recovery of a killed append holds the lease, so no save of another append is in flight."""
+    root = _pyramid(tmp_path)
+    names = _temps(root, uuid.uuid4().hex) + _temps(root, uuid.uuid4().hex)
+    G.clear(root)
+    assert all(not os.path.exists(os.path.join(root, n)) for n in names)
+
+
+def test_a_restore_leaves_the_temp_file_of_an_append_saving_now(tmp_path):
+    root = _pyramid(tmp_path)
+    before = _tree(tmp_path)
+    _saved(root)
+    _damage(root)
+    other = uuid.uuid4().hex
+    theirs = _temps(root, other)
+    assert G.restore(root) is True
+    assert all(os.path.exists(os.path.join(root, n)) for n in theirs)
+    assert {k: v for k, v in _tree(tmp_path).items() if other not in k} == before
+
+
+# --- a commit mark that cannot be removed before a restore ------------------------------------------------
+
+
+def test_a_restore_that_cannot_remove_the_mark_stops_before_it_writes(
+    tmp_path, monkeypatch
+):
+    root = _pyramid(tmp_path)
+    G.commit(root, uuid.uuid4().hex)  # a stale mark of an earlier append
+    _saved(root)
+    _damage(root)
+    damaged = _tree(tmp_path)
+    real = os.unlink
+
+    def unlink(path, *a, **k):
+        if os.path.basename(str(path)) == G.COMMITTED:
+            raise PermissionError("read-only volume")
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    with pytest.raises(ZarrError, match=r"commit mark.*read-only volume.*Fix: ") as e:
+        G.restore(root)
+    assert os.path.join(root, G.COMMITTED) in str(e.value)
+    assert (
+        _tree(tmp_path) == damaged
+    )  # nothing was written: the journal is still there for the next append
+    monkeypatch.setattr(os, "unlink", real)
+    assert G.restore(root) is True  # and the next append restores it
+
+
+def test_a_restore_with_no_mark_is_not_stopped_by_the_missing_file(tmp_path):
+    root = _pyramid(tmp_path)
+    before = _tree(tmp_path)
+    _saved(root)
+    _damage(root)
+    assert not os.path.exists(os.path.join(root, G.COMMITTED))
+    assert G.restore(root) is True
+    assert _tree(tmp_path) == before

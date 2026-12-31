@@ -192,12 +192,12 @@ def _choice(value: str, name: str, allowed: Sequence[str]) -> str:
 
 # The function parameters a refusal of ``_read`` or ``_tiles`` may still name, in this reader's option spelling. The
 # refusals a user can reach have option-named messages made here (``tileSize``, ``validTime``, ``bboxCrs``); this
-# is the net for the rest, and it replaces a whole token only: a variable called ``tile_size_x`` or quoted as
-# ``'tile_size'`` is a name of the store's, and stays.
+# is the net for the rest, and it replaces a whole token only: a variable called ``band_dim_x`` or quoted as
+# ``'band_dim'`` is a name of the store's, and stays. ``tile_size`` has no entry: the reader refuses a ``tileSize`` in
+# its own words before the shared code can name it.
 _OPTION_NAMES = (
     ("bbox_crs", "bboxCrs"),
     ("grid_crs", "gridCrs"),
-    ("tile_size", "tileSize"),
     ("band_dim", "bandDim"),
     ("virtual_tiles", "virtualTiles"),
 )
@@ -208,7 +208,7 @@ _TOKENS = {
 
 
 def _in_options(e: ValueError) -> ValueError:
-    """A ``ValueError`` of the shared planning code, worded for this reader's options (``tileSize``, not ``tile_size``)
+    """A ``ValueError`` of the shared planning code, worded for this reader's options (``bboxCrs``, not ``bbox_crs``)
     and prefixed ``zarr_gbx: `` like the reader's own refusals."""
     text = str(e).replace("bbox=(w, s, e, n)", "bbox=w,s,e,n")
     for name, option in _OPTION_NAMES:

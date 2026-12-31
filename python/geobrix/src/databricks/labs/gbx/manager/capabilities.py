@@ -53,7 +53,9 @@ def is_connect(spark) -> bool:
 
 
 def is_serverless() -> bool:
-    return os.environ.get("DATABRICKS_RUNTIME_VERSION", "").startswith("client.")
+    from databricks.labs.gbx import _env_guard
+
+    return _env_guard.is_serverless()
 
 
 _JAR_ATTACHED: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()

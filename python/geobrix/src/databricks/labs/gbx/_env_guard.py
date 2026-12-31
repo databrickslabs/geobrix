@@ -15,6 +15,28 @@ import re
 from typing import Mapping, Optional, Tuple
 
 
+def _runtime_text(environ: Optional[Mapping[str, str]] = None) -> str:
+    """``DATABRICKS_RUNTIME_VERSION`` as the runtime sets it (classic ``NN.M``, Serverless ``client.N.M``), or ``""``."""
+    return (
+        (os.environ if environ is None else environ)
+        .get("DATABRICKS_RUNTIME_VERSION", "")
+        .strip()
+    )
+
+
+def on_databricks(environ: Optional[Mapping[str, str]] = None) -> bool:
+    """Whether this process runs on a Databricks runtime: classic, Serverless or a job. The one answer the rest of the
+    package asks (the append lease, the deps stage, the capability probe), read from the two variables a runtime sets.
+    """
+    env = (os.environ if environ is None else environ).get("DATABRICKS_ENV_VERSION", "")
+    return bool(_runtime_text(environ) or env.strip())
+
+
+def is_serverless(environ: Optional[Mapping[str, str]] = None) -> bool:
+    """Whether this process runs on Serverless: its runtime version reads ``client.N.M``."""
+    return _runtime_text(environ).startswith("client.")
+
+
 def _env_of(text: str) -> Optional[int]:
     t = (text or "").strip()
     m = re.match(r"^client\.(\d+)\.", t)
@@ -42,7 +64,7 @@ def detect_runtime_env(
     v = environ.get("DATABRICKS_ENV_VERSION", "").strip()
     if v in ("5", "6"):
         return int(v), f"Serverless environment {v}"
-    rt = environ.get("DATABRICKS_RUNTIME_VERSION", "").strip()
+    rt = _runtime_text(environ)
     if _env_of(rt):
         return _env_of(rt), f"runtime {rt}"
     if dbr_version_text is not None and _env_of(dbr_version_text):

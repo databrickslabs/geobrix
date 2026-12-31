@@ -452,11 +452,19 @@ def test_the_translation_leaves_the_store_s_own_names_alone():
     text = str(
         _in_options(
             ValueError(
-                "variable 'tile_size' and tile_size_x lie; Fix: drop tile_size, band_dim and bbox_crs."
+                "variable 'band_dim' and band_dim_x lie; Fix: drop band_dim and bbox_crs."
             )
         )
     )
-    assert "'tile_size'" in text and "tile_size_x" in text
-    assert "drop tileSize, bandDim and bboxCrs" in text and text.startswith(
-        "zarr_gbx: "
-    )
+    assert "'band_dim'" in text and "band_dim_x" in text
+    assert "drop bandDim and bboxCrs" in text and text.startswith("zarr_gbx: ")
+
+
+def test_tile_size_has_no_translation_because_the_reader_names_it_itself():
+    """``tileSize`` is refused in the reader's own words (``parse_options``, ``_tile_plans``), so the shared code's
+    ``tile_size`` text, which would read ``tileSize=(256, 256)``, never reaches the translation.
+    """
+    from databricks.labs.gbx.zarr import datasource
+
+    assert "tile_size" not in dict(datasource._OPTION_NAMES)
+    assert "tile_size" not in datasource._TOKENS

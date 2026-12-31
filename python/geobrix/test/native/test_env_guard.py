@@ -69,3 +69,44 @@ def test_the_guard(
     else:
         with pytest.raises(RuntimeError, match=named.replace("+", r"\+")):
             check()
+
+
+# --- one answer to "is this Databricks, and which compute" ---------------------------------------------------
+
+ON = [  # environ, on Databricks, Serverless
+    ({}, False, False),
+    ({"DATABRICKS_RUNTIME_VERSION": ""}, False, False),
+    ({"DATABRICKS_RUNTIME_VERSION": "  "}, False, False),
+    ({"DATABRICKS_RUNTIME_VERSION": "19.19"}, True, False),
+    ({"DATABRICKS_RUNTIME_VERSION": "17.3"}, True, False),
+    ({"DATABRICKS_RUNTIME_VERSION": "client.4.9"}, True, True),
+    ({"DATABRICKS_ENV_VERSION": "6"}, True, False),
+    (
+        {"DATABRICKS_ENV_VERSION": "6", "DATABRICKS_RUNTIME_VERSION": "client.6.4"},
+        True,
+        True,
+    ),
+]
+
+
+@pytest.mark.parametrize("environ, on, serverless", ON)
+def test_the_runtime_questions_have_one_answer(environ, on, serverless):
+    assert _env_guard.on_databricks(environ) is on
+    assert _env_guard.is_serverless(environ) is serverless
+
+
+@pytest.mark.parametrize("environ, on, serverless", ON)
+def test_every_caller_gives_the_same_answer(monkeypatch, environ, on, serverless):
+    """The append lease, the deps stage and the capability probe ask the one helper."""
+    from databricks.labs.gbx import stage
+    from databricks.labs.gbx.manager import capabilities
+    from databricks.labs.gbx.zarr import _append_guard
+
+    for k in ("DATABRICKS_RUNTIME_VERSION", "DATABRICKS_ENV_VERSION"):
+        monkeypatch.delenv(k, raising=False)
+    for k, v in environ.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr("os.path.isdir", lambda p: True)
+    assert _append_guard._on_databricks() is on
+    assert stage._on_databricks() is on
+    assert capabilities.is_serverless() is serverless

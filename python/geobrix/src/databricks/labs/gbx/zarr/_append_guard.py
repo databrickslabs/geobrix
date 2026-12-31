@@ -14,7 +14,7 @@ go wrong with that, and this module answers both for ``gbx_zarr_pyramid(mode="ap
   claim in a table, so it needs a Spark session with Delta (every GeoBrix pyramid build has one) and a pyramid path
   Spark can write as a path-based Delta table. On Databricks that is a Unity Catalog Volume (``/Volumes/...``): a
   path-based table resolves its path through DBFS, so on Databricks ``acquire`` takes only ``/Volumes/...`` and
-  ``/mnt/...`` (``_check_claimable``); a driver path such as ``/tmp``, ``/local_disk0`` or ``/Workspace`` is refused,
+  ``/mnt/...`` (``_check_claimable``; not the bare ``/Volumes`` or ``/mnt``, which name no Volume or mount); a driver path such as ``/tmp``, ``/local_disk0`` or ``/Workspace`` is refused,
   whatever the driver mounts there. Off Databricks (a local session, the tests) any local path serves. The claim is taken
   out again if the append is interrupted (``KeyboardInterrupt`` included) between the commit and the return of
   ``acquire``, and on release.
@@ -94,7 +94,9 @@ def _pause(attempt: int) -> None:
 
 
 def _on_databricks() -> bool:
-    return bool(os.environ.get("DATABRICKS_RUNTIME_VERSION", "").strip())
+    from databricks.labs.gbx import _env_guard
+
+    return _env_guard.on_databricks()
 
 
 def _volume_path(root: str) -> str:
@@ -103,7 +105,11 @@ def _volume_path(root: str) -> str:
     """
     text = root.strip()
     if text.startswith("dbfs:"):
-        text = "/" + text[len("dbfs:") :].lstrip("/")
+        text = "/" + text[len("dbfs:") :]
+    if text.startswith("/"):
+        text = "/" + text.lstrip(
+            "/"
+        )  # normpath keeps exactly two leading slashes: ``//Volumes`` is ``/Volumes``
     if text == "/dbfs/Volumes" or text.startswith("/dbfs/Volumes/"):
         text = text[len("/dbfs") :]
     return os.path.normpath(text)
@@ -118,7 +124,13 @@ def _check_claimable(root: str) -> None:
     if not _on_databricks():
         return
     norm = _volume_path(root)
-    if norm in ("/Volumes", "/mnt") or norm.startswith(("/Volumes/", "/mnt/")):
+    if norm in ("/Volumes", "/mnt"):
+        raise ZarrError(
+            f"the append lease of {root} is a Delta table at that path, and {norm} names no Volume or mount: it is the "
+            "root of all of them",
+            fix="give the pyramid's own folder, /Volumes/<catalog>/<schema>/<volume>/..., or one under /mnt/<mount>/...",
+        )
+    if norm.startswith(("/Volumes/", "/mnt/")):
         return
     raise ZarrError(
         f"the append lease of {root} is a Delta table at that path, and on Databricks a path that is not on a "
@@ -411,8 +423,7 @@ def _apply(root: str, doc) -> bool:
     from databricks.labs.gbx.zarr._sync import _atomic_write
 
     write_id, files, documents, dirs = _checked(root, doc)
-    with contextlib.suppress(OSError):
-        os.unlink(os.path.join(root, COMMITTED))
+    _remove_mark(root)
     docs = set(documents)
     # documents first, the root's last; then the coordinate chunks, and the ones the append added go
     ordered = sorted(docs, key=lambda k: (k == "zarr.json", k))
@@ -431,6 +442,24 @@ def _apply(root: str, doc) -> bool:
                         os.unlink(p)
     clear(root, write_id)  # the journal it applied, not one another append saved since
     return True
+
+
+def _remove_mark(root: str) -> None:
+    """Remove the commit mark before a restore writes anything. No mark is nothing to do. A mark that cannot be removed
+    stops the restore here, before its first write: a restore that is killed half way, with the mark still standing,
+    would have the next ``recover`` trust the mark and restore nothing."""
+    path = os.path.join(root, COMMITTED)
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        raise ZarrError(
+            f"the commit mark {path} could not be removed ({e}), so the pyramid was not restored from its journal "
+            "and nothing was written",
+            fix=f"check that the pyramid's Volume is writable and run the append again; if it stays so, delete "
+            f"{path} yourself once no append is running",
+        ) from e
 
 
 def rollback(root: str, write_id: str | None = None) -> bool:
@@ -502,9 +531,20 @@ def clear(root: str, write_id: str | None = None) -> bool:
     left = None
     marked = os.path.exists(os.path.join(root, COMMITTED))
     names = os.listdir(root) if os.path.isdir(root) else ()
+    # the temp files ``_atomic_write`` names ``.<file>.<write id>.tmp``: with a write id only that append's own, since
+    # another append's ``save`` may be writing its journal now; without one, every stray one (the recovery of a killed
+    # append, which holds the lease)
+    mine = (
+        (f".{JOURNAL}.{write_id}.tmp", f".{COMMITTED}.{write_id}.tmp")
+        if write_id is not None
+        else None
+    )
     for name in names:
-        if name.startswith((f".{JOURNAL}.", f".{COMMITTED}.")) and name.endswith(
-            ".tmp"
+        if (
+            name in mine
+            if mine is not None
+            else name.startswith((f".{JOURNAL}.", f".{COMMITTED}."))
+            and name.endswith(".tmp")
         ):
             with contextlib.suppress(OSError):
                 os.unlink(os.path.join(root, name))

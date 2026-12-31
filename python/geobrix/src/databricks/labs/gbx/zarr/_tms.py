@@ -82,6 +82,7 @@ def _outside_mercator(tms: str) -> ZarrUnsupported:
 
 _M_PER_DEG = 111_319.49  # metres per degree of latitude (sphere), to size a source cell in a target's units
 _DEGENERATE = 4.0  # GDAL's suggestion this many times coarser than the source's own cell is a pole artefact
+_POLE_LAT = 89.0  # the override applies only to a source reaching this latitude; short of it GDAL's suggestion holds
 
 
 def _own_cell(tms: str, src, transform, lat: float) -> float:
@@ -100,8 +101,9 @@ def source_zoom(tms: str, src_crs: str, transform, shape) -> int:
 
     A geographic source is clipped to the latitudes WebMercatorQuad covers and to +-180 longitude first, so a global
     grid's poles and half-cell overhang do not skew the resolution; more than half a cell past +-180 is refused.
-    Where GDAL's suggestion is more than four times coarser than the source's own cell (a pole), the source's cell
-    sizes the zoom instead.
+    A geographic source into WorldCRS84Quad is an identity warp, so its degree cell sizes the zoom directly. For a
+    source reaching 89 N or more, where GDAL's suggestion degenerates, a suggestion more than four times coarser than
+    the source's own cell is replaced by that cell.
     """
     from rasterio.warp import calculate_default_transform
 
@@ -132,17 +134,25 @@ def source_zoom(tms: str, src_crs: str, transform, shape) -> int:
                 raise _outside_mercator(tms)
             height = max(1, round(height * (hi - lo) / (top - bottom)))
             bottom, top = lo, hi
-        lat = (bottom + top) / 2
+        lat, lat_max = (bottom + top) / 2, top
+        if tms == "WorldCRS84Quad":
+            return _first_zoom(t, math.sqrt(abs(transform[0] * transform[4])))
     else:
         _, lat_s, _, lat_n = _lonlat_bounds(tms, src_crs, transform, shape)
-        lat = (lat_s + lat_n) / 2
+        lat, lat_max = (lat_s + lat_n) / 2, lat_n
     dst, _, _ = calculate_default_transform(
         src, t.rasterio_crs, width, height, left, bottom, right, top
     )
     res = abs(dst.a)
-    own = _own_cell(tms, src, transform, lat)
-    if res > _DEGENERATE * own:
-        res = own
+    if lat_max >= _POLE_LAT:
+        own = _own_cell(tms, src, transform, lat)
+        if res > _DEGENERATE * own:
+            res = own
+    return _first_zoom(t, res)
+
+
+def _first_zoom(t, res: float) -> int:
+    """The first zoom whose cell is no coarser than ``res``."""
     for z in range(t.minzoom, t.maxzoom + 1):
         if t.matrix(z).cellSize <= res * (1 + _EPS):
             return z

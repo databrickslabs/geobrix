@@ -291,3 +291,62 @@ def test_polar_projected_box_in_crs84_is_sized_by_its_own_cell():
     assert _tms.source_zoom("WorldCRS84Quad", "EPSG:3413", POLE_BOX, (100, 100)) == 7
     levels = _tms.tile_levels("WorldCRS84Quad", "EPSG:3413", POLE_BOX, (100, 100))
     assert levels[0].name == "7" and len(levels) == 8
+
+
+@pytest.mark.parametrize(
+    "transform, shape",
+    [
+        ((0.1, 0.0, -180.0, 0.0, -0.1, 90.0), (1800, 3600)),  # edge-aligned
+        ((0.1, 0.0, -180.05, 0.0, -0.1, 90.05), (1800, 3600)),  # centres start at -180
+        ((0.1, 0.0, -180.05, 0.0, -0.1, 90.05), (1801, 3601)),  # centres at both ends
+    ],
+)
+def test_global_tenth_degree_grid_in_crs84_is_z3(transform, shape):
+    # z3 cell 0.0879 deg <= 0.1 deg; GDAL's suggestion for the identity warp is 0.0447 deg (z4) near the poles
+    assert _tms.source_zoom("WorldCRS84Quad", "EPSG:4326", transform, shape) == 3
+    assert (
+        _tms.tile_levels("WorldCRS84Quad", "EPSG:4326", transform, shape)[0].name == "3"
+    )
+
+
+def test_degree_grids_in_crs84_keep_their_zooms():
+    assert (
+        _tms.source_zoom(
+            "WorldCRS84Quad",
+            "EPSG:4326",
+            (0.25, 0.0, -180.0, 0.0, -0.25, 90.0),
+            (720, 1440),
+        )
+        == 2
+    )
+    assert (
+        _tms.source_zoom(
+            "WorldCRS84Quad",
+            "EPSG:4326",
+            (1.0, 0.0, -180.0, 0.0, -1.0, 90.0),
+            (180, 360),
+        )
+        == 0
+    )
+
+
+def _polar_box(lat, cell, half):
+    from databricks.labs.gbx.core.crs import get_transformer
+
+    cx, cy = get_transformer("EPSG:4326", "EPSG:3413").transform(-40.0, lat)
+    return (cell, 0.0, cx - half, 0.0, -cell, cy + half), (2 * half // cell,) * 2
+
+
+@pytest.mark.parametrize(
+    "lat, cell, half, z",
+    [
+        (81.0, 1000, 50_000, 5),
+        (83.5, 1000, 50_000, 4),
+        (83.5, 4000, 200_000, 2),
+        (76.0, 1000, 50_000, 5),
+    ],
+)
+def test_high_latitude_projected_boxes_keep_gdals_zoom_in_crs84(lat, cell, half, z):
+    # GDAL's suggestion is sound short of the pole; the own-cell fallback must not re-zoom these
+    t, shape = _polar_box(lat, cell, half)
+    assert _tms.source_zoom("WorldCRS84Quad", "EPSG:3413", t, shape) == z

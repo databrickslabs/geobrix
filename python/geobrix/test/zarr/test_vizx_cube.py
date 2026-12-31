@@ -257,24 +257,26 @@ def _y(lat):
     return float(6378137.0 * np.log(np.tan(np.pi / 4 + np.radians(lat) / 2)))
 
 
-def test_a_cut_region_keeps_a_finer_level(spark_delta, tmp_path):
+def test_a_region_the_caller_cut_is_left_as_cut(spark_delta, tmp_path):
     out = str(tmp_path / "p.zarr")
     gbx_zarr_pyramid(
         spark_delta, str(H.era5_box_store(tmp_path / "s.zarr", hours=12)), out
     )
-    whole = vizx.zarr_cube_layer(
-        out, "mean_sea_level_pressure", precision="float32", spark=spark_delta
-    )
+    whole = vizx.zarr_cube_layer(out, "mean_sea_level_pressure", spark=spark_delta)
     cut = vizx.zarr_cube_layer(
         out,
         "mean_sea_level_pressure",
         sel={"y": slice(_y(25.0), _y(20.0)), "x": slice(_x(-95.0), _x(-90.0))},
-        precision="float32",
         spark=spark_delta,
     )
-    # 12 frames of the whole level do not fit but 12 of the cut do: the cut is drawn finer
-    assert int(cut.data.level) > int(whole.data.level)
+    assert (
+        whole.data.crop == "recorded" and cut.data.crop == ""
+    )  # the caller's cut stands
     assert cut.data.frames.shape[0] == 12
+    assert cut.data.frames.shape[1] * cut.data.frames.shape[2] < (
+        whole.data.frames.shape[1] * whole.data.frames.shape[2]
+    )
+    assert int(cut.data.level) >= int(whole.data.level)
 
 
 def test_the_audit_line_is_printed_once_and_by_plot_interactive(
@@ -309,16 +311,17 @@ def pyramid24(spark_delta, tmp_path):
 def test_frames_that_cannot_fit_the_budget_are_refused_before_any_read(
     spark_delta, pyramid24, monkeypatch
 ):
-    # 24 float32 frames of the coarsest level (256 x 256) are 6.0 MiB: over a 6 MB page
+    # 24 float32 frames of the coarsest level, cut to the data (about 17 x 19 cells), are 30 KB: over a 0.1 MB page
     _no_read(monkeypatch)
     with pytest.raises(
         ValueError,
-        match=r"24 frames.*as float32.*at most \d+ frames? fit.*Fix:.*stride=\d+.*sel=.*precision='uint16'.*max_embed_mb",
+        match=r"24 frames.*cut to the data box.*as float32.*at most \d+ frames? fit.*Fix:.*stride=2.*sel=.*precision='uint16'.*max_embed_mb",
     ):
         vizx.zarr_cube_layer(
             pyramid24,
             "mean_sea_level_pressure",
             precision="float32",
+            max_embed_mb=0.1,
             spark=spark_delta,
         )
 
@@ -332,7 +335,7 @@ def test_an_explicit_level_that_cannot_fit_is_refused_too(
             pyramid,
             "mean_sea_level_pressure",
             level=3,
-            max_embed_mb=1,
+            max_embed_mb=0.1,
             spark=spark_delta,
         )
 
@@ -560,13 +563,18 @@ def test_the_hover_text_carries_the_step(spark_delta, pyramid):
 
 
 def test_a_fit_in_uint16_is_not_a_fit_in_float32(spark_delta, pyramid24):
+    kw = {"max_embed_mb": 0.1}  # a page of 29 KB of values
     packed = vizx.zarr_cube_layer(
-        pyramid24, "mean_sea_level_pressure", spark=spark_delta
+        pyramid24, "mean_sea_level_pressure", spark=spark_delta, **kw
     )
-    assert packed.data.frames.shape[0] == 24  # 24 x 256 x 256 x 2 B fits a 6 MB page
+    assert packed.data.frames.shape[0] == 24  # 24 x 17 x 19 x 2 B fits
     with pytest.raises(ValueError, match="as float32.*Fix:"):
         vizx.zarr_cube_layer(
-            pyramid24, "mean_sea_level_pressure", precision="float32", spark=spark_delta
+            pyramid24,
+            "mean_sea_level_pressure",
+            precision="float32",
+            spark=spark_delta,
+            **kw,
         )
 
 
@@ -612,7 +620,12 @@ def test_stride_reads_only_the_strided_frames(spark_delta, pyramid24, monkeypatc
     layer = vizx.zarr_cube_layer(
         pyramid24, "mean_sea_level_pressure", stride=5, spark=spark_delta
     )
-    assert seen["isel"] == {"time": [0, 5, 10, 15, 20]}
+    assert seen["isel"]["time"] == [0, 5, 10, 15, 20]
+    assert set(seen["isel"]) == {
+        "time",
+        "y",
+        "x",
+    }  # and the data box, as a cut of both spatial axes
     # the blocks hold only those hours: time is the first axis of the array
     read = {k for r in seen["rows"] for k in range(r["start"][0], r["stop"][0])}
     assert read == {0, 5, 10, 15, 20}
@@ -638,20 +651,15 @@ def test_stride_counts_from_the_first_step_of_the_selection(spark_delta, pyramid
     assert np.nanmean(last) - np.nanmean(first) == pytest.approx(160.0, abs=1.0)
 
 
-def test_stride_is_in_the_fit_and_the_refusal_names_it(
-    spark_delta, pyramid24, monkeypatch
-):
-    # 24 float32 frames do not fit; every 2nd (12 frames, 3.0 MiB) do
+def test_stride_is_in_the_fit_and_the_refusal_names_it(spark_delta, pyramid24):
+    kw = {"precision": "float32", "max_embed_mb": 0.1}
+    # 24 float32 frames do not fit the page; every 2nd (12 frames) do
     with pytest.raises(ValueError, match=r"stride=2 "):
         vizx.zarr_cube_layer(
-            pyramid24, "mean_sea_level_pressure", precision="float32", spark=spark_delta
+            pyramid24, "mean_sea_level_pressure", spark=spark_delta, **kw
         )
     layer = vizx.zarr_cube_layer(
-        pyramid24,
-        "mean_sea_level_pressure",
-        precision="float32",
-        stride=2,
-        spark=spark_delta,
+        pyramid24, "mean_sea_level_pressure", stride=2, spark=spark_delta, **kw
     )
     assert layer.data.frames.shape[0] == 12
 
@@ -678,7 +686,7 @@ def test_a_single_frame_is_never_refused_and_a_zero_fit_points_to_plot_static(
         spark=spark_delta,
     )
     assert one.data.frames.shape[0] == 1
-    assert _maplibre.prepare_layers([one], max_embed_mb=0.01)["mode"] == "static"
+    assert _maplibre.prepare_layers([one], max_embed_mb=0.001)["mode"] == "static"
     _no_read(monkeypatch)
     with pytest.raises(
         ValueError, match=r"not even one frame fits.*Fix:.*sel=.*plot_static"
@@ -686,3 +694,199 @@ def test_a_single_frame_is_never_refused_and_a_zero_fit_points_to_plot_static(
         vizx.zarr_cube_layer(
             pyramid, "mean_sea_level_pressure", max_embed_mb=0.01, spark=spark_delta
         )
+
+
+# --- the data box: every level is cut to the cells the data covers --------------------------------
+
+
+def _spy(monkeypatch):
+    """Record the keywords of every ``gbx_zarr_read`` call (and run it)."""
+    from databricks.labs.gbx.zarr import _read as R
+
+    calls, real = [], R.gbx_zarr_read
+
+    def spy(*a, **k):
+        calls.append(k)
+        return real(*a, **k)
+
+    monkeypatch.setattr(R, "gbx_zarr_read", spy)
+    return calls
+
+
+def _extent(path):
+    import json
+
+    with open(f"{path}/zarr.json") as fh:
+        return json.load(fh)["attributes"]["gbx:cube"].get("extent")
+
+
+def test_the_pyramid_records_the_box_of_its_data(spark_delta, pyramid, tmp_path):
+    ext = _extent(pyramid)
+    assert "3857" in ext["crs"]
+    assert ext["bbox"] == pytest.approx(
+        [_x(-100.0), _y(15.0), _x(-75.0), _y(35.0)], rel=1e-6
+    )
+    native = str(tmp_path / "n.zarr")
+    gbx_zarr_pyramid(
+        spark_delta,
+        str(H.era5_box_store(tmp_path / "s.zarr", hours=2)),
+        native,
+        tms="native",
+    )
+    ext = _extent(native)
+    assert "4326" in ext["crs"]
+    assert ext["bbox"] == pytest.approx([-100.0, 15.0, -75.0, 35.0])
+
+
+def test_the_box_comes_from_metadata_and_no_frame_is_read_for_it(
+    spark_delta, pyramid, monkeypatch
+):
+    calls = _spy(monkeypatch)
+    layer = vizx.zarr_cube_layer(pyramid, "mean_sea_level_pressure", spark=spark_delta)
+    assert layer.data.crop == "recorded"
+    assert len(calls) == 1  # the frames themselves: nothing was read to find the box
+    assert calls[0]["isel"]["y"].stop - calls[0]["isel"]["y"].start < 256
+    assert "measured" not in _zarr_cube.audit_label(layer)
+
+
+def test_every_level_is_cut_to_the_box_and_one_cell_more(spark_delta, pyramid):
+    import zarr
+
+    from databricks.labs.gbx.zarr import _read as R
+
+    src = R._open_source(spark_delta, pyramid, "path", None, None)
+    ms = R.multiscales_of(src)
+    box = [_x(-100.0), _y(15.0), _x(-75.0), _y(35.0)]
+    root = zarr.open_group(pyramid, mode="r")
+    assert len(ms.levels) == 4
+    for lv in ms.levels:
+        (r0, r1), (c0, c1) = _zarr_cube._crop_window(
+            src, "mean_sea_level_pressure", lv, box
+        )
+        cell = ms.cells[lv]
+        # the box in cells plus a margin of one on each side (a cell is kept when the box touches it)
+        assert (c1 - c0) == pytest.approx((box[2] - box[0]) / cell + 2, abs=1.5)
+        assert (r1 - r0) == pytest.approx((box[3] - box[1]) / cell + 2, abs=1.5)
+        # every cell with a value is inside, whatever the level
+        have = np.isfinite(root[f"{lv}/mean_sea_level_pressure"][0])
+        rows, cols = np.flatnonzero(have.any(1)), np.flatnonzero(have.any(0))
+        assert r0 <= rows.min() and rows.max() < r1
+        assert c0 <= cols.min() and cols.max() < c1
+
+
+def test_a_box_outside_a_level_cuts_nothing(spark_delta, pyramid):
+    from databricks.labs.gbx.zarr import _read as R
+
+    src = R._open_source(spark_delta, pyramid, "path", None, None)
+    far = [_x(100.0), _y(-60.0), _x(110.0), _y(-50.0)]
+    assert _zarr_cube._crop_window(src, "mean_sea_level_pressure", "3", far) is None
+
+
+def _without_extent(src_path, dst):
+    """A copy of a pyramid whose ``gbx:cube`` has no ``extent``, as one built before the extent was recorded."""
+    import json
+    import shutil
+
+    shutil.copytree(src_path, dst)
+    with open(f"{dst}/zarr.json") as fh:
+        doc = json.load(fh)
+    del doc["attributes"]["gbx:cube"]["extent"]
+    with open(f"{dst}/zarr.json", "w") as fh:
+        json.dump(doc, fh)
+    return dst
+
+
+def test_a_pyramid_with_no_recorded_box_is_measured_at_its_coarsest_level(
+    spark_delta, pyramid, tmp_path, monkeypatch
+):
+    old = _without_extent(pyramid, str(tmp_path / "old.zarr"))
+    recorded = vizx.zarr_cube_layer(
+        pyramid, "mean_sea_level_pressure", spark=spark_delta
+    )
+    calls = _spy(monkeypatch)
+    measured = vizx.zarr_cube_layer(old, "mean_sea_level_pressure", spark=spark_delta)
+    assert measured.data.crop == "measured"
+    assert "data box measured" in _zarr_cube.audit_label(measured)
+    # one read of the coarsest level for the box (blocks), then the frames
+    assert len(calls) == 2 and calls[0]["level"] == "0" and calls[1]["level"] == "3"
+    # nothing with a value is lost, and the cells that never had one at its edge are dropped
+    assert (
+        np.isfinite(measured.data.frames).sum()
+        == np.isfinite(recorded.data.frames).sum()
+    )
+    assert measured.data.frames.shape[1:] < recorded.data.frames.shape[1:]
+
+
+def test_the_finest_level_whose_cut_frames_fit_is_chosen(spark_delta, pyramid24):
+    roomy = vizx.zarr_cube_layer(
+        pyramid24, "mean_sea_level_pressure", spark=spark_delta
+    )
+    assert roomy.data.level == "3"
+    tight = vizx.zarr_cube_layer(
+        pyramid24, "mean_sea_level_pressure", max_embed_mb=0.25, spark=spark_delta
+    )
+    lv = int(tight.data.level)
+    assert lv < 3
+    with pytest.raises(ValueError, match=f"level {lv + 1}.*Fix:"):
+        vizx.zarr_cube_layer(
+            pyramid24,
+            "mean_sea_level_pressure",
+            level=lv + 1,
+            max_embed_mb=0.25,
+            spark=spark_delta,
+        )
+
+
+def test_the_fit_counts_the_cut_shape_not_the_levels(spark_delta, pyramid24):
+    layer = vizx.zarr_cube_layer(
+        pyramid24, "mean_sea_level_pressure", spark=spark_delta
+    )
+    # the whole of level 3 is 256 x 512: 24 frames of it do not fit a 6 MB page, but its cut does
+    assert 24 * 256 * 512 * 2 > _zarr_cube._frame_budget_bytes(6.0)
+    assert layer.data.level == "3" and layer.data.frames.shape[0] == 24
+    assert layer.data.frames.shape[1] < 256 and layer.data.frames.shape[2] < 512
+
+
+def test_the_whole_storm_plays_at_the_finest_level_that_fits(spark_delta, tmp_path):
+    out = str(tmp_path / "ida.zarr")
+    # the Ida cut: a full 0.25 degree box (no empty corner), 144 hours, the default pyramid z0 to z3
+    gbx_zarr_pyramid(
+        spark_delta,
+        str(H.era5_box_store(tmp_path / "s.zarr", hours=144, nan_box=False)),
+        out,
+    )
+    whole = vizx.zarr_cube_layer(
+        out, "mean_sea_level_pressure", max_frames=144, spark=spark_delta
+    )
+    # all 144 hours in one page, no stride, no level, no sel: level 2 is the finest that fits
+    assert whole.data.frames.shape[0] == 144 and whole.data.level == "2"
+    assert _maplibre.prepare_layers([whole], max_embed_mb=6)["mode"] == "interactive"
+    # the honest 0.25 degree level takes every other hour
+    fine = vizx.zarr_cube_layer(
+        out, "mean_sea_level_pressure", stride=2, max_frames=72, spark=spark_delta
+    )
+    assert fine.data.frames.shape[0] == 72 and fine.data.level == "3"
+    assert _maplibre.prepare_layers([fine], max_embed_mb=6)["mode"] == "interactive"
+
+
+def test_a_global_grid_keeps_every_column_and_the_page_spans_the_world(
+    spark_delta, tmp_path
+):
+    from databricks.labs.gbx.zarr import _read as R
+
+    out = str(tmp_path / "g.zarr")
+    gbx_zarr_pyramid(
+        spark_delta, str(H.global_0_360_store(tmp_path / "g_src.zarr", deg=5.0)), out
+    )
+    ext = _extent(out)
+    # the seam: a store that runs 0 to 360 is rolled onto -180..180, a whole circle, so no column is cut
+    assert ext["bbox"][0] == pytest.approx(-20037508.34, rel=1e-6)
+    assert ext["bbox"][2] == pytest.approx(20037508.34, rel=1e-6)
+    src = R._open_source(spark_delta, out, "path", None, None)
+    ms = R.multiscales_of(src)
+    for lv in ms.levels:
+        (_, _), (c0, c1) = _zarr_cube._crop_window(src, "t", lv, ext["bbox"])
+        assert c0 == 0 and c1 == src.arrays[f"{lv}/t"].shape[-1]
+    layer = vizx.zarr_cube_layer(out, "t", spark=spark_delta)
+    (w, _), _, (e, _), _ = layer.data.corners
+    assert w == pytest.approx(-180.0, abs=1.0) and e == pytest.approx(180.0, abs=1.0)

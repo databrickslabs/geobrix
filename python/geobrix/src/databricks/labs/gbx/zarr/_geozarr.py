@@ -355,6 +355,34 @@ def _valid_block(plan) -> dict | None:
     return {"min": _time.iso(first), "max": _time.iso(last)}
 
 
+def data_extent(plan) -> dict:
+    """The box of the source's cells, in the CRS of the pyramid's levels (since 0.6.2): ``{"crs", "bbox"}`` with
+    ``bbox`` ``[minx, miny, maxx, maxy]``. The levels are whole tiles and wider than the data; a viewer reads this
+    box to cut the padding off without opening a frame.
+
+    A web mercator or CRS84 pyramid takes it from the catalog's EPSG:4326 bounds (poles capped as the levels are),
+    moved to the level CRS; a native one from the source grid itself. A source that crosses 180 is the whole circle
+    (the catalog's rule), so the box spans the full width and only the rows are cut.
+    """
+    from databricks.labs.gbx.core.crs import get_transformer
+    from databricks.labs.gbx.zarr._catalog import _bounds
+
+    crs = plan.levels[0].crs
+    if plan.tms == "native":
+        a, _, c, _, e, f = plan.src_transform
+        rows, cols = plan.src_shape
+        xs, ys = (c, c + a * cols), (f, f + e * rows)
+        box = [min(xs), min(ys), max(xs), max(ys)]
+    else:
+        w, s, e_, n = _bounds(plan)
+        if plan.tms == "WebMercatorQuad":
+            xs, ys = get_transformer("EPSG:4326", crs).transform([w, e_], [s, n])
+            box = [xs[0], ys[0], xs[1], ys[1]]
+        else:
+            box = [w, s, e_, n]
+    return {"crs": crs, "bbox": [float(v) for v in box]}
+
+
 def cube_descriptor(
     plan,
     *,
@@ -376,6 +404,9 @@ def cube_descriptor(
     ``build_id`` (the create's uuid; an append keeps it) and ``name`` (the logical pyramid) identify the build for the
     catalog table; a descriptor made without them has neither key. ``labels`` (a dict of strings) are the catalog's
     row-filter tags; the key is absent when there are none (a missing key means no labels).
+
+    ``extent`` (since 0.6.2) is ``data_extent``: the box of the source's cells in the levels' CRS, which a viewer uses to
+    cut the tile padding off the levels without reading a frame.
 
     The descriptor reaches SQL in the catalog's ``descriptor`` and ``dims`` columns (a build writes files in a notebook
     or job; a warehouse reads the catalog table)."""
@@ -429,6 +460,7 @@ def cube_descriptor(
         },
         "variables": variables,
         "dimensions": dimensions,
+        "extent": data_extent(plan),
         "time": _time.time_block(plan.steps) if plan.steps else None,
         "lead": _lead_block(plan),
         "valid": _valid_block(plan),

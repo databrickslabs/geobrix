@@ -47,6 +47,9 @@ class CubeFrames:
     frames' lowest and highest finite value, in steps of ``step`` from ``offset`` (code 0 means no value), and
     ``"float32"`` embeds them as they are (``step`` and ``offset`` are 0). A value read in the page is within
     ``step / 2`` of the stored one.
+
+    ``crop`` says where the cut to the data box came from: ``"recorded"`` (the pyramid's own extent), ``"measured"``
+    (the cells with values at its coarsest level, for a pyramid that records none) or ``""`` (no cut).
     """
 
     frames: np.ndarray
@@ -57,6 +60,7 @@ class CubeFrames:
     precision: str = "uint16"
     step: float = 0.0
     offset: float = 0.0
+    crop: str = ""
 
 
 _PRECISIONS = {"uint16": 2, "float32": 4}  # bytes a cell takes in the page
@@ -218,8 +222,14 @@ def zarr_cube_layer(
     2nd and 98th percentile over the frames), shows the value under the cursor, and picks the frame with
     one slider per dimension in ``dims``. The time axis (a ``time`` or ``init`` role) has a play button.
 
-    ``level`` names a level of a pyramid. Unset, the finest level whose frames fit the embed budget is
-    drawn, and the audit line says which level and how many frames. A Web Mercator level is placed as it
+    A pyramid's levels are whole tiles and wider than its data, so every level is first cut to the data box (with
+    one cell of margin): the extent the pyramid records (``gbx:cube`` ``extent``), no frame read for it; for a pyramid
+    that records none, the cells with values at its coarsest level (read once; the audit line then says the box was
+    measured). A region cut with ``sel=`` on the spatial dimensions is left as the caller cut it. The cut is in the fit
+    check and in the read, and the page opens on the cut.
+
+    ``level`` names a level of a pyramid. Unset, the finest level whose cut frames fit the embed budget at the
+    ``stride`` and ``precision`` given is drawn, and the audit line says which level and how many frames. A Web Mercator level is placed as it
     is; a geographic or native level is warped to Web Mercator (nearest neighbour, so the values stay
     the store's). ``sel`` pins dimensions by label, as in ``gbx_zarr_read``. ``dims`` defaults to every
     dimension left with more than one label; a dimension with several labels and no slider is refused.
@@ -266,7 +276,17 @@ def zarr_cube_layer(
     spark = spark if spark is not None else _session()
     src = R._open_source(spark, path, R.classify_source(str(path)), None, None)
     plan = _plan_read(
-        src, variable, level, sel, dims, max_frames, budget_mb, precision, stride
+        spark,
+        str(path),
+        src,
+        variable,
+        level,
+        sel,
+        dims,
+        max_frames,
+        budget_mb,
+        precision,
+        stride,
     )
     frames = _read_frames(spark, str(path), variable, plan)
     frames, bounds = _on_web_mercator(frames, plan)
@@ -300,6 +320,7 @@ def zarr_cube_layer(
         precision=precision,
         step=step,
         offset=offset,
+        crop=plan["crop"],
     )
     out = Layer(
         "zarr_cube",
@@ -316,7 +337,10 @@ def zarr_cube_layer(
 def audit_label(layer) -> str:
     """``"<label> level <level>, <n> frames"``: what the audit line names the layer."""
     cube = layer.data
-    return f"{layer.label} level {cube.level}, {cube.frames.shape[0]} frames"
+    note = (
+        ", data box measured at the coarsest level" if cube.crop == "measured" else ""
+    )
+    return f"{layer.label} level {cube.level}, {cube.frames.shape[0]} frames{note}"
 
 
 def _b64_len(n_bytes: int) -> int:
@@ -385,9 +409,12 @@ def _refuse_unfit(
     ny, nx = shape
     bpc = _PRECISIONS[precision]
     fit = _frame_budget_bytes(budget_mb) // max(ny * nx * bpc, 1)
-    size = n_frames * ny * nx * bpc / 1_048_576
+    size = n_frames * ny * nx * bpc
+    size_text = (
+        f"{size / 1_048_576:,.1f} MiB" if size >= 104_858 else f"{size / 1024:,.1f} KiB"
+    )
     message = (
-        f"{_plural(n_frames)} of {variable!r} at {ny} x {nx} cells ({where}) are {size:,.1f} MiB as {precision}, "
+        f"{_plural(n_frames)} of {variable!r} at {ny} x {nx} cells ({where}) are {size_text} as {precision}, "
         f"more than fits the {budget_mb:g} MB embed budget"
     )
     if fit < 1:
@@ -419,8 +446,110 @@ def _play_dim(meta, sliders, roles):
     return None
 
 
+def _crop_window(src, variable, lv, box):
+    """``((row0, row1), (col0, col1))``: the cells of level ``lv`` that the box ``[minx, miny, maxx, maxy]`` (in the
+    levels' CRS) touches, and one cell more on every side; ``None`` when the level has no labels to say, or the box
+    lies outside it."""
+    from databricks.labs.gbx.zarr import _read as R
+
+    geo = _array_geometry(src, _array_of(src, variable, lv))
+    paths = [geo["coord_paths"][geo["yi"]], geo["coord_paths"][geo["xi"]]]
+    if None in paths:
+        return None
+    got = R._read_coordinates(src, paths)
+    out = []
+    for path, lo, hi in ((paths[0], box[1], box[3]), (paths[1], box[0], box[2])):
+        labels = np.asarray(got[path], dtype="f8")
+        n = labels.size
+        if n < 2:
+            return None
+        half = abs(labels[-1] - labels[0]) / (n - 1) / 2.0
+        inside = np.flatnonzero((labels >= lo - half) & (labels <= hi + half))
+        if inside.size == 0:
+            return None
+        out.append((max(int(inside[0]) - 1, 0), min(int(inside[-1]) + 2, n)))
+    return out[0], out[1]
+
+
+def _data_box(spark, path, src, ms, variable, sel, isel, ydim, xdim):
+    """``(box, how)``: the box ``[minx, miny, maxx, maxy]`` (in the levels' CRS) of the cells that hold data, and
+    where it came from. ``"recorded"``: the pyramid's own ``gbx:cube`` extent, which costs no frame. ``"measured"``:
+    for a pyramid that records none, the cells with a value in the coarsest level's frames (``sel`` and the
+    thinned time axis applied), read once and reduced a block at a time. ``(None, "")`` when neither gives a box.
+    """
+    from databricks.labs.gbx.zarr import _read as R
+
+    cube = R._root_attrs(src).get("gbx:cube")
+    extent = cube.get("extent") if isinstance(cube, dict) else None
+    bbox = extent.get("bbox") if isinstance(extent, dict) else None
+    if (
+        isinstance(bbox, list)
+        and len(bbox) == 4
+        and all(isinstance(v, (int, float)) for v in bbox)
+    ):
+        return [float(v) for v in bbox], "recorded"
+    coarsest = max(ms.levels, key=lambda lv: ms.cells[lv])  # the largest cell
+    apath = _array_of(src, variable, coarsest)
+    geo = _array_geometry(src, apath)
+    yi, xi = geo["yi"], geo["xi"]
+    paths = [geo["coord_paths"][yi], geo["coord_paths"][xi]]
+    if None in paths:
+        return None, ""
+    labels = R._read_coordinates(src, paths)
+    ys, xs = (np.asarray(labels[p], dtype="f8") for p in paths)
+    if ys.size < 2 or xs.size < 2:
+        return None, ""
+    rows = cols = None
+    frames = R.gbx_zarr_read(
+        spark,
+        path,
+        level=coarsest,
+        sel=sel,
+        isel=isel,
+        variables=[variable],
+        output="blocks",
+    )
+    for row in frames.toLocalIterator():
+        block = R.block_to_numpy(row)
+        ok = np.isfinite(block).any(
+            axis=tuple(d for d in range(block.ndim) if d not in (yi, xi))
+        )
+        r = np.flatnonzero(ok.any(axis=1 if yi < xi else 0)) + row["start"][yi]
+        c = np.flatnonzero(ok.any(axis=0 if yi < xi else 1)) + row["start"][xi]
+        if r.size:
+            rows = (
+                (r.min(), r.max())
+                if rows is None
+                else (min(rows[0], r.min()), max(rows[1], r.max()))
+            )
+            cols = (
+                (c.min(), c.max())
+                if cols is None
+                else (min(cols[0], c.min()), max(cols[1], c.max()))
+            )
+    if rows is None:
+        return None, ""
+    hy, hx = (
+        abs(ys[-1] - ys[0]) / (ys.size - 1) / 2,
+        abs(xs[-1] - xs[0]) / (xs.size - 1) / 2,
+    )
+    ylo, yhi = sorted((ys[rows[0]], ys[rows[1]]))
+    xlo, xhi = sorted((xs[cols[0]], xs[cols[1]]))
+    return [xlo - hx, ylo - hy, xhi + hx, yhi + hy], "measured"
+
+
 def _plan_read(
-    src, variable, level, sel, dims, max_frames, budget_mb, precision="uint16", stride=1
+    spark,
+    path,
+    src,
+    variable,
+    level,
+    sel,
+    dims,
+    max_frames,
+    budget_mb,
+    precision="uint16",
+    stride=1,
 ) -> dict:
     """Everything the read needs, decided on the driver from documents and coordinates alone: the level, the
     selection per dimension (``stride`` applied to the time axis, so skipped frames are never read), the sliders
@@ -475,16 +604,39 @@ def _plan_read(
     bpc = _PRECISIONS[precision]
     # more than one frame that cannot fit is refused; a single frame is drawn as a static map instead
     refuse = n_frames > 1
+    crop_how = ""
     if ms is not None:
-        cut = any(
-            d in (sel or {}) or d in (isel or {})
-            for d in (meta.dims[geo["yi"]], meta.dims[geo["xi"]])
-        )
+        ydim, xdim = meta.dims[geo["yi"]], meta.dims[geo["xi"]]
+        user_cut = ydim in (sel or {}) or xdim in (sel or {})
+        # the data box: the pyramid's recorded extent, else (an older pyramid, or another tool's) the cells
+        # that hold values at its coarsest level; a region the caller cut is theirs, so it is not cropped
+        box = None
+        if not user_cut:
+            box, crop_how = _data_box(
+                spark, path, src, ms, variable, sel, isel, ydim, xdim
+            )
+        windows = {}
+        time_isel = isel
+
+        def level_isel(lv):
+            """``isel`` of level ``lv``: the thinned time axis and, with a box, the cells the data covers."""
+            win = _crop_window(src, variable, lv, box) if box is not None else None
+            windows[lv] = win
+            if win is None:
+                return time_isel
+            return {**(time_isel or {}), ydim: slice(*win[0]), xdim: slice(*win[1])}
+
+        def shape_of(lv):
+            iv = level_isel(lv)
+            if windows[lv] is not None:
+                return (
+                    windows[lv][0][1] - windows[lv][0][0],
+                    windows[lv][1][1] - windows[lv][1][0],
+                ), iv
+            return _level_shape(src, variable, lv, sel, iv, user_cut), iv
+
         if level is None:
-            shapes = [
-                (lv, _level_shape(src, variable, lv, sel, isel, cut))
-                for lv in ms.levels
-            ]
+            shapes = [(lv, shape_of(lv)[0]) for lv in ms.levels]
             # of equal size, the last: the pyramid lists its levels finest first
             coarsest = min(reversed(shapes), key=lambda x: x[1][0] * x[1][1])
             if (
@@ -497,33 +649,34 @@ def _plan_read(
                     n_frames,
                     coarsest[1],
                     budget_mb,
-                    f"the coarsest level, {coarsest[0]}",
+                    f"the coarsest level, {coarsest[0]}"
+                    + (", cut to the data box" if crop_how else ""),
                     precision,
                     time_len,
                     whole_len,
                 )
             chosen = pick_level(shapes, n_frames, frame_budget, bpc)
-            if chosen != probe_level:
-                probe = _array_of(src, variable, chosen)
-                geo = _array_geometry(src, probe)
-                meta = geo["meta"]
-                dim_coords, _, coords, axes = R._resolve_axes(
-                    src, [probe], sel, isel, True, None
-                )
-                sizes = [a.size for a in axes[probe]]
         else:
-            shape = _level_shape(src, variable, chosen, sel, isel, cut)
+            shape, _ = shape_of(chosen)
             if refuse and n_frames * shape[0] * shape[1] * bpc > frame_budget:
                 raise _refuse_unfit(
                     variable,
                     n_frames,
                     shape,
                     budget_mb,
-                    f"level {chosen}",
+                    f"level {chosen}" + (", cut to the data box" if crop_how else ""),
                     precision,
                     time_len,
                     whole_len,
                 )
+        isel = level_isel(chosen)
+        probe = _array_of(src, variable, chosen)
+        geo = _array_geometry(src, probe)
+        meta = geo["meta"]
+        dim_coords, _, coords, axes = R._resolve_axes(
+            src, [probe], sel, isel, True, None
+        )
+        sizes = [a.size for a in axes[probe]]
     else:
         shape = (sizes[geo["yi"]], sizes[geo["xi"]])
         if refuse and n_frames * shape[0] * shape[1] * bpc > frame_budget:
@@ -557,6 +710,7 @@ def _plan_read(
         "read_level": chosen,
         "sel": sel,
         "isel": isel,
+        "crop": crop_how,
         "geo": geo,
         "axes": axes[probe],
         "coords": coords,

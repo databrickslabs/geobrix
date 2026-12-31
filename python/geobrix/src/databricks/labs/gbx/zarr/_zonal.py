@@ -235,10 +235,11 @@ def _move_zones(forward, back, zones: np.ndarray, quarter: float) -> np.ndarray:
     return shapely.transform(dense, move)
 
 
-def _unwrap_ring(c: np.ndarray) -> np.ndarray:
-    """The ring ``c`` (``(n, 2)`` lon/lat) with its longitudes made continuous: a step of more than 180 degrees between
-    two vertices is the ring crossing the antimeridian, and is carried across by 360. A ring that does not close
-    afterwards goes round a pole, and stays as it is."""
+def _unwrap_ring(c: np.ndarray) -> tuple[np.ndarray, int]:
+    """``(ring, turns)``: the ring ``c`` (``(n, 2)`` lon/lat) with its longitudes made continuous, and how many full turns
+    of longitude it makes. A step of more than 180 degrees between two vertices is the ring crossing the antimeridian,
+    and is carried across by 360. A ring that does not close afterwards (``turns`` is not 0: its end is a turn of
+    360 degrees from its start, east (positive) or west) goes round a pole."""
     dx = np.diff(c[:, 0])
     shift = np.concatenate(
         [
@@ -246,28 +247,44 @@ def _unwrap_ring(c: np.ndarray) -> np.ndarray:
             np.cumsum(np.where(dx > 180.0, -360.0, np.where(dx < -180.0, 360.0, 0.0))),
         ]
     )
-    if shift[-1] != 0.0:
-        return c
     out = c.copy()
     out[:, 0] += shift
-    return out
+    return out, int(round(shift[-1] / 360.0))
+
+
+def _close_to_pole(c: np.ndarray, turns: int) -> np.ndarray | None:
+    """The ring ``c`` (unwrapped, ending a whole turn of longitude from where it started) closed through the pole it
+    goes round: out along the meridian of its last vertex to the pole, back along the pole to the meridian of its first,
+    and down to the start, which is the polar cap. The pole is the one on the side of the equator the ring lies on
+    (the north for a ring across it). ``None`` for a ring that goes round more than once, which has no cap.
+    """
+    if abs(turns) != 1:
+        return None
+    pole = 90.0 if float(c[:, 1].mean()) >= 0.0 else -90.0
+    return np.vstack([c, [[c[-1, 0], pole], [c[0, 0], pole], c[0]]])
 
 
 def _unwrap_zone(zone):
     """``zone`` (POLYGON or MULTIPOLYGON of longitude and latitude) as one piece of the plane where it crosses the
     antimeridian: each ring continuous (``_unwrap_ring``), the holes and parts carried to within 180 degrees of the
-    first exterior ring, so a zone at 179.2 to 180.8 is 1.6 degrees wide rather than 358.4.
+    first exterior ring, so a zone at 179.2 to 180.8 is 1.6 degrees wide rather than 358.4. An exterior ring that goes
+    once round a pole is the cap around it (``_close_to_pole``); a hole that does is left as it is.
     """
     import shapely
 
     polys, ref = [], None
     for poly in shapely.get_parts(zone):
-        ext = _unwrap_ring(np.asarray(poly.exterior.coords))
+        ext, turns = _unwrap_ring(np.asarray(poly.exterior.coords))
+        if turns:
+            capped = _close_to_pole(ext, turns)
+            ext = np.array(poly.exterior.coords) if capped is None else capped
         ref = float(ext[:, 0].mean()) if ref is None else ref
         k = 360.0 * round((float(ext[:, 0].mean()) - ref) / 360.0)
         holes = []
         for r in poly.interiors:
-            h = _unwrap_ring(np.asarray(r.coords))
+            h, spun = _unwrap_ring(np.asarray(r.coords))
+            if spun:
+                h = np.array(r.coords)
             h[:, 0] -= 360.0 * round(
                 (float(h[:, 0].mean()) - float(ext[:, 0].mean())) / 360.0
             )
@@ -279,28 +296,27 @@ def _unwrap_zone(zone):
     return polys[0] if len(polys) == 1 else shapely.MultiPolygon(polys)
 
 
-def _zone_geoms(grid: _sample._Grid, values, crs) -> tuple[np.ndarray, np.ndarray]:
-    """``(geoms, bad)``: the zones of ``values`` as shapely geometries in the grid's CRS (``None`` for a missing, empty
-    or unmovable one) and which of them are unmovable: a vertex that has no place in the grid's CRS (``bad``). On a
-    grid whose longitude wraps, a zone that crosses the antimeridian is made one continuous piece first (an edge of
-    more than 180 degrees of longitude is taken the short way round). A zone that is not a POLYGON or MULTIPOLYGON
-    raises ``ValueError``."""
+def _grid_geoms(
+    grid: _sample._Grid, values, crs, kinds, refuse, unwrap
+) -> tuple[np.ndarray, np.ndarray]:
+    """``(geoms, bad)``: the geometries of ``values`` as shapely geometries in the grid's CRS (``None`` for a missing,
+    empty or unmovable one) and which of them are unmovable: a vertex that has no place in the grid's CRS (``bad``).
+    An embedded SRID wins over ``crs``; one with neither is taken to be in the grid's CRS. A geometry whose type id is
+    not in ``kinds`` raises ``ValueError(refuse(<its type>))``. On a grid whose longitude wraps, one that is over 180
+    degrees wide is made one continuous piece by ``unwrap`` (an edge of more than 180 degrees of longitude is taken
+    the short way round). Zones and lines both come through here."""
     import shapely
 
     from databricks.labs.gbx.core.crs import crs_equal, get_transformer
 
     geoms = _sample._parse(values)
     geoms[shapely.is_empty(geoms)] = None
-    kinds = shapely.get_type_id(geoms)  # -1 for a missing geometry
-    wrong = (kinds >= 0) & ~np.isin(kinds, (3, 6))
+    found = shapely.get_type_id(geoms)  # -1 for a missing geometry
+    wrong = (found >= 0) & ~np.isin(found, kinds)
     if wrong.any():
-        seen = geoms[wrong][0].geom_type.upper()
-        raise ValueError(
-            f"gbx_zarr_zonal_stats takes POLYGON or MULTIPOLYGON zones; got {seen}. "
-            "Fix: ST_Buffer lines or points first, or use gbx_zarr_sample_lines / gbx_zarr_sample."
-        )
+        raise ValueError(refuse(geoms[wrong][0].geom_type.upper()))
     srid = shapely.get_srid(geoms)
-    present = kinds >= 0
+    present = found >= 0
     fallback = None if crs is None else _sample._resolve(None, crs)
     dst = _sample._resolve(None, grid.crs)
     steps = [s for s in (_cell_size(grid.y), _cell_size(grid.x)) if s]
@@ -325,11 +341,60 @@ def _zone_geoms(grid: _sample._Grid, values, crs) -> tuple[np.ndarray, np.ndarra
         if live.size and grid.x.origin is not None:
             b = shapely.bounds(geoms[live])
             for k in live[(b[:, 2] - b[:, 0]) > 180.0]:
-                geoms[k] = _unwrap_zone(geoms[k])
-        broken = live[~shapely.is_valid(geoms[live])]
-        if broken.size:
-            geoms[broken] = shapely.make_valid(geoms[broken])
+                geoms[k] = unwrap(geoms[k])
     return geoms, bad
+
+
+def _zone_geoms(grid: _sample._Grid, values, crs) -> tuple[np.ndarray, np.ndarray]:
+    """``(geoms, bad)``: the zones of ``values`` in the grid's CRS (``_grid_geoms``): a zone that crosses the antimeridian
+    of a grid whose longitude wraps is made one continuous piece (``_unwrap_zone``), and an invalid one is repaired
+    (``make_valid``). A zone that is not a POLYGON or MULTIPOLYGON raises ``ValueError``.
+    """
+    import shapely
+
+    geoms, bad = _grid_geoms(
+        grid,
+        values,
+        crs,
+        (3, 6),
+        lambda seen: (
+            f"gbx_zarr_zonal_stats takes POLYGON or MULTIPOLYGON zones; got {seen}. "
+            "Fix: ST_Buffer lines or points first, or use gbx_zarr_sample_lines / gbx_zarr_sample."
+        ),
+        _unwrap_zone,
+    )
+    live = np.flatnonzero(~shapely.is_missing(geoms))
+    broken = live[~shapely.is_valid(geoms[live])]
+    if broken.size:
+        geoms[broken] = shapely.make_valid(geoms[broken])
+    return geoms, bad
+
+
+def _band_cap() -> int:
+    """The cells a block of weighed cells holds at most: ``_BOX_BYTES`` each of a quarter of the memory budget."""
+    return max(1024, _read._budget_bytes() // (_BOX_BYTES * 4))
+
+
+def _coalesced(blocks, cap: int):
+    """``blocks`` (``(key, row, col, f)``) with neighbours joined while they hold at most ``cap`` cells together, so
+    many small zones are one block (one pass of ``_piece_parts``, one count a block) and a zone of millions of cells
+    stays the bands it was cut to."""
+    held, size = [], 0
+    for block in blocks:
+        n = block[0].size
+        if held and size + n > cap:
+            yield (
+                held[0]
+                if len(held) == 1
+                else tuple(np.concatenate(p) for p in zip(*held))
+            )
+            held, size = [], 0
+        held.append(block)
+        size += n
+    if held:
+        yield (
+            held[0] if len(held) == 1 else tuple(np.concatenate(p) for p in zip(*held))
+        )
 
 
 # RUST-REVISIT: coverage fraction. GEOS (C) is 44-79% of the weighing locally; a scanline coverage kernel is
@@ -344,7 +409,7 @@ def _zone_cell_blocks(grid: _sample._Grid, zones: np.ndarray):
     import shapely
 
     ey, ex = _grid_edges(grid)
-    cap = max(1024, _read._budget_bytes() // (_BOX_BYTES * 4))
+    cap = _band_cap()
     for i, zone in enumerate(zones):
         if zone is None:
             continue
@@ -618,14 +683,14 @@ def _piece_parts(grid, key, row, col, f, dense: float, block_min: int):
 def _make_pieces(
     grid, blocks, n: int, dense: float, block_min: int, out=None, bad=None
 ) -> _Pieces:
-    """The pieces of the cells of ``n`` zones, in zone order: ``blocks`` an iterable of ``(key, row, col, f)`` (a
-    block is turned to pieces on its own, so a zone's cells never exist all at once; its cells in two blocks of one
-    chunk make two pieces, which merge as pieces of two chunks). A zone with no cell is one piece that reads nothing.
+    """The pieces of the cells of ``n`` zones, in zone order: ``blocks`` an iterable of ``(key, row, col, f)`` (blocks
+    are joined up to ``_band_cap`` cells and each is turned to pieces on its own, so a zone's cells never exist all at
+    once; a zone's cells in two blocks of one chunk make two pieces, which merge as pieces of two chunks). A zone with no cell is one piece that reads nothing.
     ``out``: each zone's weight outside the grid (carried on its first piece); ``bad``: the zones that cannot be moved
     (``cells`` -1)."""
     cells = np.zeros(n, np.int64)
     got = {k: [] for k in _PART_KEYS}
-    for key, row, col, f in blocks:
+    for key, row, col, f in _coalesced(blocks, _band_cap()):
         if not key.size:
             continue
         cells += np.bincount(key, minlength=n)
@@ -1441,7 +1506,8 @@ def gbx_zarr_zonal_stats(
       keep the zones the store describes.
 
     A zone that crosses the antimeridian is read as one zone on a grid whose longitude wraps: an edge of more than 180
-    degrees of longitude is taken the short way round. The weights' planar share ``f`` against the cell's spherical area
+    degrees of longitude is taken the short way round. A ring that goes once round a pole with no seam jump (its
+    longitude winds a full turn) is the cap around the pole nearer to it, closed through that pole. The weights' planar share ``f`` against the cell's spherical area
     ``A`` is the model of the weights: a cell cut by the zone is weighed by the share of its box in the grid's CRS.
 
     A zone much smaller than a cell (a 40 ha field in a 4 km cell) touches one or a few cells, and its mean is those

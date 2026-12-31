@@ -937,3 +937,101 @@ def test_the_ratified_refusals_end_in_a_fix(spark_delta, tmp_path):
         gbx_zarr_zonal_stats(
             spark_delta, zone, cat, variables=["land_cover"], stats=("mean",)
         )
+
+
+# --- task 18 carries: a ring round a pole, the weight outside the grid on every route ---------------------------------
+
+
+def _ring(lat, lons):
+    return "POLYGON ((" + ", ".join(f"{x} {lat}" for x in [*lons, lons[0]]) + "))"
+
+
+@pytest.mark.parametrize("lat", [80.0, -80.0])
+@pytest.mark.parametrize(
+    "lons",
+    [
+        (0, 45, 90, 135, 180, 225, 270, 315),  # 0..360, eastward
+        (0, 90, 180, -90),  # -180..180, eastward, one seam jump
+        (0, -90, 180, 90),  # westward
+    ],
+    ids=["east-0-360", "east-pm180", "west"],
+)
+def test_a_ring_round_a_pole_with_no_seam_jump_is_the_polar_cap(
+    spark_delta, tmp_path, lat, lons
+):
+    """A ring whose longitude winds a full turn is the cap around the pole nearer to it (its vertices sit at one
+    latitude, so its edges are straight on the lon/lat plane and the cap is exact): the whole cap's cells, the analytic
+    cap area, the mean of a brute force. It used to give 0 cells and NULL, as if the zone were off the grid.
+    """
+    from databricks.labs.gbx.zarr import _zonal
+
+    src = H.global_0_360_store(tmp_path / "g.zarr")
+    south = lat < 0
+    cap = shapely.box(-180, -90, 180, lat) if south else shapely.box(-180, lat, 180, 90)
+    n, mean, _ = _global_reference(src, cap)
+    assert n == 3600
+    wkt = _ring(lat, lons)
+    got = _across_the_seam(spark_delta, src, wkt)
+    assert got["cells"] == 3600 and got["t_count"] == 3600
+    assert got["t_mean"] == pytest.approx(mean, rel=1e-5)
+    assert got["t_coverage"] == pytest.approx(1.0)
+    w, _ = _zonal.zone_weights(_grid_of(src), [wkt], None)
+    area = 2 * np.pi * 6371008.8**2 * (1 - np.sin(np.radians(abs(lat))))
+    assert w.weight[w.uid >= 0].sum() == pytest.approx(area, rel=1e-9)
+
+
+def _outside_cases():
+    half = "POLYGON ((-100.5 20, -99.5 20, -99.5 21, -100.5 21, -100.5 20))"  # half off the west edge
+    top = "POLYGON ((-99 34.75, -98 34.75, -98 35.25, -99 35.25, -99 34.75))"  # over the northern edge
+    off = "POLYGON ((10 10, 11 10, 11 11, 10 11, 10 10))"  # wholly off
+    inside = "POLYGON ((-95 20, -90 20, -90 25, -95 25, -95 20))"  # crosses chunks
+    s = lambda d: np.sin(np.radians(d))  # noqa: E731
+    want = [0.5, (s(35) - s(34.75)) / (s(35.25) - s(34.75)), 0.0, 1.0]
+    return [half, top, off, inside], want
+
+
+@pytest.mark.parametrize("route", ["driver", "spark", "seam"])
+@pytest.mark.parametrize("at", [None, "nearest", "linear"])
+def test_the_weight_outside_the_grid_is_the_same_on_every_route(
+    spark_delta, tmp_path, monkeypatch, route, at
+):
+    """Coverage is the share of the whole zone over cells with data. The part off the grid is weight the reading tasks
+    never see, so it travels with the zone's first piece: on the driver, through one task, and through the merge of a
+    zone's partial states, with ``at_cols`` too (a linear blend scales it by the step's share).
+    """
+    from databricks.labs.gbx.zarr import _sample, _zonal
+
+    src = str(
+        H.era5_box_store(
+            tmp_path / "s.zarr", hours=4, nan_box=False, chunks=(1, 20, 25)
+        )
+    )
+    wkts, want = _outside_cases()
+    kw = dict(stats=("mean", "coverage"))
+    if at is None:
+        zones = _zones(spark_delta, wkts)
+    else:
+        zones = spark_delta.createDataFrame(
+            [(i, w, "2021-08-26 01:30:00") for i, w in enumerate(wkts)], "zone INT, geom STRING, t STRING"
+        ).selectExpr("zone", "geom", "CAST(t AS TIMESTAMP) AS obs")  # fmt: skip
+        kw.update(at_cols={"time": "obs"}, at_method=at)
+    cols = ["cells", "mean_sea_level_pressure_mean", "mean_sea_level_pressure_coverage"]
+    base = _by_zone(
+        gbx_zarr_zonal_stats(spark_delta, zones, src, **kw).collect(), "time"
+    )
+    for (z, _), r in base.items():
+        assert r["mean_sea_level_pressure_coverage"] == pytest.approx(
+            want[z], rel=1e-9
+        ), z
+    if route != "driver":
+        monkeypatch.setattr(_sample, "_POINT_LIMIT", 0)
+    if route == "seam":
+        monkeypatch.setattr(
+            _zonal, "_SOLO_CELLS", 0
+        )  # no zone is finished in one task: all merge
+    got = _by_zone(
+        gbx_zarr_zonal_stats(spark_delta, zones, src, **kw).collect(), "time"
+    )
+    assert got.keys() == base.keys()
+    for k in base:
+        _same(base[k], got[k], ["time", *cols])

@@ -302,14 +302,21 @@ def _parse(values) -> np.ndarray:
     return out
 
 
-_REFUSAL = re.compile(r"ValueError: ([^\n]*\bFix:[^\n]*)")
+# the line of a traceback that is a refusal: a ``ValueError`` that ends in ``Fix:``, at the start of its line
+_REFUSAL = re.compile(r"^[ \t]*ValueError: ([^\n]*\bFix:[^\n]*)$", re.MULTILINE)
+# the line that ends a traceback is ``<ExceptionType>: <message>`` (a dotted type) at the start of its line
+_ENDS = re.compile(r"^[ \t]*[A-Za-z_][\w.]*(?:Error|Exception):", re.MULTILINE)
 
 
 @contextlib.contextmanager
 def _refusals_as_value_errors():
     """Run a Spark action whose tasks check the caller's arguments (a point or zone of the wrong type): a refusal a
     task raises reaches the driver wrapped in a Spark error, and is raised again as the ``ValueError`` it was, with its
-    message and its ``Fix:`` line. Any other error passes unchanged. since: 0.6.2."""
+    message and its ``Fix:`` line, and the Spark error chained as its cause (the stage, the task and the traceback
+    stay available). It is a refusal only when the ``ValueError ... Fix:`` line is a line of its own and the last
+    exception of the traceback: an error that merely quotes one (a ``ZarrError`` whose text holds a refusal), or one
+    that a task met and went on from, passes unchanged, as does any other error. since: 0.6.2.
+    """
     try:
         yield
     except ValueError:
@@ -317,10 +324,11 @@ def _refusals_as_value_errors():
     except (
         Exception
     ) as e:  # noqa: BLE001 - the Spark wrapper types differ by session (classic, Connect)
-        found = _REFUSAL.findall(str(e))
-        if not found:
+        text = str(e)
+        found = list(_REFUSAL.finditer(text))
+        if not found or _ENDS.search(text, found[-1].end()):
             raise
-        raise ValueError(found[-1].strip()) from None
+        raise ValueError(found[-1].group(1).strip()) from e
 
 
 def _resolve(srid, crs):
@@ -2297,6 +2305,44 @@ def gbx_zarr_sample(
         )
     if crs is not None:
         _resolve(None, crs)
+    src, cfg, weighted = _plan_points(
+        spark, points_df, source, crs=crs, variables=variables, sel=sel, method=method,
+        version_as_of=version_as_of, timestamp_as_of=timestamp_as_of, access=access,
+        use_zarr_fill_value_as_mask=use_zarr_fill_value_as_mask, level=level, resolution=resolution,
+        grid_crs=grid_crs, valid_time=valid_time, key_col=key_col, at_cols=at_cols, at_method=at_method,
+        at_tolerance=at_tolerance,
+    )  # fmt: skip
+    return _sample_planned(
+        spark, points_df, geom_col, src, cfg, weighted, key_col, version_col
+    )
+
+
+def _plan_points(
+    spark,
+    points_df,
+    source,
+    *,
+    crs,
+    variables,
+    sel,
+    method,
+    version_as_of,
+    timestamp_as_of,
+    access,
+    use_zarr_fill_value_as_mask,
+    level,
+    resolution,
+    grid_crs,
+    valid_time,
+    key_col,
+    at_cols,
+    at_method,
+    at_tolerance,
+):
+    """``(src, cfg, weighted)``: the source opened and the sample planned (the grid, the dimensions, the variables, the
+    ``at_cols`` plan against the schema of ``points_df``), as ``gbx_zarr_sample`` and ``gbx_zarr_sample_lines`` need it.
+    ``weighted`` says whether the points are read through weighted cells (bilinear, or a ``linear`` ``at_cols``).
+    """
     grid_crs = check_grid_crs(grid_crs)
 
     kind = classify_source(source)
@@ -2346,6 +2392,21 @@ def gbx_zarr_sample(
         method=method,
         read=dataclasses.replace(cfg.read, access=source_access(spark, src, access)),
     )
+    return src, cfg, weighted
+
+
+def _sample_planned(
+    spark,
+    points_df,
+    geom_col,
+    src,
+    cfg,
+    weighted,
+    key_col,
+    version_col,
+    what="points_df",
+):
+    """The sample of ``points_df`` under the plan ``cfg`` of ``src`` (``what`` names the frame in a refusal)."""
     if version_col is not None and not (
         isinstance(version_col, str) and version_col.strip()
     ):
@@ -2361,13 +2422,13 @@ def gbx_zarr_sample(
     used = sorted(c for c in points_df.columns if c.startswith(_RESERVED))
     if used:
         raise ValueError(
-            f"points_df has column(s) {used}, whose names are reserved: the sample uses the prefix "
-            f"{_RESERVED!r} for its own columns. Fix: rename them in points_df."
+            f"{what} has column(s) {used}, whose names are reserved: the sample uses the prefix "
+            f"{_RESERVED!r} for its own columns. Fix: rename them in {what}."
         )
     if clash:
         raise ValueError(
-            f"points_df already has column(s) {clash}, which the sample adds. "
-            "Fix: rename them in points_df, or sample other variables."
+            f"{what} already has column(s) {clash}, which the sample adds. "
+            f"Fix: rename them in {what}, or sample other variables."
         )
     schema = _spark_schema(points_df, cfg)
     if version_col:

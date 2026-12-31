@@ -425,6 +425,58 @@ def test_a_refusal_raised_in_the_planning_tasks_comes_back_as_a_value_error(
         ).collect()
 
 
+class _Wrapped(Exception):
+    """Stands for the Spark error a task's exception arrives as (its type differs by session)."""
+
+
+_TRACE = 'An exception was thrown from the Python worker.\nTraceback (most recent call last):\n  File "t.py", line 3, in run\n'
+
+
+def test_a_refusal_from_a_task_is_raised_with_the_spark_error_as_its_cause():
+    """The ``ValueError ... Fix:`` line of the traceback is the message; the Spark error stays available (its stage,
+    its task, the whole traceback) as the chained cause, not dropped."""
+    wrapped = _Wrapped(_TRACE + "ValueError: no polygons here. Fix: pass points.\n")
+    with pytest.raises(
+        ValueError, match=r"^no polygons here\. Fix: pass points\.$"
+    ) as e:
+        with _sample._refusals_as_value_errors():
+            raise wrapped
+    assert e.value.__cause__ is wrapped and "Traceback" in str(e.value.__cause__)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # an error that quotes a refusal mid-line is not the refusal
+        _TRACE
+        + "databricks.labs.gbx.zarr.errors.ZarrError: store said ValueError: no. Fix: yes\n",
+        # a refusal the task handled and went on from: the error that ended the task is the other one
+        _TRACE
+        + "ValueError: first. Fix: one\n\nThe above exception was the direct cause of the following exception:\n\n"
+        + 'Traceback (most recent call last):\n  File "t.py", line 9, in run\nRuntimeError: the store broke\n',
+        # a ValueError that does not end in Fix: is not a refusal
+        _TRACE + "ValueError: bad shape\n",
+    ],
+)
+def test_a_task_error_that_is_not_a_refusal_surfaces_as_itself(text):
+    wrapped = _Wrapped(text)
+    with pytest.raises(_Wrapped) as e:
+        with _sample._refusals_as_value_errors():
+            raise wrapped
+    assert e.value is wrapped
+
+
+def test_an_executor_error_that_is_not_an_argument_error_reaches_the_caller_unchanged(
+    spark_delta, era5_v3_sharded, monkeypatch
+):
+    """A geometry GEOS cannot read fails in the planning task: not a ``ValueError``, and its own text arrives."""
+    monkeypatch.setattr(_sample, "_POINT_LIMIT", 0)
+    junk = spark_delta.createDataFrame([("not a geometry",)], "geom STRING")
+    with pytest.raises(Exception, match="ParseException") as e:
+        gbx_zarr_sample(spark_delta, junk, str(era5_v3_sharded)).collect()
+    assert not isinstance(e.value, ValueError)
+
+
 def _points_df(spark, xs, ys):
     rows = [
         (i, f"p{i}", datetime(2024, 1, 1, i % 24, tzinfo=timezone.utc), _wkb(x, y))

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from databricks.labs.gbx.tiles import _contract as C
 from databricks.labs.gbx.tiles import _steps
@@ -279,32 +279,27 @@ _PARALLEL_CLEAR_MIN = 1000
 
 
 def _old_steps(root: str, layout: str):
-    """The steps a series root holds, by entry name, or [] when ``root`` is no series root (the writer refuses that)."""
+    """The step entries an overwrite of the series at ``root`` clears (``S.clear_plan``: the steps the record names and
+    old orphans), or [] when ``root`` is no series root (the writer refuses that)."""
     from databricks.labs.gbx.tiles import _series as S
 
     try:
         if not os.path.isfile(os.path.join(root, S.MARKER)):
             return []
-        entries = list(os.scandir(root))
+        return S.clear_plan(root)[0]
     except OSError:
         return []
-    if layout == "pmtiles":
-        return sorted(
-            e.name
-            for e in entries
-            if e.name.endswith(_SUFFIX) and not e.name.startswith(".")
-        )
-    return sorted(e.name for e in entries if e.is_dir() and not e.name.startswith("."))
 
 
 def _clear_old_steps(
     spark, path: str, layout: str, opts: Dict[str, Any], kind: str
-) -> int:
-    """Remove the steps of the series an overwrite replaces, on the cluster, when there are many (see
-    ``_PARALLEL_CLEAR_MIN``); returns how many it removed. The writer clears what is left. The options the writer checks
-    first are checked here first (``S.check_writer_options``, the function the writers call), so a write it would refuse
-    leaves the old series whole. Best effort: a failure here
-    leaves the writer to clear it all, one file at a time.
+) -> Optional[int]:
+    """Clear the series an overwrite replaces, on the cluster, when it has many steps (see ``_PARALLEL_CLEAR_MIN``);
+    returns how many entries it removed, or None when it left the clear to the writer (a small series). It removes only
+    what the record named when it looked, plus old orphans (``S.clear_root``), so a step another machine publishes
+    meanwhile stays. The options the writer checks first are checked here first (``S.check_writer_options``, the
+    function the writers call), so a write it would refuse leaves the old series whole. A failure of the cluster job
+    leaves the removal to this process, one file at a time.
     """
     from databricks.labs.gbx.ds._listing import to_local_path
     from databricks.labs.gbx.tiles import _series as S
@@ -312,46 +307,47 @@ def _clear_old_steps(
     root = to_local_path(path).rstrip("/")
     names = _old_steps(root, layout)
     if len(names) < _PARALLEL_CLEAR_MIN:
-        return 0
+        return None
     # the writer's own refusals, before a step is removed: a write it would refuse raises here and leaves the series whole
     S.check_writer_options(
         "pmtiles" if layout == "pmtiles" else "folder",
         {k.lower(): v for k, v in opts.items()},
         kind,
     )
-    try:
-        folder = layout != "pmtiles"
-        parts = max(1, min(C.spread_cap(spark), len(names) // 50))
 
-        def remove(batches):
-            import shutil
+    def remove(where: str, planned: List[str]) -> int:
+        try:
+            parts = max(1, min(C.spread_cap(spark), len(planned) // 50))
 
-            import pyarrow as pa
+            def work(batches):
+                import pyarrow as pa
 
-            # one remove after another in a task: a pool of 16 in each task gave no gain on a Volume (it answers a
-            # directory of thousands of entries at about the same rate whatever the number of calls in flight)
-            for batch in batches:
-                gone = 0
-                for name in batch.column(0).to_pylist():
-                    target = os.path.join(root, name)
-                    try:
-                        shutil.rmtree(target) if folder else os.remove(target)
-                        gone += 1
-                    except FileNotFoundError:
-                        pass
-                yield pa.RecordBatch.from_pydict({"gone": [gone]})
+                from databricks.labs.gbx.tiles import _series as WS
 
-        from databricks.labs.gbx import progress
+                # one remove after another in a task: a pool of 16 in each task gave no gain on a Volume (it answers a
+                # directory of thousands of entries at about the same rate whatever the number of calls in flight)
+                for batch in batches:
+                    yield pa.RecordBatch.from_pydict(
+                        {
+                            "gone": [
+                                WS._remove_entries(where, batch.column(0).to_pylist())
+                            ]
+                        }
+                    )
 
-        frame = spark.createDataFrame([(n,) for n in names], "name string")
-        with progress.step(
-            f"Clearing the {len(names):,} steps of the old series", beat=30
-        ) as st:
-            rows = frame.repartition(parts).mapInArrow(remove, "gone long").collect()
-            st.note(f"{sum(r['gone'] for r in rows):,} removed")
-        return sum(r["gone"] for r in rows)
-    except Exception:  # noqa: BLE001 - the writer clears the root itself
-        return 0
+            from databricks.labs.gbx import progress
+
+            frame = spark.createDataFrame([(n,) for n in planned], "name string")
+            with progress.step(
+                f"Clearing the {len(planned):,} steps of the old series", beat=30
+            ) as st:
+                rows = frame.repartition(parts).mapInArrow(work, "gone long").collect()
+                st.note(f"{sum(r['gone'] for r in rows):,} removed")
+            return sum(r["gone"] for r in rows)
+        except Exception:  # noqa: BLE001 - this process removes them instead
+            return S._remove_entries(where, planned)
+
+    return S.clear_root(root, remove)
 
 
 def _write_series(
@@ -370,7 +366,11 @@ def _write_series(
 
     manager.register_sources(spark, only=[writer_format])
     if mode == "overwrite" and kind is not None:
-        _clear_old_steps(spark, path, layout, opts, kind)
+        if _clear_old_steps(spark, path, layout, opts, kind) is not None:
+            opts = {
+                **opts,
+                "clearedFirst": "true",
+            }  # the writer must not clear what the job left
     writer = frame.write.format(writer_format).mode(mode)
     for key, value in opts.items():
         writer = writer.option(key, str(value))

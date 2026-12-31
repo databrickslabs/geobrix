@@ -609,7 +609,14 @@ class PMTilesSeriesWriter(DataSourceWriter):
                 time_format=self.time_format,
                 unit=self.unit,
             )
-        if S.prepare_root(self.root, overwrite) is None:
+        if (
+            S.prepare_root(
+                self.root,
+                overwrite,
+                str(opts.get("clearedfirst", "")).lower() == "true",
+            )
+            is None
+        ):
             S.begin(
                 self.root,
                 "pmtiles",

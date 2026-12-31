@@ -139,7 +139,7 @@ The `pmtiles_gbx` and `xyz_gbx` writers take a frame of `z`, `x`, `y`, `bytes` a
 | `catalog` | `stac` writes `collection.json` and `items.json`. The default is `none` |
 | `metadata` | A JSON object: `name`, `description`, `attribution`, `vector_layers` |
 
-A PMTiles series is one archive for each step, so `shardZoom` must be 0. `mode` is `append` or `overwrite`. An `overwrite` clears the old series first and then writes the new one, so until the new steps are published a reader finds an empty root, then a part of the new series: it is not a swap. Overwrite when no one is reading, or write to a new root and move the readers to it. A killed overwrite leaves an empty or partly written root, and a rerun writes it again. A repeated `(time, z, x, y)` of a raster tile is refused with a `Fix:`. Make one mosaic for each step, for example with `mint_vrt`.
+A PMTiles series is one archive for each step, so `shardZoom` must be 0. `mode` is `append` or `overwrite`. An `overwrite` clears the old series first and then writes the new one, so until the new steps are published a reader finds an empty root, then a part of the new series: it is not a swap. Overwrite when no one is reading, or write to a new root and move the readers to it. The clear deletes the steps the series named when the overwrite began, and step files that no version names only when they are over a day old, so a step another write publishes meanwhile stays; files that are no steps are never touched. A killed overwrite leaves an empty or partly written root, and a rerun writes it again. A repeated `(time, z, x, y)` of a raster tile is refused with a `Fix:`. Make one mosaic for each step, for example with `mint_vrt`.
 
 ### One pyramid for each step in SQL
 

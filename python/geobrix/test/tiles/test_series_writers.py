@@ -2581,3 +2581,105 @@ def test_an_overwrite_clears_the_old_series_before_it_writes_the_new_one(tmp_pat
     assert _on_disk(root) == []  # cleared before any new step is written
     w.commit([w.write(iter(steps([5, 6])))])
     assert _on_disk(root) == _published(root) == ["20260601T05Z", "20260601T06Z"]
+
+
+# ---- an overwrite clears only what the old record names ----
+
+
+def _pm_over(root, **opts):
+    from databricks.labs.gbx.ds.pmtiles import PMTilesSeriesWriter
+
+    return PMTilesSeriesWriter(
+        str(root),
+        {"timeCol": "t", "timeUnit": "hour", "stepsWhole": "true", **opts},
+        True,
+        SCHEMA,
+    )
+
+
+def _folders(root):
+    return sorted(
+        n for n in os.listdir(root) if n.startswith("2026") and (root / n).is_dir()
+    )
+
+
+def _xyz_over(root):
+    from databricks.labs.gbx.ds.xyz import XyzSeriesWriter
+
+    return XyzSeriesWriter(str(root), {"timeCol": "t", "period": "PT1H"}, True, SCHEMA)
+
+
+def _publish_during_the_clear(monkeypatch, make_writer, root, hours):
+    """Run ``make_writer`` (the overwrite's clear) and, between its look at the old series and its deletes, let another
+    writer publish the steps ``hours`` to the same root."""
+    real = S._remove_entries
+    done = []
+
+    def remove(r, names):
+        if not done:
+            done.append(1)
+            other = make_writer(root)
+            other.commit([other.write(iter(steps(hours)))])
+        return real(r, names)
+
+    monkeypatch.setattr(S, "_remove_entries", remove)
+
+
+def test_a_step_published_while_an_overwrite_clears_survives_it(tmp_path, monkeypatch):
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1, 2])))])
+    _publish_during_the_clear(monkeypatch, _whole, root, [7])
+    w = _pm_over(root)  # clears: the old three go, the new one stays
+    monkeypatch.undo()
+    assert _on_disk(root) == ["20260601T07Z"]
+    assert "20260601T07Z" in S.recorded_steps(str(root))  # its record entry stays
+    w.commit([w.write(iter(steps([5])))])
+    assert _on_disk(root) == _published(root) == ["20260601T05Z", "20260601T07Z"]
+    assert sorted(S.recorded_steps(str(root))) == ["20260601T05Z", "20260601T07Z"]
+
+
+def test_a_folder_step_published_while_an_overwrite_clears_survives_it(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "f"
+    first = _xyz_writer(root)
+    first.commit([first.write(iter(steps([0, 1, 2])))])
+    _publish_during_the_clear(monkeypatch, _xyz_writer, root, [7])
+    w = _xyz_over(root)
+    monkeypatch.undo()
+    assert _folders(root) == ["20260601T07Z"]
+    assert "20260601T07Z" in S.recorded_steps(str(root))
+    w.commit([w.write(iter(steps([5])))])
+    assert _folders(root) == ["20260601T05Z", "20260601T07Z"]
+    assert sorted(S.recorded_steps(str(root))) == ["20260601T05Z", "20260601T07Z"]
+
+
+def test_an_overwrite_deletes_old_orphans_and_keeps_young_ones(tmp_path):
+    """A step file the record does not name is kept unless it is older than a day: it may be another machine's step that
+    is still being written. A file that is no step is never touched."""
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1])))])
+    (root / "20260601T08Z.pmtiles").write_bytes(b"young")
+    old = root / "20260601T09Z.pmtiles"
+    old.write_bytes(b"old")
+    then = time.time() - S.ORPHAN_AGE - 60
+    os.utime(old, (then, then))
+    (root / "notes.txt").write_text("mine")
+    _pm_over(root)
+    assert _on_disk(root) == ["20260601T08Z"]
+    assert (root / "notes.txt").read_text() == "mine"
+    assert not (
+        root / "series.json"
+    ).exists()  # the old root document went with the old series
+
+
+def test_an_overwrite_never_removes_the_other_files_of_a_foreign_folder(tmp_path):
+    root = tmp_path / "s"
+    root.mkdir()
+    for i in range(3):
+        (root / f"20260601T0{i}Z.pmtiles").write_bytes(b"x")
+    with pytest.raises(Exception, match="Fix"):
+        _pm_over(root)
+    assert len(list(root.glob("*.pmtiles"))) == 3

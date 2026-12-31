@@ -549,7 +549,9 @@ class XyzSeriesWriter(DataSourceWriter):
                 scheme=self.scheme,
                 unit=unit,
             )
-        marker = S.prepare_root(self.root, overwrite)
+        marker = S.prepare_root(
+            self.root, overwrite, str(opts.get("clearedfirst", "")).lower() == "true"
+        )
         self.s = S.settings_for(
             self.root,
             "folder",

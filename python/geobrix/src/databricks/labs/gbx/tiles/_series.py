@@ -1707,10 +1707,13 @@ def begin(
         )  # fmt: skip
 
 
-def prepare_root(root: str, overwrite: bool) -> Optional[dict]:
-    """The root of a series write, ready for tasks: an overwrite clears a series root; a folder that is not a series root
-    is refused; the folder exists. Returns the marker (None for a new root)."""
-    if overwrite:
+def prepare_root(root: str, overwrite: bool, cleared: bool = False) -> Optional[dict]:
+    """The root of a series write, ready for tasks: an overwrite clears a series root (unless the caller already did:
+    ``cleared``); a folder that is not a series root is refused; the folder exists. Returns the marker (None for a new
+    root)."""
+    if cleared:
+        pass
+    elif overwrite:
         clear_root(root)
     elif os.path.isdir(root) and os.listdir(root) and read_marker(root) is None:
         raise _refuse(
@@ -1799,16 +1802,103 @@ def end_unfinished(root: str) -> None:
         os.remove(os.path.join(root, MARKER))
 
 
-def clear_root(root: str) -> None:
-    """Empty a series root for an overwrite; refuses a non-empty folder that is not a series root."""
-    if not os.path.isdir(root) or not os.listdir(root):
-        return
+def clear_plan(root: str) -> Tuple[List[str], "_Record"]:
+    """What an overwrite clears at ``root``, from one listing and one read of the record: ``(entry names, the record)``.
+
+    Only step entries go: those the record names, and unrecorded ones older than ``ORPHAN_AGE`` (a younger one may be a
+    step another machine is writing, or has just published). A name that is no step (a file of someone else's, a link, a
+    dot file) stays. A step another write publishes after this read is not in the plan, so the clear never touches it.
+    """
+    entries = list(os.scandir(root))
+    rec = _record(root)
+    layout = (read_marker(root) or {}).get("layout")
+    now = time.time()
+    names: List[str] = []
+    for e in entries:
+        n = e.name
+        if n.startswith(".") or n in _OWN_FILES:
+            continue
+        file_step = n.endswith(".pmtiles")
+        if file_step and layout == "folder":
+            continue
+        if not file_step and (
+            layout == "pmtiles" or not e.is_dir(follow_symlinks=False)
+        ):
+            continue  # no step of this layout (a folder step is a real folder: a link is not followed)
+        tok = n[: -len(".pmtiles")] if file_step else n
+        if not safe_token(tok):
+            continue
+        if tok in rec.steps:
+            names.append(n)
+            continue
+        try:
+            young = now - e.stat(follow_symlinks=False).st_mtime < ORPHAN_AGE
+        except OSError:
+            continue
+        if not young:
+            names.append(n)
+    return sorted(names), rec
+
+
+def _remove_entries(root: str, names: List[str]) -> int:
+    """Remove the step entries ``names`` under ``root``, one call each (a PMTiles file is one ``remove``; a folder step is
+    removed with its tiles). One already gone is no error. Returns how many it removed.
+    """
+    gone = 0
+    for name in names:
+        target = os.path.join(root, name)
+        try:
+            if name.endswith(".pmtiles"):
+                os.remove(target)
+            else:
+                shutil.rmtree(target)
+            gone += 1
+        except FileNotFoundError:
+            pass
+    return gone
+
+
+def clear_root(
+    root: str,
+    remove: Any = None,
+    plan: Optional[Tuple[List[str], "_Record"]] = None,
+) -> int:
+    """Clear a series root for an overwrite; refuses a non-empty folder that is not a series root. Returns how many step
+    entries it removed.
+
+    It removes only what ``clear_plan`` names (the steps the record held when it looked, and old orphans), never the whole
+    folder, then writes a record version that drops those steps (so the record agrees with the folder), and removes the
+    root's own documents and marker: the new series is written under its own settings. A step another write publishes
+    meanwhile stays, in the folder and the record (the versions merge). ``remove(root, names)`` removes the entries (the
+    cluster does it for a big series); ``plan`` is the ``clear_plan`` the caller already made.
+    """
+    if not os.path.isdir(root):
+        return 0
+    if plan is None and next(os.scandir(root), None) is None:
+        return 0
     if not os.path.isfile(os.path.join(root, MARKER)):
         raise _refuse(
             f"{root} is not empty and not a GeoBrix tile series",
             "write to an empty or new folder",
         )
-    shutil.rmtree(root)
+    names, rec = plan if plan is not None else clear_plan(root)
+    removed = (remove or _remove_entries)(root, names)
+    if rec.steps:
+        _write_version(
+            root,
+            rec.heads,
+            {},
+            rec.retain,
+            rec.retain_n,
+            sorted(rec.steps),
+            rec.retain_by,
+        )
+        _drop_versions(root, rec.heads + rec.merged)
+    for n in sorted(_OWN_FILES - {MARKER}) + [
+        MARKER
+    ]:  # the marker last: a kill leaves a root that is still a series
+        _remove_quietly(os.path.join(root, n))
+    return removed
 
 
 def _version() -> str:

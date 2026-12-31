@@ -1205,3 +1205,15 @@ def unique_table(prefix):
     import uuid
 
     return f"default.{prefix}_{uuid.uuid4().hex[:8]}"
+
+
+def registered_v2_table(spark, drop, tmp_path):
+    """The manifest table of a registered Zarr v2 store (a vendor store with consolidated metadata, read-only)."""
+    from databricks.labs.gbx.zarr import gbx_zarr_register
+    from databricks.labs.gbx.zarr._testing import make_era5_like
+
+    store = make_era5_like(tmp_path / "vendor.zarr", zarr_format=2)
+    table = unique_table("gbx_zarr_reg_v2")
+    drop(table)
+    gbx_zarr_register(spark, str(store), table)
+    return table

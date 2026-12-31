@@ -1,4 +1,4 @@
-"""``gbx_zarr_export``: a store version as a plain Zarr copy, a reference file or a publish.
+"""``gbx_zarr_export``: a store version as a plain Zarr copy, a reference file, a zip snapshot or a publish.
 
 **copy** writes the version at canonical keys, in the store's own format (a copy of a Zarr v2
 store is v2, of a v3 store is v3), so any tool that reads that format opens it with no GeoBrix
@@ -28,6 +28,13 @@ pins the version, but vacuum can delete the pack files it points at: tag the ver
 (``gbx_zarr_tag``) to keep them. The reference is JSON only (Parquet references do not
 support Zarr v3, measured), at about 100 bytes per object: a million shards make a file of
 about 100 MB. A reader needs fsspec 2024.12.0 or later (see ``gbx_zarr_export``).
+
+**zip** (since 0.6.2) writes the version, or a plain store such as a pyramid, as one ``.zip`` file: the
+objects at canonical keys, stored (Zarr chunks are compressed already), the documents with the consolidated
+metadata in the root ``zarr.json``, which is the last entry. It is written by the driver as one sequential
+stream with no seek (data descriptors, Zip64 where an entry is near 4 GiB) while a thread pool reads the
+objects ahead, and a failure removes the partial file. ``zarr`` (``ZipStore``) and GDAL (``/vsizip/``) open it
+in place.
 
 **publish** is ``gbx_zarr_sync.publish``.
 """
@@ -80,7 +87,7 @@ from databricks.labs.gbx.zarr.errors import ZarrError, ZarrStoreDrift, ZarrUnsup
 
 __all__ = ["gbx_zarr_export"]
 
-_METHODS = ("copy", "reference", "publish")
+_METHODS = ("copy", "reference", "publish", "zip")
 _TASK_BYTES = 512 << 20  # bytes of shards one task copies (parallelism, not memory)
 _MAX_TASKS = 512  # the same ceiling as the sampler's stage
 _COLUMNS = [
@@ -107,12 +114,14 @@ def _check_arguments(source, to, method, version_as_of, access, geozarr=None) ->
     if method not in _METHODS:
         raise ValueError(
             f"method must be one of {_METHODS}, got {method!r}. "
-            "Fix: pass 'copy', 'reference' or 'publish'."
+            "Fix: pass 'copy', 'reference', 'publish' or 'zip'."
         )
-    if classify_source(source) != "table":
+    if classify_source(source) != "table" and method != "zip":
         raise ValueError(
-            f"source must be the manifest table of a store, not the path {source!r}. "
-            "Fix: register the store with gbx_zarr_register and export its table."
+            f"source must be the manifest table of a store, not the path {source!r} (only "
+            "method='zip' takes a path; a copy of a path is not offered). "
+            "Fix: register the store with gbx_zarr_register and export its table, or use "
+            "method='zip' to snapshot the path."
         )
     if geozarr is True and method in ("reference", "publish"):
         raise ValueError(
@@ -136,7 +145,7 @@ def _check_arguments(source, to, method, version_as_of, access, geozarr=None) ->
     if not isinstance(to, str) or not to.strip():
         raise ValueError(
             f"method={method!r} needs a target: a directory for 'copy', a .json path "
-            "for 'reference'. Fix: pass to=<path>."
+            "for 'reference', a .zip path for 'zip'. Fix: pass to=<path>."
         )
     if method == "reference":
         if not to.lower().endswith(".json"):
@@ -145,6 +154,11 @@ def _check_arguments(source, to, method, version_as_of, access, geozarr=None) ->
                 f".json, got {to!r}; Parquet references do not support Zarr v3. "
                 "Fix: pass a path ending in .json."
             )
+    if method == "zip" and not to.lower().endswith(".zip"):
+        raise ValueError(
+            "to must end in .zip for method='zip'. "
+            "Fix: pass a path such as /Volumes/.../snapshot.zip."
+        )
 
 
 # Paths every node of a cluster mounts: a Unity Catalog Volume, and DBFS through its mount.
@@ -189,6 +203,13 @@ def _check_copy_target(path: str, to: str) -> None:
         raise ValueError(
             f"{to} is not empty, and a copy must not mix into other files. "
             "Fix: pass a directory that does not exist yet, or an empty one."
+        )
+
+
+def _check_zip_target(path: str, to: str) -> None:
+    if os.path.exists(path):
+        raise ValueError(
+            f"{to} exists. Fix: pass a new path; a snapshot is never overwritten."
         )
 
 
@@ -623,6 +644,27 @@ def _reference(
     _atomic_write(to_path, [payload.encode()], write_id)
 
 
+def _open_version(spark, source: str, version_as_of):
+    """``(props, src)`` of the manifest table ``source`` at the pinned version: the table must be a store
+    GeoBrix keeps files for, and a version that is gone raises before anything is written.
+    """
+    props = M.read_props(spark, source, need_file=True)
+    require_geobrix_files(source, props.file_mode, "export")
+    return props, _open_table(spark, source, version_as_of, None)
+
+
+def _version_units(spark, source: str, props, src) -> list[dict]:
+    """The objects of the version ``src`` is pinned to (``_units``), their files checked."""
+    label = src.snap.version if src.snap.tag is None else f"tag:{src.snap.tag}"
+    rows = M.read_rows(spark, src.snap, kinds=["shard", "chunk"])
+    known = pa.array(sorted({*src.arrays, *src.unsupported}), pa.string())
+    rows = rows.filter(pc.is_in(rows.column("array"), value_set=known))
+    _require_files(
+        rows.select(["file", "origin", "identity"]), props, source, label, verb="export"
+    )
+    return _units(rows)
+
+
 def _geozarr_attributes(src, geozarr) -> dict[str, dict]:
     """The GeoZarr attributes of each gridded array of the Zarr v3 store ``src`` (path -> attributes), from the
     coordinate values it holds (small 1-D reads). A Zarr v2 store has none (``geozarr=True`` refuses it).
@@ -640,6 +682,162 @@ def _geozarr_attributes(src, geozarr) -> dict[str, dict]:
     geo, skipped = geo_for(src.metas, _read_coordinates(src, paths))
     require_all(geozarr, skipped)
     return geo
+
+
+# --- the zip snapshot -------------------------------------------------------------------
+
+_DOC_NAMES = frozenset({"zarr.json", ".zarray", ".zgroup", ".zattrs", ".zmetadata"})
+_ZIP_THREADS = 8
+
+
+def _entry_name(array: str, key: str) -> str:
+    """The canonical key of an object in the zip (``<array>/<key>``); a key that leaves the store is refused."""
+    _object_path("", array, key)
+    return "/".join(p for p in (*array.split("/"), *key.split("/")) if p)
+
+
+def _checked(parts, expected: int, name: str):
+    """``parts`` as they come, then a ``ZarrError`` if they were not ``expected`` bytes in all."""
+    n = 0
+    for part in parts:
+        n += len(part)
+        yield part
+    if n != expected:
+        raise ZarrError(
+            f"the object {name} read {n} bytes of the {expected} the manifest records",
+            fix="run gbx_zarr_sync if the store changed outside GeoBrix, then export again to a new path",
+        )
+
+
+def _table_entries(src, units: list[dict], stores: list) -> list[tuple]:
+    """``(name, reader)`` for each object of a table's version, in key order. A shard made of chunk rows is
+    assembled (without decoding) as it is written; ``stores`` collects the stores to close afterwards.
+    """
+    from databricks.labs.gbx.zarr import _zip
+
+    reader = FuseRangeReader(
+        to_local_path(src.root),
+        base_root=to_local_path(src.base_root) if src.base_root else None,
+    )
+    held: dict[str, ManifestStore] = {}
+    for array in sorted({u["array"] for u in units if u["how"] == "assemble"}):
+        rows = [
+            {**r, "array": array}
+            for u in units
+            if u["how"] == "assemble" and u["array"] == array
+            for r in u["rows"]
+        ]
+        held[array] = ManifestStore({}, rows, reader, {array: src.arrays[array]})
+        stores.append(held[array])
+    out = []
+    for u in units:
+        name = _entry_name(u["array"], u["key"])
+        if u["how"] == "copy":
+            row = u["rows"][0]
+
+            def parts(row=row, name=name):
+                return _checked(_windows(reader, row), int(row["length"]), name)
+
+        else:
+            store = held[u["array"]]
+            shard = store._virtual_shard(name) if name in store._shards else None
+            if shard is None or not any(r for r in shard.chunks.values()):
+                continue  # nothing is left of the shard: no object
+
+            def parts(shard=shard):
+                return _stream(shard, reader)
+
+        if u["size"] <= _zip.INLINE:
+            out.append((name, lambda parts=parts: b"".join(parts())))
+        else:
+            out.append((name, _zip.Streamed(u["size"], parts)))
+    return out
+
+
+def _plain_entries(root: str):
+    """``(name, reader)`` for each object file of the plain store at ``root`` in key order, as a generator (a
+    file is looked at as it is written). The documents are the zip's own, and a name that starts with a dot
+    (a scratch directory, a lock) is not part of the store."""
+    from databricks.labs.gbx.zarr import _zip
+
+    keys = []
+    for folder, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for name in names:
+            if name not in _DOC_NAMES and not name.startswith("."):
+                rel = os.path.relpath(os.path.join(folder, name), root)
+                keys.append(rel.replace(os.sep, "/"))
+    for key in sorted(keys):
+        yield key, _zip.local_entry(os.path.join(root, *key.split("/")))
+
+
+def _document_entries(docs: dict[str, bytes]) -> list[tuple]:
+    """The documents as entries: each node's, then the root's last (the document that makes the root a group
+    the very last, as in a copy), so a reader that finds it finds the objects."""
+    nested = sorted(k for k in docs if "/" in k)
+    roots = sorted(
+        (k for k in docs if "/" not in k),
+        key=lambda k: (k in ("zarr.json", ".zgroup"), k),
+    )
+    return [(k, lambda raw=docs[k]: raw) for k in [*nested, *roots]]
+
+
+def _zip_export(spark, source: str, to: str, path: str, version_as_of, geozarr) -> dict:
+    """``method="zip"``: the entries are listed and the documents made before the file is opened, so a refusal
+    leaves nothing behind; an error while writing removes the partial file."""
+    import itertools
+
+    from databricks.labs.gbx.zarr import _zip
+    from databricks.labs.gbx.zarr._read import _open_source, store_documents
+
+    stores: list = []
+    try:
+        if classify_source(source) == "table":
+            props, src = _open_version(spark, source, version_as_of)
+            units = _version_units(spark, source, props, src)
+            blocked = sorted(
+                {u["array"] for u in units if u["how"] == "assemble"} - set(src.arrays)
+            )
+            if blocked:
+                raise ZarrUnsupported(
+                    f"array {blocked[0]!r} cannot be exported: {src.unsupported[blocked[0]]}, and "
+                    "its shards are made of chunk rows that would have to be assembled",
+                    fix="convert the array to a numeric dtype, or export a version where its "
+                    "shards are whole",
+                )
+            geo = _geozarr_attributes(src, geozarr)
+            docs = _documents(src.metas, geo)
+            objects = iter(_table_entries(src, units, stores))
+        else:
+            src = _open_source(spark, source, "path", version_as_of, None)
+            geo = _geozarr_attributes(src, geozarr)
+            docs = _documents(store_documents(dict(src.metas)), geo)
+            objects = _plain_entries(src.root)
+        entries = itertools.chain(objects, _document_entries(docs))
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        try:
+            entries_n, size = _zip.write_zip(path, entries, threads=_ZIP_THREADS)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+            raise
+    finally:
+        for store in stores:
+            store.close()
+    return {"path": to, "entries": entries_n, "bytes": size}
+
+
+@overload
+def gbx_zarr_export(
+    spark,
+    source: str,
+    to: str,
+    *,
+    method: Literal["zip"],
+    version_as_of=None,
+    access: str = "auto",
+    geozarr: bool | None = None,
+) -> dict: ...
 
 
 @overload
@@ -677,10 +875,11 @@ def gbx_zarr_export(
     version_as_of=None,
     access: str = "auto",
     geozarr: bool | None = None,
-) -> str | int:
+) -> str | int | dict:
     """Export a version of the store whose manifest table is ``source``.
 
-    Returns the path ``to`` (a ``str``) for ``method="copy"`` and ``"reference"``, and the
+    Returns the path ``to`` (a ``str``) for ``method="copy"`` and ``"reference"``, a ``dict`` for
+    ``"zip"`` (``path``, ``entries`` and ``bytes``), and the
     version of the base store's new commit (an ``int``, as ``gbx_zarr_write`` and the other
     maintenance calls return a version) for ``"publish"``, which has no ``to``.
 
@@ -728,7 +927,24 @@ def gbx_zarr_export(
     latest). A version that vacuum removed, or whose files are gone, raises
     ``ZarrVersionUnavailable`` before anything is written.
 
-    **GeoZarr (since 0.6.2).** A ``method="copy"`` of a Zarr v3 store carries GeoZarr 1.0
+    ``method="zip"`` (since 0.6.2) writes one ``.zip`` snapshot ``to`` (it must end in ``.zip`` and must
+    not exist: ``ValueError``, a snapshot is never overwritten). ``source`` is the manifest table of a store
+    (pinned by ``version_as_of``, with the GeoZarr attributes of a copy) or, for ``zip`` only, the path of a
+    plain Zarr store, a pyramid for instance (a plain store has no versions). Every object is an entry at its
+    canonical key, stored without compression (chunks are compressed already); the documents follow, with the
+    consolidated metadata in the root ``zarr.json``, which is the last entry. ``zarr.storage.ZipStore`` opens
+    the file, and GDAL opens it as ``ZARR:"/vsizip/<to>"``, in place; a snapshot of one file is a single value
+    to share, to keep as a row of a ``FILE`` table or to put on a Volume. It returns
+    ``{"path": to, "entries": n, "bytes": b}`` (``bytes`` is the content, before the zip's own headers).
+    The driver writes the file as one sequential stream with no seek, so it suits a Volume, and a thread
+    pool reads the next objects while one is written; the speed is that of one writer, not of the cluster.
+    A failure, or ``geozarr=True`` for a Zarr v2 store (``ValueError``), leaves no file. **On a SQL
+    warehouse:** export is a notebook or job step, like every build; a warehouse cannot run it, and it cannot
+    read the bytes of the zip. A warehouse sees only tables, so list the snapshots in a table (one row each,
+    the ``to`` path as a column, or the ``.zip`` as a ``FILE`` column where the workspace has that type) and
+    query that table; the path or the file's metadata is visible there, the content is not.
+
+    **GeoZarr (since 0.6.2).** A ``method="copy"`` or ``"zip"`` of a Zarr v3 store carries GeoZarr 1.0
     ``proj:`` and ``spatial:`` attributes on each gridded array (two spatial dimensions on a
     regular grid), merged into the copy's array documents and its consolidated metadata, so
     GDAL 3.13, QGIS and the GeoZarr web clients find the CRS and the grid. The store's own
@@ -741,14 +957,15 @@ def gbx_zarr_export(
     if method == "publish":
         return publish(spark, source)
     path = to_local_path(to)
+    if method == "zip":
+        _check_zip_target(path, to)
+        return _zip_export(spark, source, to, path, version_as_of, geozarr)
     if method == "copy":
         _check_shared_target(spark, path, to)
         _check_copy_target(path, to)
     else:
         _check_reference_target(path, to)
-    props = M.read_props(spark, source, need_file=True)
-    require_geobrix_files(source, props.file_mode, "export")
-    src = _open_table(spark, source, version_as_of, None)
+    props, src = _open_version(spark, source, version_as_of)
     reach = FUSE
     if method == "reference" and access == "direct":
         # the cloud location of each file comes from Unity Catalog (nothing is read here)
@@ -759,14 +976,7 @@ def gbx_zarr_export(
             operation="READ_VOLUME",
             also=[src.base_root] if src.base_root else [],
         )
-    label = src.snap.version if src.snap.tag is None else f"tag:{src.snap.tag}"
-    rows = M.read_rows(spark, src.snap, kinds=["shard", "chunk"])
-    known = pa.array(sorted({*src.arrays, *src.unsupported}), pa.string())
-    rows = rows.filter(pc.is_in(rows.column("array"), value_set=known))
-    _require_files(
-        rows.select(["file", "origin", "identity"]), props, source, label, verb="export"
-    )
-    units = _units(rows)
+    units = _version_units(spark, source, props, src)
     geo = _geozarr_attributes(src, geozarr) if method == "copy" else {}
     docs = _documents(src.metas, geo)
     write_id = uuid.uuid4().hex  # the temp-name token of the files this export writes

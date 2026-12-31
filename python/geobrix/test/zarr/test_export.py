@@ -320,7 +320,7 @@ def test_copy_target_must_be_empty(spark_delta, drop, tmp_path, monkeypatch):
     # arguments are checked before any store is read
     for kwargs, match in [
         ({"to": None}, "needs a target"),
-        ({"to": str(tmp_path / "x"), "method": "zip"}, "method must be"),
+        ({"to": str(tmp_path / "x"), "method": "tar"}, "method must be"),
         ({"to": str(tmp_path / "x"), "access": "fuse"}, "access"),
         ({"to": str(tmp_path / "x"), "source": "/Volumes/c/s/v/store.zarr"}, "table"),
     ]:

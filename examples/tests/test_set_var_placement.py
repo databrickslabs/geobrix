@@ -158,3 +158,12 @@ def test_a_set_var_name_that_is_read_but_not_assigned_warns_and_one_no_notebook_
     read = _write(tmp_path, "read.ipynb", _nb(("code", "T = globals().get(\"T\", 'a')")))
     error, warnings = rns._set_var_problem(["T='b'"], [read], [])
     assert error is None and warnings == [], "a name the notebook assigns as T = globals().get(...) is an assignment: no warning"
+
+
+def test_two_plain_names_assigned_in_different_cells_each_go_after_their_own_cell():
+    dep = _nb(("code", "catalog_name = 'demo'"), ("code", "used = catalog_name"), ("code", "persist = 'skip'"), ("code", "after = persist"))
+    out, idx = _run(dep, ["catalog_name='real'", "persist='rewrite'"], only_assigned=True)
+    assert idx == [1, 4], "catalog_name right after its cell, before the cell that uses it; persist after its own cell"
+    ns = _exec(out)
+    assert ns["used"] == "real", "a name set later in the config does not carry an earlier name past the cell that reads it"
+    assert ns["after"] == "rewrite"

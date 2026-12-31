@@ -575,8 +575,8 @@ def test_set_var_reaches_the_dep_notebook_and_the_submitted_one_as_before(monkey
     assert code == 0
     cfg = up["config_nb"]
     assert len(cfg) == 5 and "schema_name='state'" in cfg[3] and "FORCE_REBUILD" not in "".join(cfg)
-    main_nb = up["01_main"]  # schema_name is assigned only in the dep: the submitted copy gets it after %run (as before)
-    assert main_nb[2].count("FORCE_REBUILD=True") == 1
+    main_nb = up["01_main"]  # each name goes by its own cell: schema_name (assigned only in the dep) after %run, FORCE_REBUILD after its assignment
+    assert "schema_name='state'" in main_nb[1] and main_nb[2] == "FORCE_REBUILD = False" and main_nb[3].count("FORCE_REBUILD=True") == 1
     out = capsys.readouterr().out
     assert "config_nb" in out and "after cell 2" in out  # the run log says where the dep got it
 

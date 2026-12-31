@@ -532,8 +532,8 @@ def _inject_override_cell(nb_bytes: bytes, assignments: list[str], only_assigned
     if before:
         at = min(last for _, last in before)
         placed.append((at, [a for a, _ in before], f"before cell {at}"))
-    if after:
-        last_assign = max(last for _, last in after)
+    by_position = {}  # insertion cell -> assignments: each name goes by its own cell, not by the latest cell of another name
+    for a, last_assign in after:
         if only_assigned:
             insert_after = last_assign
         else:
@@ -542,7 +542,9 @@ def _inject_override_cell(nb_bytes: bytes, assignments: list[str], only_assigned
             insert_after = max(last_assign, last_run)
             if insert_after < 0:
                 insert_after = code[0] if code else -1
-        placed.append((insert_after + 1, [a for a, _ in after], f"after cell {insert_after}"))
+        by_position.setdefault(insert_after, []).append(a)
+    for insert_after, group in by_position.items():
+        placed.append((insert_after + 1, group, f"after cell {insert_after}"))
     for at, group, label in sorted(placed, key=lambda t: -t[0]):  # the later position first, so the earlier one stays valid
         body = ["# --- validation override (injected by runner; NOT in the committed notebook) ---\n"]
         body += [f"{a}\n" for a in group]

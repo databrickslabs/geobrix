@@ -988,6 +988,10 @@ def gbx_zarr_export(
         return publish(spark, source)
     path = to_local_path(to)
     if method == "zip":
+        from databricks.labs.gbx.zarr._register import _local_root
+
+        # the same normalisation as the source: /dbfs/Volumes/x is /Volumes/x, so the self-listing check sees it
+        path = _local_root(to)
         _check_zip_target(path, to)
         return _zip_export(spark, source, to, path, version_as_of, geozarr)
     if method == "copy":

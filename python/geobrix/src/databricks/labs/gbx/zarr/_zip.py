@@ -125,7 +125,7 @@ def write_zip(
     if isinstance(to, (str, os.PathLike)):
         with open(to, "xb") as f:
             return write_zip(f, entries, threads=threads)
-    if to.seekable():
+    if getattr(to, "seekable", lambda: False)():
         to = _Sequential(to)
     n = size = 0
     window = _window(threads)

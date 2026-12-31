@@ -236,8 +236,11 @@ def test_zip64_between_two_and_four_gib(tmp_path):
     )
 
 
-def test_a_streamed_entry_is_zip64_in_a_real_file_whatever_its_estimate(tmp_path):
-    """Cheap end to end over a real file: an entry that says 3 GiB and holds 5 bytes, read by zipfile and GDAL."""
+def test_a_streamed_entry_with_a_3_gib_estimate_is_zip64_in_a_real_file(tmp_path):
+    """Cheap end to end over a real file: one entry that says 3 GiB and holds 5 bytes, read by zipfile and GDAL.
+
+    It pins the 3 GiB estimate only (between the stdlib's 2 GiB limit and 4 GiB); the size bands are
+    ``test_zip64_between_two_and_four_gib``."""
     pytest.importorskip("osgeo")
     path = tmp_path / "z.zip"
     _zip.write_zip(
@@ -404,3 +407,48 @@ def test_a_zip_inside_the_store_it_snapshots_is_refused(spark_delta, tmp_path):
         with pytest.raises(ValueError, match="lies inside the store.*Fix:"):
             gbx_zarr_export(spark_delta, str(pyr), str(inside), method="zip")
         assert not inside.exists()
+
+
+def test_a_zip_inside_the_store_is_refused_in_the_dbfs_spelling(spark_delta):
+    """``/dbfs/Volumes/...`` is the same file as ``/Volumes/...``: the self-listing check sees through it."""
+    import shutil
+    import uuid
+
+    base = f"/Volumes/_gbx_zip_self_{uuid.uuid4().hex[:8]}"
+    try:
+        os.makedirs(base)
+    except OSError:
+        pytest.skip("/Volumes is not writable here")
+    try:
+        pyr = f"{base}/p.zarr"
+        gbx_zarr_pyramid(
+            spark_delta,
+            str(H.era5_box_store(f"{base}/s.zarr", hours=1)),
+            pyr,
+            tms="native",
+        )
+        inside = f"/dbfs{pyr}/snap.zip"
+        with pytest.raises(ValueError, match="lies inside the store.*Fix:"):
+            gbx_zarr_export(spark_delta, pyr, inside, method="zip")
+        assert not os.path.exists(f"{pyr}/snap.zip")
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def test_write_zip_takes_a_stream_with_no_seekable_method(tmp_path):
+    """A sink that only writes (no ``seekable``, no ``tell``) is a stream that cannot seek."""
+
+    class WriteOnly:
+        def __init__(self, f):
+            self.f = f
+
+        def write(self, b):
+            return self.f.write(b)
+
+        def flush(self):
+            self.f.flush()
+
+    path = tmp_path / "w.zip"
+    with open(path, "wb") as raw:
+        n, _ = _zip.write_zip(WriteOnly(raw), [("a", lambda: b"1")])
+    assert n == 1 and zipfile.ZipFile(path).read("a") == b"1"

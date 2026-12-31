@@ -36,7 +36,11 @@ _FIELDS = {
     "t_need": ("f8", np.nan), "t_first_arr": ("f8", np.nan), "t_served": ("f8", np.nan), "wait_s": ("f8", np.nan),
     "tries": ("i2", 0), "needed": ("?", False), "served": ("?", False), "arrived": ("?", False), "t_end": ("f8", np.nan),
     "trip_cap_s": ("f8", np.inf), "t_spawn": ("f8", np.nan), "tried_mask": ("i8", 0),
+    "route_ptr": ("i8", -1), "route_end": ("i8", -1), "main_ptr": ("i8", -1), "main_end": ("i8", -1),  # the arcs still to drive (a route), and the main route kept while a detour is driven
+    "dest_node": ("i8", -1), "patience_s": ("f8", np.inf), "lost": ("?", False), "t_leave": ("f8", np.nan),
+    "stretched": ("?", False), "det_s": ("f8", 0.0), "leave_node": ("i8", -1),
 }
+ROUTED = ("T3", "T4", "E4", "E5", "E6")  # long trips: each follows the shortest path of its origin and destination nodes
 
 
 class Agents:
@@ -65,7 +69,7 @@ def _hour_weights(demand):
     w = np.zeros(24)
     sub = demand[demand["tod"] != "daily"]
     if len(sub):
-        for tod, g in sub.groupby("tod"):
+        for tod, g in sub.groupby("tod", observed=True):
             pieces = TOD_HOURS[tod]
             span = sum(b - a for a, b in pieces)
             for a, b in pieces:
@@ -104,11 +108,13 @@ def spawn(demand_pdf, rng, t0=0.0, local_sample=1.0, params=None):
     """
     params = params or {}
     d = demand_pdf.reset_index(drop=True)
-    n_row = np.floor(d["trips"].to_numpy() + 1e-9).astype(np.int64)
     seg_row = d["segment"].to_numpy()
     local_row = np.isin(seg_row, LOCAL_SAMPLED)
-    if local_sample < 1.0:
-        n_row = np.where(local_row, rng.binomial(n_row, local_sample), n_row)
+    # a row holds a fractional number of trips (CMAP's flows are spread over origins, destinations and periods): it spawns
+    # the whole part and one more vehicle with the probability of the rest, so the expected number is the trips of the row
+    expect = d["trips"].to_numpy(float) * np.where(local_row & (local_sample < 1.0), local_sample, 1.0)
+    whole = np.floor(expect + 1e-9)
+    n_row = (whole + (rng.random(len(d)) < (expect - whole))).astype(np.int64)
     rows = np.repeat(np.arange(len(d)), n_row)
     n = len(rows)
     ag = Agents(n)
@@ -123,6 +129,8 @@ def spawn(demand_pdf, rng, t0=0.0, local_sample=1.0, params=None):
     ag.dest_lon[:] = d["dest_lon"].to_numpy()[rows]
     ag.dest_lat[:] = d["dest_lat"].to_numpy()[rows]
     ag.dest_exit[:] = d["dest_exit"].to_numpy()[rows]
+    if "dest_node" in d:
+        ag.dest_node[:] = d["dest_node"].to_numpy(np.int64)[rows]
     ag.status[:] = PENDING
     ag.vfac[:] = np.exp(rng.normal(0.0, 0.10, n))  # each driver's own speed against the road's
     ag.half_width_m[:] = 3.5
@@ -157,7 +165,12 @@ def spawn(demand_pdf, rng, t0=0.0, local_sample=1.0, params=None):
 
 
 class Sites:
-    """The sites of the choice set as arrays; row `i` of every array is one site."""
+    """The sites of an inventory as arrays; row `i` of every array is one site.
+
+    `site_id` is the key of the row (unique in the inventory), `out_id` the resolved site it is reported as and `tt_site` the
+    resolved site whose travel times it uses. `cap` is the places there are: a closed record has none, though a driver who reads
+    the inventory is sent to it.
+    """
 
     CLASSES = ("truck_stop", "public_parking", "ev_dc", "ev_l2")
 
@@ -165,6 +178,8 @@ class Sites:
         d = df.reset_index(drop=True)
         self.n = len(d)
         self.site_id = d["site_id"].to_numpy(np.int64)
+        self.out_id = d["out_id"].to_numpy(np.int64) if "out_id" in d else self.site_id
+        self.tt_site = d["tt_site"].to_numpy(np.int64) if "tt_site" in d else self.site_id
         self.site_class = d["site_class"].to_numpy()
         self.cls_code = np.array([self.CLASSES.index(c) for c in self.site_class], dtype=np.int8)
         self.kind = np.where(self.cls_code <= 1, TRUCK, EV).astype(np.int8)
@@ -172,8 +187,9 @@ class Sites:
         self.lat = d["lat"].to_numpy(float)
         self.site_h3_15 = d["site_h3_15"].to_numpy(np.int64)
         self.node = d["node"].to_numpy(np.int64)
-        self.known = d["known_single"].to_numpy(bool)
-        self.cap = d["capacity"].to_numpy(float).astype(np.int64)
+        self.open = d["open"].to_numpy(bool) if "open" in d else np.ones(self.n, bool)
+        self.cap_listed = d["capacity"].to_numpy(float).astype(np.int64)
+        self.cap = np.where(self.open, self.cap_listed, 0).astype(np.int64)
         self.kw = d["kw_per_port"].fillna(0.0).to_numpy(float)
         self.sess_min = d["session_min_mean"].fillna(32.8).to_numpy(float)
         self.sess_sigma = d["session_sigma"].fillna(0.6).to_numpy(float)
@@ -190,7 +206,7 @@ class Sites:
 
 
 def sites_frame(raw_sites):
-    """Keep the sites with a capacity; a site without one cannot take an agent."""
+    """The sites of an inventory: every row has a count (the inventory builder gives one to each)."""
     return raw_sites[raw_sites["capacity"].notna()].reset_index(drop=True)
 
 

@@ -60,9 +60,9 @@ def toy_inputs(truck_cap=2, ev_ports=2, n_trucks=3, n_evs=4):
             "lat": [lat[5], lat[12], lat[8], lat[16]],
             "site_h3_15": [15_000_000 + k for k in range(4)],
             "node": [int(nid[5]), int(nid[12]), int(nid[8]), int(nid[16])],
-            "known_single": [True, False, True, False],
-            "capacity": [float(truck_cap), float(truck_cap), float(ev_ports), float(ev_ports)],
-            "n_ports": [np.nan, np.nan, ev_ports, ev_ports],
+            "capacity": [truck_cap, truck_cap, ev_ports, ev_ports],
+            "open": True,
+            "basis": "stated",
             "kw_per_port": [np.nan, np.nan, 150.0, 150.0],
             "session_min_mean": [np.nan, np.nan, 32.8, 32.8],
             "session_sigma": [np.nan, np.nan, 0.6, 0.6],
@@ -72,6 +72,16 @@ def toy_inputs(truck_cap=2, ev_ports=2, n_trucks=3, n_evs=4):
             "util_peak": [np.nan, np.nan, 0.0, 0.0],
         }
     )
+    sites["out_id"] = sites["site_id"]
+    sites["tt_site"] = sites["site_id"]
+    # the single source lists site 11 twice (a duplicate record), site 21, and a closed record of the charger 22; it has never heard of site 12
+    single = sites[sites["site_id"].isin([11, 21])].copy()
+    dup = single[single["site_id"] == 11].assign(site_id=111)
+    closed = sites[sites["site_id"] == 22].assign(site_id=122, open=False)
+    single = pd.concat([single, dup, closed], ignore_index=True)
+    single["out_id"] = [11, 21, 11, 22]
+    single["tt_site"] = [11, 21, 11, 22]
+    alias = pd.DataFrame({"site_id": pd.array([], dtype="int64"), "keep_id": pd.array([], dtype="int64")})
     cells = pd.DataFrame(
         [{"mode": m, "h3_r9": 9000 + i, "node": int(nid[i])} for m in ("truck", "ev") for i in range(N)]
     )
@@ -104,6 +114,7 @@ def toy_inputs(truck_cap=2, ev_ports=2, n_trucks=3, n_evs=4):
     demand["dest_lon"] = np.where(demand["segment"].str.startswith("T"), lon[10], lon[12])
     demand["dest_lat"] = np.where(demand["segment"].str.startswith("T"), lat[10], lat[12])
     demand["dest_exit"] = False
+    demand["dest_node"] = np.where(demand["segment"].str.startswith("T"), int(nid[10]), int(nid[12]))
     weather = pd.DataFrame([{"h3_r7": 7000 + k, "hour": h, "tmp_c": 20.0, "csnow": 0.0} for k in range(2) for h in range(24)])
     return {
         "edges": edges,
@@ -112,6 +123,8 @@ def toy_inputs(truck_cap=2, ev_ports=2, n_trucks=3, n_evs=4):
         "tt": tt,
         "cells": cells,
         "sites": sites,
+        "sites_single": single,
+        "alias": alias,
         "occupancy": occupancy,
         "demand": demand,
         "weather": weather,

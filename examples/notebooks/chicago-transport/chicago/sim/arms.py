@@ -1,6 +1,7 @@
 """The five arms, which differ in the inventory an agent sees and in how it picks among the sites in reach.
 
-A0 and A1 see the sites one source lists; A2, A3 and A4 see the resolved sites. A0 and A2 are unaware: they go to the nearest
+A0 and A1 read the records of one source (its points, counts, duplicates and closed records, `inventory.single_source`);
+A2, A3 and A4 read the resolved sites. The inventory is chosen when the inputs are prepared (`run.prepare(raw, arm)`). A0 and A2 are unaware: they go to the nearest
 site and, finding it full, to the next. A1 and A3 are aware: they pick by `aware_cost` on live availability and hold a place.
 A4 is system optimal: one min-cost flow each step over the agents that need a site (OR-Tools).
 """
@@ -10,7 +11,6 @@ from . import choice
 from . import state as st
 
 ARMS = ("A0", "A1", "A2", "A3", "A4")
-RESOLVED = {"A0": False, "A1": False, "A2": True, "A3": True, "A4": True}
 AWARE = {"A0": False, "A1": True, "A2": False, "A3": True, "A4": True}
 QUEUE_SLOTS = 3  # places in the line an EV may be given by the system optimum at a site with no free port
 BIG = 10**7  # the cost of leaving an agent without a place, in hundredths of a minute
@@ -62,16 +62,28 @@ def _wait_min(sim, sites_idx):
     ev = s.kind[sites_idx] == st.EV
     line = sim.queue_len(sites_idx)
     w = 60.0 * (line + 1.0) / (ports * s.mu_h[sites_idx])
-    return np.where(free > 0, 0.0, np.where(ev, w, np.inf))
+    w = np.where(free > 0, 0.0, np.where(ev, w, np.inf))
+    return np.where(s.open[sites_idx], w, np.inf)  # a closed charger shows as offline in a live view
 
 
-def _unaware(idx, sites, sim, known_only, out):
+def _within_detour(sim, sites, idx, pos, site, t, d, detour):
+    """An EV takes a longer drive only to save more time than it costs: up to `sim.ev_detour_max_min` minutes (10) over the nearest site.
+
+    With the cost rule at divisor 3 a detour of 10 minutes is taken when it saves 30 minutes of waiting, so the bound is the
+    budget of that rule. Trucks have no bound but their hours.
+    """
+    ev = sites.kind[site] == st.EV
+    keep = ~ev | (detour <= sim.ev_detour_max_min + 1e-9)
+    return pos[keep], site[keep], t[keep], d[keep], detour[keep]
+
+
+def _unaware(idx, sites, sim, out):
     """Each agent goes to the nearest site in free flow, to its `tries`-th nearest after a full one."""
     if len(idx) == 0:
         return
     ag = sim.agents
     b_s, b_m = sim.budgets(idx)
-    pos, site, t, d = choice.candidates_flat(idx, sim.tt, sites, b_s, b_m, known_only, pidx=0)
+    pos, site, t, d = choice.candidates_flat(idx, sim.tt, sites, b_s, b_m, pidx=0)
     n = len(idx)
     cnt = np.bincount(pos, minlength=n)
     first = np.cumsum(cnt) - cnt
@@ -82,18 +94,21 @@ def _unaware(idx, sites, sim, known_only, out):
         out[int(a)] = int(s)
 
 
-def _aware(idx, sites, sim, known_only, out, rng):
+def _aware(idx, sites, sim, out, rng):
     """Cost rule on live availability, places held; contested places go to the cheapest agent and the rest choose again."""
     if len(idx) == 0:
         return
     b_s, b_m = sim.budgets(idx)
-    pos, site, t, d = choice.candidates_flat(idx, sim.tt, sites, b_s, b_m, known_only, pidx=sim.pidx)
+    pos, site, t, d = choice.candidates_flat(idx, sim.tt, sites, b_s, b_m, pidx=sim.pidx)
     if len(pos) == 0:
         return
     n = len(idx)
     tmin = np.full(n, np.inf)
     np.minimum.at(tmin, pos, t)
     detour = (t - tmin[pos]) / 60.0
+    pos, site, t, d, detour = _within_detour(sim, sites, idx, pos, site, t, d, detour)
+    if len(pos) == 0:
+        return
     div = np.broadcast_to(np.asarray(sim.divisor, dtype=float), (n,))
     left = np.ones(n, bool)
     for _ in range(6):
@@ -126,13 +141,16 @@ def _optimal(idx, sites, sim, out):
     if len(idx) == 0:
         return
     b_s, b_m = sim.budgets(idx)
-    pos, site, t, d = choice.candidates_flat(idx, sim.tt, sites, b_s, b_m, False, pidx=sim.pidx)
+    pos, site, t, d = choice.candidates_flat(idx, sim.tt, sites, b_s, b_m, pidx=sim.pidx)
     if len(pos) == 0:
         return
     n = len(idx)
     tmin = np.full(n, np.inf)
     np.minimum.at(tmin, pos, t)
     detour = (t - tmin[pos]) / 60.0
+    pos, site, t, d, detour = _within_detour(sim, sites, idx, pos, site, t, d, detour)
+    if len(pos) == 0:
+        return
     used = np.unique(site)
     free = np.maximum(sim.res.free_all()[used], 0)
     ev = sites.kind[used] == st.EV
@@ -177,10 +195,9 @@ def assign(arm, needing, sites, tt, state, rng):
     if idx.size == 0:
         return out
     aware = state.agents.aware[idx] & AWARE[arm]
-    known_only = not RESOLVED[arm]
     if arm == "A4":
         _optimal(idx[aware], sites, state, out)
     else:
-        _aware(idx[aware], sites, state, known_only, out, rng)
-    _unaware(idx[~aware], sites, state, known_only, out)
+        _aware(idx[aware], sites, state, out, rng)
+    _unaware(idx[~aware], sites, state, out)
     return out

@@ -126,7 +126,7 @@ def test_a_truck_never_enters_an_edge_that_is_closed_to_trucks():
 def test_a_vehicle_heading_for_a_target_turns_toward_it_at_a_junction():
     net = _net()
     ag = _agents(300)
-    n10 = net.node_index[110]  # node 10 lies on the far side of the ring
+    n10 = int(net.node_pos([110])[0])  # node 10 lies on the far side of the ring
     ag.tgt_x[:], ag.tgt_y[:] = net.node_x[n10], net.node_y[n10]
     rng = np.random.default_rng(7)
     for _ in range(40):
@@ -136,3 +136,39 @@ def test_a_vehicle_heading_for_a_target_turns_toward_it_at_a_junction():
     x, y = net.xy_of(ag.edge, ag.offset_m)
     d = np.hypot(x - net.node_x[n10], y - net.node_y[n10])
     assert np.median(d) < 6000.0
+
+
+def test_a_vehicle_with_a_route_drives_its_arcs_in_order_and_holds_at_the_end_of_it():
+    net = _net()
+    ag = _agents(1)
+    ag.edge[:] = 0
+    ag.route_ptr[:], ag.route_end[:] = 0, 3
+    arcs = np.array([2 * 3, 2 * 4, 2 * 5], dtype=np.int32)          # the route: edge rows 3, 4, 5 forward
+    rng = np.random.default_rng(1)
+    seen = []
+    for _ in range(40):                                              # 20 minutes at 25 m/s is 30 km, the ring is 18.8 km
+        step.advance(ag, net, None, 30.0, 0, None, rng, paths=arcs)
+        seen.append(int(ag.edge[0]))
+    assert seen[0] == 0 and 6 in seen and 8 in seen and 10 in seen
+    assert [a for a in dict.fromkeys(seen)] == [0, 6, 8, 10]         # in order, no other arc
+    assert ag.edge[0] == 10 and ag.offset_m[0] == pytest.approx(net.arc_len[10])    # held at the end of the last arc
+    assert ag.status[0] == state.DRIVING and ag.route_ptr[0] == ag.route_end[0] == 3
+
+
+def test_a_vehicle_without_a_route_still_chooses_its_turns():
+    net = _net()
+    ag = _agents(5)
+    arcs = np.array([2 * 3], dtype=np.int32)
+    rng = np.random.default_rng(2)
+    for _ in range(60):
+        step.advance(ag, net, None, 30.0, 0, None, rng, paths=arcs)
+    assert (ag.dist_m > 0).all() and (ag.status == state.DRIVING).all() and (ag.route_ptr == -1).all()
+
+
+def test_a_target_without_coordinates_does_not_stop_the_vehicles_after_it_from_starting():
+    net = _net()
+    nodes = np.arange(6) % 3
+    tx, ty = np.full(6, 1e5), np.full(6, 1e5)
+    tx[1] = ty[1] = np.nan                                  # one destination has no place: it must not poison the sums of the others
+    arc = net.first_arc(nodes, tx, ty, np.zeros(6, np.int64), np.random.default_rng(0))
+    assert (arc >= 0).all()

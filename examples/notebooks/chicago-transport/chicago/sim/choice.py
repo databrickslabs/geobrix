@@ -2,6 +2,7 @@
 from collections import namedtuple
 
 import numpy as np
+import pandas as pd
 
 from . import state as st
 
@@ -46,10 +47,15 @@ class Reservations:
 
 
 class TTTable:
-    """`tt_cell_site` as sorted arrays: for (mode, period, covered cell) the K nearest sites of each class with time and distance."""
+    """`tt_cell_site` as sorted arrays: for (mode, period, covered cell) the K nearest sites of each class with time and distance.
 
-    def __init__(self, tt, site_index):
-        t = tt[tt["site_id"].isin(list(site_index))].copy()
+    `tt_site` is, for each site of the inventory (in the order of its arrays), the resolved site whose rows it takes: a
+    record of a single source that lists one place twice has the rows of that place twice, one set for each record.
+    """
+
+    def __init__(self, tt, tt_site):
+        tt_site = np.asarray(tt_site, dtype=np.int64)
+        t = tt[tt["site_id"].isin(np.unique(tt_site))].copy()
         self.cell_ids = np.unique(tt["h3_r9"].to_numpy(np.int64))
         C = len(self.cell_ids)
         self.C = C
@@ -57,8 +63,9 @@ class TTTable:
         t["pi"] = t["period"].map({p: i for i, p in enumerate(PERIODS)}).astype(np.int64)
         t["c"] = np.searchsorted(self.cell_ids, t["h3_r9"].to_numpy(np.int64))
         t["key"] = (t["m"] * len(PERIODS) + t["pi"]) * C + t["c"]
-        t["s"] = t["site_id"].map(site_index).astype(np.int64)
-        t = t.sort_values(["key", "tt_s"], kind="stable")
+        rows = pd.DataFrame({"site_id": tt_site, "s": np.arange(len(tt_site))})
+        t = t.merge(rows, on="site_id")  # a resolved site that two records name gives rows to both
+        t = t.sort_values(["key", "tt_s", "s"], kind="stable")
         self.site = t["s"].to_numpy(np.int32)
         self.tt_s = t["tt_s"].to_numpy(np.float64)
         self.dist_m = t["dist_m"].to_numpy(np.float64)
@@ -94,11 +101,11 @@ class TT:
         return pos, tb.site[ri].astype(np.int64), tb.tt_s[ri], tb.dist_m[ri]
 
 
-def candidates_flat(agents_idx, tt, sites, budget, budget_m=None, known_only=False, pidx=None):
+def candidates_flat(agents_idx, tt, sites, budget, budget_m=None, pidx=None):
     """Feasible (agent position, site, tt_s, dist_m) rows: a site of the agent's kind, in budget, nearest first per agent.
 
     `budget` is each agent's time in seconds (to F = 1 for a truck); `budget_m` an optional reach in metres (an EV's charge).
-    An EV is offered level-2 sites only when no DC site is feasible. `known_only` keeps the sites a single source lists.
+    An EV is offered level-2 sites only when no DC site is feasible.
     """
     idx = np.asarray(agents_idx)
     pos, site, t, d = tt.lookup(idx, pidx)
@@ -107,8 +114,6 @@ def candidates_flat(agents_idx, tt, sites, budget, budget_m=None, known_only=Fal
     keep &= t <= np.asarray(budget, dtype=float)[pos]
     if budget_m is not None:
         keep &= d <= np.asarray(budget_m, dtype=float)[pos]
-    if known_only:
-        keep &= sites.known[site]
     pos, site, t, d = pos[keep], site[keep], t[keep], d[keep]
     ev_row = ag.cls[idx][pos] == st.EV
     has_dc = np.zeros(len(idx), bool)
@@ -120,9 +125,9 @@ def candidates_flat(agents_idx, tt, sites, budget, budget_m=None, known_only=Fal
     return pos[o], site[o], t[o], d[o]
 
 
-def candidates(agents_idx, tt, sites, budget, budget_m=None, known_only=False):
+def candidates(agents_idx, tt, sites, budget, budget_m=None):
     """One `Cand(site, tt_s, dist_m)` per agent of `agents_idx`, nearest site first (empty arrays when none is in reach)."""
-    pos, site, t, d = candidates_flat(agents_idx, tt, sites, budget, budget_m, known_only)
+    pos, site, t, d = candidates_flat(agents_idx, tt, sites, budget, budget_m)
     n = len(np.asarray(agents_idx))
     cut = np.cumsum(np.bincount(pos, minlength=n))[:-1]
     return [Cand(a, b, c) for a, b, c in zip(np.split(site, cut), np.split(t, cut), np.split(d, cut))]

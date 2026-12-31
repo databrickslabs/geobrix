@@ -133,3 +133,13 @@ def test_a_missing_expectation_fails_the_cli(tmp_path):
         text=True,
     )
     assert r.returncode == 1 and "FAIL  output text contains 'no such text'" in r.stdout
+
+
+def test_forbid_fails_when_the_text_is_in_an_output_and_passes_when_it_is_not(tmp_path):
+    bad = {"output_type": "stream", "name": "stderr", "text": ["/Workspace/Users/a@b.com/x.py:3: FutureWarning: groupby\n"]}
+    p = _nb(tmp_path, [[STREAM, bad]])
+    res = dict((m, ok) for ok, m in co.check_notebook(p, forbid=("/Workspace/Users", "FutureWarning", "no such text")))
+    assert res["output text lacks '/Workspace/Users'"] is False
+    assert res["output text lacks 'FutureWarning'"] is False
+    assert res["output text lacks 'no such text'"] is True
+    assert co.check_notebook(_nb(tmp_path, [[STREAM]], "ok.ipynb"), forbid=("FutureWarning",))[-1][0] is True

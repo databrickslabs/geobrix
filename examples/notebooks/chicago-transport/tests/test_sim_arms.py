@@ -36,7 +36,7 @@ def test_min_cost_assign_skips_a_pair_that_is_not_allowed():
 
 
 def _sim(arm, truck_cap=2, n=3, **kw):
-    prep = run.prepare(toy_inputs(truck_cap=truck_cap, **kw))
+    prep = run.prepare(toy_inputs(truck_cap=truck_cap, **kw), arm)
     sim = run.Sim(prep, {"arm": arm, "seed": 1, "shock": "none", "hours": 1.0, "start_h": 10.0})
     ag = state.Agents(n)
     ag.cls[:] = state.TRUCK
@@ -74,11 +74,65 @@ def test_the_system_optimum_matches_the_cheapest_assignment_over_all_agents():
     assert ids == [11, 11, 12]
 
 
-def test_unresolved_arms_only_see_the_sites_one_source_lists():
-    sim, out = _go("A1", truck_cap=5)
-    assert set(sim.prep.sites.site_id[list(out.values())]) == {11}
-    sim, out = _go("A3", truck_cap=5)
-    assert set(sim.prep.sites.site_id[list(out.values())]) == {11}  # site 11 is nearest and has room for all three
+def test_unresolved_arms_read_the_records_of_one_source_and_resolved_arms_read_the_resolved_sites():
+    sim, out = _go("A1", truck_cap=1)          # records 11 and its duplicate 111, both at one place; site 12 is not in the source
+    assert set(sim.prep.sites.site_id[list(out.values())]) <= {11, 111} and sim.prep.inventory == "single"
+    assert set(sim.prep.sites.out_id[list(out.values())]) == {11}
+    sim, out = _go("A3", truck_cap=1)          # the resolved inventory has site 12 for the third truck
+    assert sorted(sim.prep.sites.site_id[list(out.values())].tolist()) == [11, 12] + [11] * 0 or set(sim.prep.sites.site_id[list(out.values())]) == {11, 12}
+    assert sim.prep.inventory == "resolved"
+
+
+def test_the_two_inventories_differ_in_the_sites_they_hold():
+    single = run.prepare(toy_inputs(), "A0").sites
+    resolved = run.prepare(toy_inputs(), "A2").sites
+    assert sorted(single.site_id.tolist()) == [11, 21, 111, 122] and sorted(resolved.site_id.tolist()) == [11, 12, 21, 22]
+    assert single.cap[single.index[122]] == 0 and single.cap_listed[single.index[122]] > 0   # listed, but not there
+    assert single.cap[single.index[111]] == single.cap[single.index[11]]                      # a duplicate is a second set of places
+
+
+def test_an_aware_ev_does_not_choose_a_closed_listing_and_an_unaware_one_is_sent_to_it():
+    from chicago.sim.arms import assign
+
+    for arm, closed_ok in (("A0", True), ("A1", False)):
+        prep = run.prepare(toy_inputs(), arm)
+        sim = run.Sim(prep, {"arm": arm, "seed": 1, "hours": 1.0, "start_h": 10.0})
+        ag = state.Agents(1)
+        ag.cls[:] = state.EV
+        ag.edge[:] = 2 * 16                    # beside the closed charger 22 (node 16)
+        ag.status[:] = state.DRIVING
+        ag.target_site[:] = -1
+        ag.aware[:] = True
+        ag.battery_kwh[:] = 75.0
+        ag.soc[:] = 0.3
+        sim.agents = ag
+        sim.tt.agents = ag
+        out = assign(arm, np.array([0]), prep.sites, sim.tt, sim, np.random.default_rng(1))
+        if arm == "A0":
+            ag.aware[:] = False
+            out = assign(arm, np.array([0]), prep.sites, sim.tt, sim, np.random.default_rng(1))
+        chosen = int(prep.sites.site_id[out[0]]) if out else None
+        assert (chosen == 122) == closed_ok, (arm, chosen)
+
+
+def test_an_aware_ev_takes_a_longer_drive_only_inside_the_detour_budget():
+    sim = _sim("A3", n=1)
+    sim.agents.cls[:] = state.EV
+    sim.agents.battery_kwh[:] = 75.0
+    sim.agents.soc[:] = 0.5
+    sim.agents.edge[:] = 2 * 8                 # at the nearest charger (21); the other (22) is 8 edges on
+    sim.ev_detour_max_min = 10.0
+    ports = sim.prep.sites.index[21]
+    sim.occ_g[ports] = sim.prep.sites.cap[ports]
+    sim.q_g[ports] = 40                        # a long line at the nearest: waiting there costs more than any detour saves
+    sim._sync_res()
+    far = arms.assign("A3", np.array([0]), sim.prep.sites, sim.tt, sim, np.random.default_rng(1))
+    near_min = (sim.prep.sites.node[sim.prep.sites.index[22]] * 0)  # the second charger is 8 edges (about 6 minutes) away: in budget
+    del near_min
+    assert int(sim.prep.sites.site_id[far[0]]) == 22
+    sim.ev_detour_max_min = 1.0                # the budget leaves it out: the driver joins the line at the nearest
+    out = arms.assign("A3", np.array([0]), sim.prep.sites, sim.tt, sim, np.random.default_rng(1))
+    assert int(sim.prep.sites.site_id[out[0]]) == 21
 
 
 def test_an_aware_agent_with_no_free_site_stays_unassigned():
@@ -88,6 +142,6 @@ def test_an_aware_agent_with_no_free_site_stays_unassigned():
 
 def test_a_truck_at_f_1_with_no_free_site_overflows():
     inp = toy_inputs(truck_cap=0, n_trucks=1, n_evs=0)
-    p = {"arm": "A3", "seed": 3, "shock": "none", "hours": 3.0, "start_h": 10.0, "hos0": {"T3": 1.0}}
+    p = {"arm": "A3", "seed": 3, "shock": "none", "hours": 5.0, "start_h": 10.0, "hos0": {"T3": 1.0}}  # departs inside TOD5, 10:00 to 14:00
     m = run.run_one(p, inp)["metrics"]
     assert m["overflow"] == 1 and m["n_agents"] == 1

@@ -37,7 +37,7 @@ class Net:
         self._ky = 110574.0
         e = edges.reset_index(drop=True)
         self.n_edges = E = len(e)
-        self.edge_id = e["id"].to_numpy(np.int64)
+        self.edge_id = e["id"].to_numpy(np.int64).copy()  # a copy: a view would keep the whole block of the frame alive
         nid = np.unique(np.concatenate([e["source"].to_numpy(np.int64), e["target"].to_numpy(np.int64)]))
         nd = nodes.drop_duplicates("id").set_index("id").reindex(nid)
         self.node_id = nid
@@ -46,7 +46,6 @@ class Net:
         self.node_x, self.node_y = self.xy(self.node_lon, self.node_lat)
         self.node_c9 = nd["h3_r9"].fillna(0).to_numpy(np.int64) if "h3_r9" in nd else np.zeros(len(nid), np.int64)
         self.node_c10 = nd["h3_r10"].fillna(0).to_numpy(np.int64) if "h3_r10" in nd else np.zeros(len(nid), np.int64)
-        self.node_index = {int(i): k for k, i in enumerate(nid)}
         src = np.searchsorted(nid, e["source"].to_numpy(np.int64))
         tgt = np.searchsorted(nid, e["target"].to_numpy(np.int64))
         A = 2 * E
@@ -68,7 +67,7 @@ class Net:
         self.ux[0::2], self.uy[0::2] = dx / dn, dy / dn
         self.ux[1::2], self.uy[1::2] = -dx / dn, -dy / dn
         self.tod = np.stack([e[f"tod{i}"].to_numpy(np.float32) for i in range(1, 9)], axis=1) if "tod1" in e else np.ones((E, 8), np.float32)
-        self.edge_r7 = e["h3_r7"].to_numpy(np.int64)
+        self.edge_r7 = e["h3_r7"].to_numpy(np.int64).copy()
         self.c9 = np.stack([e["c9a"], e["c9m"], e["c9b"]], axis=1).astype(np.int64)
         self.c10 = np.stack([e["c10a"], e["c10m"], e["c10b"]], axis=1).astype(np.int64)
         iflag = e["interstate"].to_numpy(bool) if "interstate" in e else np.zeros(E, bool)
@@ -103,6 +102,12 @@ class Net:
         self.n_ptr = np.zeros(len(nid) + 1, np.int64)
         np.cumsum(np.bincount(self.a_from[va], minlength=len(nid)), out=self.n_ptr[1:])
 
+    def node_pos(self, ids):
+        """Position in `node_id` of each of `ids`, -1 for an id that is not a node of the graph."""
+        ids = np.asarray(ids, np.int64)
+        pos = np.clip(np.searchsorted(self.node_id, ids), 0, max(len(self.node_id) - 1, 0))
+        return np.where(self.node_id[pos] == ids, pos, -1) if len(self.node_id) else np.full(len(ids), -1)
+
     def _strong_arcs(self, allowed):
         """The arcs of `allowed` whose two ends lie in the largest strongly connected part of the graph made of those arcs."""
         from scipy.sparse import csr_matrix
@@ -114,6 +119,16 @@ class Net:
         _, lab = connected_components(m, directed=True, connection="strong")
         big = lab == np.bincount(lab).argmax()
         return allowed & self.arc_valid & big[self.a_from] & big[self.a_to]
+
+    def roads(self, mode):
+        """The `routing.Roads` of a kind of vehicle (0 truck, 1 car), built the first time it is asked for."""
+        from . import routing
+
+        if not hasattr(self, "_roads"):
+            self._roads = {}
+        if mode not in self._roads:
+            self._roads[mode] = routing.Roads(self, int(mode))
+        return self._roads[mode]
 
     @classmethod
     def from_frames(cls, edges, nodes, turns, lon0, lat0):
@@ -178,6 +193,7 @@ class Net:
             dx = tx[sel][rep] - self.node_x[node][rep]
             dy = ty[sel][rep] - self.node_y[node][rep]
             cos = (self.ux[cand] * dx + self.uy[cand] * dy) / (np.hypot(dx, dy) + 1.0)
+            cos = np.where(np.isfinite(cos), cos, 0.0)  # a target without a place gives no tilt (a NaN would spoil the sums of the vehicles after it)
             w = self.t_p[ti].astype(np.float64) * np.exp(beta * cos)
             w = w * self.arc_ok[mode[sel][rep], cand]
             cs = np.cumsum(w)
@@ -208,6 +224,7 @@ class Net:
             cand = self.n_arcs[s[sel][rep] + (np.arange(tot) - seg_start[rep])]
             dx, dy = tx[sel][rep] - self.node_x[node_idx[sel]][rep], ty[sel][rep] - self.node_y[node_idx[sel]][rep]
             cos = (self.ux[cand] * dx + self.uy[cand] * dy) / (np.hypot(dx, dy) + 1.0)
+            cos = np.where(np.isfinite(cos), cos, 0.0)  # a target without a place gives no tilt (a NaN would spoil the sums of the vehicles after it)
             w = np.exp(BIAS * cos) * self.arc_ok[mode[sel][rep], cand]
             cs = np.cumsum(w)
             seg_end = seg_start + ln - 1
@@ -243,12 +260,13 @@ class Weather:
         return self.speed_f[int(hour) % 24, self.col[rows]]
 
 
-def advance(agents, edges, turns, dt_s, period, weather, rng, hour=0, interstate_counts=None, active=None):
+def advance(agents, edges, turns, dt_s, period, weather, rng, hour=0, interstate_counts=None, active=None, paths=None):
     """Move every driving agent by `dt_s`: speed on each arc, the turn at each junction, lateral error, clocks and charge.
 
     `edges` is the `Net` of `Net.from_frames(edges, nodes, turns, ...)` (`turns` is already in it). `period` is CMAP's period 0
     to 8; `weather` a `Weather` or None; `interstate_counts`, a (2, n_interstate) array when given, gets the weight of each agent that enters an Interstate edge (row 0 trucks, row 1 EVs).
-    A vehicle with no way on is marked STUCK. The clocks `d` and `b` run while driving, `w` while on duty. `active` limits the
+    A vehicle with a route (`route_ptr` below `route_end`, the arcs in `paths`) drives it arc by arc and holds at the end of the
+    last one; a vehicle without drives the tilted walk toward its target. A vehicle with no way on is marked STUCK. The clocks `d` and `b` run while driving, `w` while on duty. `active` limits the
     search for moving agents to those indices.
     """
     net = edges
@@ -269,6 +287,7 @@ def advance(agents, edges, turns, dt_s, period, weather, rng, hour=0, interstate
     mode = ag.cls[moving].astype(np.int64)
     ev = mode == st.EV
     tx, ty = ag.tgt_x[moving], ag.tgt_y[moving]
+    rptr, rend = ag.route_ptr[moving].copy(), ag.route_end[moving].copy()
     cls_m, wt_m = ag.cls[moving], ag.weight[moving]
     dist = np.zeros(moving.size)
     kwh = np.zeros(moving.size)
@@ -302,8 +321,26 @@ def advance(agents, edges, turns, dt_s, period, weather, rng, hour=0, interstate
         if c.size == 0:
             break
         rem[c] -= t_left[~stay]
-        nxt = net.next_arc(e[c], tx[c], ty[c], mode[c], rng)
-        dead = nxt < 0
+        nxt = np.full(c.size, -1, np.int64)
+        routed = rptr[c] >= 0
+        follow = routed & (rptr[c] < rend[c])
+        if follow.any():
+            cf = c[follow]
+            nxt[follow] = paths[rptr[cf]]
+            rptr[cf] += 1
+        hold = routed & ~follow  # the route is driven: wait at the end of its last arc
+        if hold.any():
+            ch = c[hold]
+            off[ch] = net.arc_len[e[ch]]
+            rem[ch] = 0.0
+        walk = ~routed
+        if walk.any():
+            cw = c[walk]
+            nxt[walk] = net.next_arc(e[cw], tx[cw], ty[cw], mode[cw], rng)
+        dead = (nxt < 0) & ~hold
+        if hold.any():
+            c, nxt = c[~hold], nxt[~hold]
+            dead = dead[~hold]
         if dead.any():
             stuck[c[dead]] = True
             off[c[dead]] = net.arc_len[e[c[dead]]]
@@ -317,6 +354,7 @@ def advance(agents, edges, turns, dt_s, period, weather, rng, hour=0, interstate
                 np.add.at(interstate_counts, (cls_m[c][hit], ii[hit]), wt_m[c][hit])
         alive = c
     ag.edge[moving] = e
+    ag.route_ptr[moving] = rptr
     ag.offset_m[moving] = off
     ag.speed_ms[moving] = last_v
     ag.dist_m[moving] += dist

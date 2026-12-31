@@ -92,3 +92,25 @@ def test_local_segments_are_sampled_and_carry_the_weight_of_the_vehicles_left_ou
     assert t1.sum() == pytest.approx(1000, rel=0.1)
     assert np.allclose(ag.weight[t1], 4.0)
     assert ag.local[t1].all() and not ag.local[~t1].any()
+
+
+def test_a_fractional_trip_count_spawns_a_vehicle_with_that_probability_so_no_demand_is_dropped():
+    d = _demand([("T3", "TOD5", 0.1)] * 20000)  # 2,000 trips spread over rows that each hold a tenth of a trip
+    ag = state.spawn(d, np.random.default_rng(11), 0.0)
+    assert len(ag) == pytest.approx(2000, rel=0.08)
+    ag = state.spawn(_demand([("T3", "TOD5", 2.6)] * 5000), np.random.default_rng(12), 0.0)
+    assert len(ag) == pytest.approx(13000, rel=0.02)
+
+
+def test_a_sampled_local_row_keeps_its_expected_share_of_a_fractional_trip():
+    d = _demand([("T1", "TOD5", 0.5)] * 40000)
+    ag = state.spawn(d, np.random.default_rng(13), 0.0, local_sample=0.2)
+    assert len(ag) == pytest.approx(4000, rel=0.08)
+    assert np.allclose(ag.weight, 5.0)
+
+
+def test_a_vehicle_carries_the_fields_of_a_route_a_patience_and_the_lost_flag():
+    ag = state.Agents(2)
+    for f in ("route_ptr", "route_end", "main_ptr", "main_end", "patience_s", "lost"):
+        assert hasattr(ag, f), f
+    assert (ag.route_ptr == -1).all() and (ag.route_end == -1).all() and not ag.lost.any()

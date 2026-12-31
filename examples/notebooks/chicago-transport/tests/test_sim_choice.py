@@ -45,7 +45,7 @@ def test_reservations_count_the_cars_already_parked():
 
 
 def _sim(**kw):
-    prep = run.prepare(toy_inputs(**kw))
+    prep = run.prepare(toy_inputs(**kw), "A3")
     ag = state.Agents(3)
     ag.cls[:] = [state.TRUCK, state.TRUCK, state.EV]
     ag.edge[:] = 2 * 5  # on edge 5, beside truck site 11 (node 5) and 3 edges from ev site 21 (node 8)
@@ -78,8 +78,14 @@ def test_a_budget_leaves_out_the_sites_the_agent_cannot_reach_in_time():
     assert len(near.site) < len(allc.site) and len(near.site) >= 1
 
 
-def test_only_the_sites_a_single_source_lists_are_known_to_an_unresolved_agent():
-    prep, ag = _sim()
+def test_a_record_that_names_a_resolved_site_takes_its_travel_time_rows_so_a_duplicate_has_its_own():
+    prep = run.prepare(toy_inputs(), "A0")
+    ag = state.Agents(1)
+    ag.cls[:] = state.TRUCK
+    ag.edge[:] = 2 * 5
+    ag.status[:] = state.DRIVING
     tt = choice.TT(prep.tt_table, prep.net, ag, prep.cell_cov)
-    c = choice.candidates(np.array([0]), tt, prep.sites, budget=np.array([36000.0]), known_only=True)[0]
-    assert set(prep.sites.site_id[c.site]) == {11}  # site 12 is not in the best single source
+    c = choice.candidates(np.array([0]), tt, prep.sites, budget=np.array([36000.0]))[0]
+    keys = sorted(prep.sites.site_id[c.site].tolist())
+    assert keys == [11, 111]                       # the record and its duplicate, with the same travel time
+    assert len(set(np.round(c.tt_s, 3))) == 1

@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from chicago.sim import arms, grid, run
+from chicago.sim import arms, grid, run, state
 from sim_toy import toy_inputs
 
 P = {"arm": "A3", "seed": 11, "shock": "none", "hours": 4.0, "start_h": 10.0}
@@ -28,8 +28,8 @@ def test_the_metrics_have_the_metric_columns_and_no_nan():
 def test_the_run_returns_density_site_state_and_parked_tables():
     out = run.run_one(P, toy_inputs())
     assert set(out) >= {"metrics", "density_r9", "density_r10", "site_state", "parked"}
-    assert list(out["density_r9"].columns) == ["t", "h3_r9", "n_trucks", "n_evs"]
-    assert list(out["density_r10"].columns) == ["t", "h3_r10", "n_trucks", "n_evs"]
+    assert list(out["density_r9"].columns) == ["t", "h3_r9", "n_trucks", "n_evs", "n_general"]
+    assert list(out["density_r10"].columns) == ["t", "h3_r10", "n_trucks", "n_evs", "n_general"]
     assert list(out["site_state"].columns) == ["t", "site_id", "occupied", "queue", "reserved"]
     assert len(out["density_r9"]) > 0 and len(out["site_state"]) > 0
     slices = out["density_r9"]["t"].nunique()  # a slice is recorded every 5 minutes and has rows when a vehicle is on a road or at a site
@@ -50,14 +50,52 @@ def test_agents_that_charge_or_park_leave_a_parked_record_at_their_site():
     assert {"site_id", "cls", "t_start", "t_end", "lon", "lat", "h3_15"} <= set(pk.columns)
 
 
-def test_the_grid_has_one_row_per_arm_and_replicate_with_distinct_seeds():
+def test_the_grid_has_one_row_per_arm_and_replicate_with_a_seed_shared_by_the_arms_of_a_replicate():
     rows = grid.grid_rows(arms.ARMS, ["none"], 20, 1)
     assert len(rows) == 100
-    assert len({r["seed"] for r in rows}) == 100
     assert len({r["run_id"] for r in rows}) == 100
+    assert len({r["seed"] for r in rows}) == 20  # distinct per replicate, the same for all five arms of it
+    for rep in range(20):
+        assert len({r["seed"] for r in rows if r["rep"] == rep}) == 1
     r = [x for x in rows if x["arm"] == "A3" and x["rep"] == 7][0]
     assert r["run_id"] == "none-A3-r07" and r["shock"] == "none"
     assert {r["arm"] for r in rows} == set(arms.ARMS) and {r["rep"] for r in rows} == set(range(20))
+
+
+def test_arms_of_one_replicate_start_the_same_vehicles_and_the_same_compliance_draw():
+    a = run.Sim(run.prepare(toy_inputs(), "A0"), dict(P, arm="A0"))
+    b = run.Sim(run.prepare(toy_inputs(), "A3"), dict(P, arm="A3"))
+    ag_a, ag_b = a.start(), b.start()
+    assert np.array_equal(ag_a.t_depart, ag_b.t_depart) and np.array_equal(ag_a.soc, ag_b.soc, equal_nan=True)
+    assert np.array_equal(ag_a.aware, ag_b.aware) and np.array_equal(a.trace_ids, b.trace_ids)
+    c = run.Sim(run.prepare(toy_inputs(), "A0"), dict(P, arm="A0", seed=P["seed"] + 1))
+    assert not np.array_equal(c.start().t_depart, ag_a.t_depart)
+
+
+def test_spawn_background_and_choice_draw_from_separate_streams_of_one_seed():
+    s = run.Sim(run.prepare(toy_inputs()), P)
+    first = [g.random() for g in (s.rng_spawn, s.rng_bg, s.rng)]
+    assert len(set(first)) == 3
+    s2 = run.Sim(run.prepare(toy_inputs()), P)
+    s2.rng.random(1000)  # the choice stream running ahead leaves the spawn stream where it was
+    assert s2.rng_spawn.random() == first[0]
+
+
+def test_the_wait_divisor_the_seek_threshold_and_the_hours_reach_the_run(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake(params, prep):
+        seen.update(params)
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(run, "run_one", fake)
+    monkeypatch.setattr(grid, "_prepared", lambda path, inventory: object())
+    rows = grid.grid_rows(["A3"], ["none"], 1, 5)
+    pdf = pd.DataFrame(rows).assign(inputs_dir="x", out_dir=str(tmp_path), params_json='{"divisor": 5.0, "seek_at": 0.5, "hours": 6.0, "start_h": 3.0}')
+    grid.apply_runs(pdf)
+    assert seen["divisor"] == 5.0 and seen["seek_at"] == 0.5 and seen["hours"] == 6.0 and seen["start_h"] == 3.0
+    sim = run.Sim(run.prepare(toy_inputs(), "A3"), {**seen, "arm": "A3", "seed": 1})
+    assert sim.divisor == 5.0 and sim.seek_at == 0.5 and sim.hours == 6.0 and sim.start_s == 3 * 3600.0
 
 
 def test_apply_runs_returns_one_manifest_row_per_run_and_writes_the_tables(tmp_path):
@@ -75,24 +113,20 @@ def test_apply_runs_returns_one_manifest_row_per_run_and_writes_the_tables(tmp_p
             assert (tmp_path / "out" / p.split("/")[-1] / f"{name}.parquet").exists()
 
 
-def test_a_vehicle_served_and_gone_keeps_the_wait_it_had_not_the_time_to_the_end_of_the_run():
+def test_a_wait_runs_from_the_first_arrival_at_a_site_and_a_vehicle_that_reached_none_has_no_wait():
     from types import SimpleNamespace
 
     from chicago.sim import state as st
 
-    ag = st.Agents(3)
-    ag.needed[:] = True
-    ag.t_need[:] = 100.0
-    ag.served[0] = True                  # served after 120 s in line, then released: its clocks were reset
-    ag.wait_s[0] = 120.0
+    ag = st.Agents(4)
+    ag.local[:] = False
     ag.t_end[:] = np.nan
-    ag.t_first_arr[2] = 500.0            # arrived at 500 s and still waiting at the end
-    sim = SimpleNamespace(agents=ag, t_final=3600.0)
-    idx, w = run._wait_minutes(sim)
-    assert list(idx) == [0, 1, 2]
-    assert w[0] == pytest.approx(2.0)                   # 120 s
-    assert w[2] == pytest.approx((3600.0 - 500.0) / 60.0)
-    assert w[1] == pytest.approx((3600.0 - 100.0) / 60.0)   # needed and never arrived: waiting since it needed
+    ag.t_first_arr[1] = 500.0              # arrived at 500 s and is still waiting at the end of the run
+    ag.t_first_arr[2], ag.t_end[2] = 800.0, 1400.0   # arrived at 800 s, left the road at 1400 s without service
+    sim = SimpleNamespace(agents=ag, t_final=3600.0, ep_agent=[np.array([0])], ep_wait=[np.array([120.0])])   # agent 0 was served after 120 s
+    idx, w, served = run._episodes(sim)
+    assert idx.tolist() == [0, 1, 2] and served.tolist() == [True, False, False]   # agent 3 reached no site: no wait
+    assert w.tolist() == pytest.approx([2.0, (3600 - 500) / 60.0, 10.0])
 
 
 def test_a_run_writes_its_progress_to_the_heartbeat_file(tmp_path):
@@ -117,3 +151,49 @@ def test_a_bigint_column_with_nulls_keeps_its_64_bit_ids_when_read(tmp_path):
     pd.DataFrame({"site_id": pd.array([big, None], dtype="Int64"), "p": [0.5, 0.1]}).to_parquet(tmp_path / "x.parquet")
     d = run._read(str(tmp_path / "x.parquet"))
     assert int(d["site_id"].iloc[0]) == big and pd.isna(d["site_id"].iloc[1])
+
+
+def test_travel_times_of_a_merged_site_are_read_as_those_of_the_site_it_was_merged_into_with_64_bit_ids_kept():
+    raw = toy_inputs()
+    tt = raw["tt"]
+    drop = int(tt["site_id"].iloc[0])
+    big = -9174497334226902993                                   # an id a float64 round trip would change
+    raw["tt"] = pd.concat([tt, tt[tt["site_id"] == drop].assign(site_id=big)], ignore_index=True)
+    raw["alias"] = pd.DataFrame({"site_id": np.array([big], dtype=np.int64), "keep_id": np.array([drop], dtype=np.int64)})
+    prep = run.Prepared(raw, inventory="resolved")
+    base = run.Prepared(toy_inputs(), inventory="resolved")
+    assert (prep.tt_table.count == base.tt_table.count).all()   # the rows of the merged site are the kept site's rows, once
+
+
+def test_a_demand_row_whose_destination_has_no_place_is_counted_as_one_that_cannot_start():
+    raw = toy_inputs()
+    d = raw["demand"].copy()
+    d.loc[d.index[0], "dest_lon"] = np.nan
+    raw["demand"] = d
+    prep = run.Prepared(raw, inventory="resolved")
+    assert len(prep.demand) == len(d) - 1
+    assert prep.demand[["dest_lon", "dest_lat"]].notna().all().all()
+    u = prep.uncovered
+    assert u["uncovered"].sum() >= d["trips"].iloc[0]
+
+
+def test_a_run_of_a_window_of_the_day_starts_the_vehicles_that_depart_in_it_only():
+    prep = run.prepare(toy_inputs(), "A3")
+    late = run.Sim(prep, {"arm": "A3", "seed": 3, "hours": 2.0, "start_h": 12.0}).run()
+    started = late.agents.status != state.PENDING
+    assert started.any()
+    assert (late.agents.t_depart[started] >= 12.0 * 3600.0 - 1e-6).all()
+
+
+def test_a_run_that_spills_its_tables_to_disk_writes_the_same_tables_as_one_that_keeps_them(tmp_path):
+    prep = run.prepare(toy_inputs(), "A3")
+    kept = run.run_one({**P, "hours": 3.0}, prep)
+    spilled = run.run_one({**P, "hours": 3.0, "spill_dir": str(tmp_path / "spill"), "spill_rows": 5}, prep)
+    assert list((tmp_path / "spill").glob("*.parquet")), "the rows of the run were held in memory, not written in parts"
+    for k in ("density_r9", "density_r10", "site_state", "trace"):
+        want = kept[k].reset_index(drop=True)
+        spilled[k].to_parquet(str(tmp_path / f"{k}.parquet"), index=False, compression="zstd")
+        got = pd.read_parquet(tmp_path / f"{k}.parquet")
+        pd.testing.assert_frame_equal(got, want, check_dtype=True)
+    assert not list((tmp_path / "spill").glob("*.parquet"))      # the parts are gone once the table is written
+    assert len(spilled["density_r9"]) == len(kept["density_r9"])

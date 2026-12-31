@@ -10,17 +10,22 @@ arrivals of the utilisation fitted in Part 7 (an M/M/c queue). The simulated age
 import json
 import os
 import time
+from collections import defaultdict
 
 import numpy as np
 import pandas as pd
 
 from . import arms as arms_mod
 from . import choice
+from . import inventory as inventory_mod
+from . import routing
 from . import state as st
 from . import step
 
 METRIC_COLS = ("overflow", "p95_wait_min", "share_wait_over_30", "idle_site_share", "absorbed_by_ring", "n_agents")
-INPUT_FILES = ("edges", "nodes", "turns", "tt", "cells", "sites", "occupancy", "demand", "weather")
+INPUT_FILES = ("edges", "nodes", "turns", "tt", "cells", "sites", "sites_single", "alias", "occupancy", "demand", "weather")
+OPTIONAL_FILES = ("routes", "general")  # the paths of long trips, and the hourly vehicles of general traffic per cell
+SINGLE_ARMS = ("A0", "A1")  # the arms that read the records of one source; the others read the resolved sites
 HEARTBEAT_STEPS = 120  # a run writes its progress every hour of the simulated day
 COVER_M = 2000.0  # an agent mid-route uses the travel times of the nearest origin cell with rows if one lies within this
 ARRIVE_M = 800.0  # a trip ends when the vehicle is this close to its destination at the end of a step
@@ -30,15 +35,34 @@ EV_CHARGE_TO = 0.80
 CHARGE_EFF = 0.9
 TRUCK_BREAK_S, TRUCK_REST_S = 1800.0, 10 * 3600.0
 LON0, LAT0 = -87.6298, 41.8781
+ROUTED_IDX = np.array([st.SEGMENTS.index(x) for x in st.ROUTED])
+PATIENCE_MIN = (15.0, 45.0)  # an EV in line leaves after a patience drawn between these minutes (assumed)
+RING_MARGIN_MIN = 30.0  # a through vehicle that can reach its exit with this much left stretches to a site beyond it (assumed)
+CRUISE_MS = 25.0  # the speed a remaining distance is turned into time at, for the stretch rule
+DENS_DTYPES = {  # the columns of the tables a run writes in parts
+    "density_r9": {"t": "float64", "h3_r9": "int64", "n_trucks": "int32", "n_evs": "int32", "n_general": "int32"},
+    "density_r10": {"t": "float64", "h3_r10": "int64", "n_trucks": "int32", "n_evs": "int32", "n_general": "int32"},
+    "site_state": {"t": "float64", "site_id": "int64", "occupied": "int32", "queue": "int32", "reserved": "int32"},
+    "trace": {"t": "float64", "agent": "int64", "cls": "object", "lon": "float64", "lat": "float64"},
+}
+PATHS_HIGH = 4_000_000  # detour arcs kept before the store drops the paths nobody drives
+ROUTE_RESERVE = 6_000_000  # arcs kept free in the path store for the detours of one run
 
 
 # ---- inputs -------------------------------------------------------------------------------------------------------
 
 
+def _write_frame(df, path):
+    out = df.copy(deep=False)
+    out.attrs = {}  # a frame from Spark Connect carries plan metrics that parquet cannot store
+    out.to_parquet(path, index=False)
+
+
 def save_inputs(raw, folder):
     os.makedirs(folder, exist_ok=True)
-    for k in INPUT_FILES:
-        raw[k].to_parquet(os.path.join(folder, f"{k}.parquet"), index=False)
+    for k in INPUT_FILES + OPTIONAL_FILES:
+        if k in raw and isinstance(raw[k], pd.DataFrame):
+            _write_frame(raw[k], os.path.join(folder, f"{k}.parquet"))
     with open(os.path.join(folder, "meta.json"), "w") as f:
         json.dump(raw.get("meta", {}), f)
 
@@ -51,9 +75,136 @@ def _read(path):
     return pq.read_table(path).to_pandas(types_mapper={pa.int64(): pd.Int64Dtype()}.get)
 
 
-def load_inputs(folder):
+def _read_routes(path):
+    """`(mode, o, d, ptr, arcs)` of a routes file (columns `mode`, `o`, `d`, `arcs`), the arcs as one flat int32 array."""
+    import pyarrow.parquet as pq
+
+    t = pq.read_table(path, columns=["mode", "o", "d", "arcs"])
+    arcs = t.column("arcs").combine_chunks()
+    off = arcs.offsets.to_numpy().astype(np.int64)
+    flat = arcs.values.to_numpy(zero_copy_only=False)[off[0]: off[-1]].astype(np.int32, copy=False)
+    return t.column("mode").to_numpy(), t.column("o").to_numpy(), t.column("d").to_numpy(), off - off[0], flat
+
+
+class SpillList:
+    """The frames of one table of a run, kept in memory up to `max_rows` and then written to a part file of `folder`.
+
+    A day of density rows is several hundred MB, and joining them at the end doubles it; a Serverless task has no room for
+    that. `to_parquet` writes the parts one after the other into one file and removes them, so only a part is ever in memory.
+    """
+
+    def __init__(self, folder, name, dtypes, max_rows=500_000):
+        self.folder, self.name, self.dtypes, self.max_rows = folder, name, dtypes, int(max_rows)
+        self.parts, self.rows, self._buf, self._n = [], 0, [], 0
+        os.makedirs(folder, exist_ok=True)
+
+    def append(self, df):
+        if len(df):
+            self._buf.append(df.astype(self.dtypes))
+            self._n += len(df)
+            self.rows += len(df)
+            if self._n >= self.max_rows:
+                self._flush()
+
+    def _flush(self):
+        if self._buf:
+            path = os.path.join(self.folder, f"{self.name}-{len(self.parts):05d}.parquet")
+            pd.concat(self._buf, ignore_index=True).to_parquet(path, index=False, compression="zstd")
+            self.parts.append(path)
+            self._buf, self._n = [], 0
+
+    def __len__(self):
+        return self.rows
+
+    def to_parquet(self, path, index=False, compression="zstd", **kw):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        self._flush()
+        kinds = {"float64": pa.float64(), "int64": pa.int64(), "int32": pa.int32(), "object": pa.string()}
+        schema = pa.schema([(c, kinds[t]) for c, t in self.dtypes.items()])
+        with pq.ParquetWriter(path, schema, compression=compression) as w:
+            for part in self.parts:
+                w.write_table(pq.read_table(part).cast(schema))
+                os.remove(part)
+        self.parts = []
+
+
+def trim_memory():
+    """Hand the memory a stage freed back to the system (glibc keeps it otherwise, and the task's footprint is what the cluster limits)."""
+    import gc
+
+    gc.collect()
+    try:
+        import pyarrow as pa
+
+        pa.default_memory_pool().release_unused()  # arrow's pool keeps what a parquet read freed
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import ctypes
+
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
+
+
+class LazyInputs:
+    """The inputs of a folder, each read when `pop` or `[]` asks for it: a task holds one frame at a time, not all of them.
+
+    `Prepared(..., consume=True)` pops each as it turns it into arrays, so the frame is freed before the next is read.
+    """
+
+    def __init__(self, folder):
+        try:  # the system allocator gives freed memory back; arrow's own pool keeps it, which is a quarter of a GB here
+            import pyarrow as pa
+
+            pa.set_memory_pool(pa.system_memory_pool())
+        except Exception:  # noqa: BLE001
+            pass
+        self.folder = folder
+        names = [k for k in INPUT_FILES + OPTIONAL_FILES if os.path.exists(os.path.join(folder, f"{k}.parquet"))]
+        self.names = set(names) | ({"routes"} if os.path.exists(os.path.join(folder, "routes.parquet")) else set())
+        mp = os.path.join(folder, "meta.json")
+        self.meta = json.load(open(mp)) if os.path.exists(mp) else {}
+
+    def __contains__(self, k):
+        return k in self.names or k == "meta"
+
+    def get(self, k, default=None):
+        return self[k] if k in self else default
+
+    def __getitem__(self, k):
+        if k == "meta":
+            return self.meta
+        if k not in self.names:
+            raise KeyError(k)
+        path = os.path.join(self.folder, f"{k}.parquet")
+        if k == "routes":
+            return _read_routes(path)
+        return _read(path) if k == "occupancy" else pd.read_parquet(path)
+
+    def pop(self, k, *default):
+        if k == "meta":
+            return self.meta
+        if k not in self.names:
+            if default:
+                return default[0]
+            raise KeyError(k)
+        v = self[k]
+        self.names.discard(k)
+        return v
+
+
+def load_inputs(folder, lazy=False):
+    if lazy:
+        return LazyInputs(folder)
     raw = {k: pd.read_parquet(os.path.join(folder, f"{k}.parquet")) for k in INPUT_FILES if k != "occupancy"}
     raw["occupancy"] = _read(os.path.join(folder, "occupancy.parquet"))
+    if os.path.exists(os.path.join(folder, "routes.parquet")):
+        raw["routes"] = _read_routes(os.path.join(folder, "routes.parquet"))
+    if os.path.exists(os.path.join(folder, "general.parquet")):
+        raw["general"] = pd.read_parquet(os.path.join(folder, "general.parquet"))
     mp = os.path.join(folder, "meta.json")
     raw["meta"] = json.load(open(mp)) if os.path.exists(mp) else {}
     return raw
@@ -62,23 +213,78 @@ def load_inputs(folder):
 class Prepared:
     """The inputs of a run as arrays, built once per process: the same object serves every run of a task."""
 
-    def __init__(self, raw, consume=False):
-        """`consume` empties `raw` as each frame is turned into arrays, so the peak memory is lower (a Serverless task has little)."""
-        take = (lambda k: raw.pop(k)) if consume else (lambda k: raw[k])
+    def __init__(self, raw, consume=False, inventory="resolved"):
+        """`consume` empties `raw` as each frame is turned into arrays, so the peak memory is lower (a Serverless task has little).
+
+        `inventory` is `resolved` (every resolved site) or `single` (the records of one source): the sites of the choice set
+        and the travel-time rows of each.
+        """
+        if inventory not in ("resolved", "single"):
+            raise ValueError(f"unknown inventory {inventory!r}; it is 'resolved' or 'single'")
+        self.inventory = inventory
+        # searches from a site depend on the roads alone, so the runs of a task share them (kept within a budget of entries)
+        self.rev, self.fwd = {}, {}
+        def take(k):
+            if consume:
+                trim_memory()  # the frame before this one is freed: give its memory back before the next is read
+                return raw.pop(k)
+            return raw[k]
+
         meta = raw.get("meta", {})
         lon0, lat0 = meta.get("lon0", LON0), meta.get("lat0", LAT0)
         self.meta = meta
         self.net = step.Net(take("edges"), take("nodes"), take("turns"), lon0, lat0)
-        sites_raw = take("sites")
+        mine, other = ("sites", "sites_single") if inventory == "resolved" else ("sites_single", "sites")
+        sites_raw = take(mine)
+        if other in raw:
+            take(other)
         sites = st.Sites(st.sites_frame(sites_raw))
         self.sites = sites
-        self.tt_table = choice.TTTable(take("tt"), sites.index)
+        tt = take("tt")
+        alias = take("alias") if "alias" in raw else None
+        if alias is not None and len(alias):  # a site merged into another of its lot has the travel times of the one kept
+            tt = tt.assign(site_id=inventory_mod.lookup(tt["site_id"], alias["site_id"], alias["keep_id"], tt["site_id"]))
+            tt = tt.sort_values("tt_s", kind="stable").drop_duplicates(["h3_r9", "site_id", "mode", "period"])
+        self.tt_table = choice.TTTable(tt, sites.tt_site)
+        self.site_node_idx = np.searchsorted(self.net.node_id, sites.node)
+        self.routes, self.paths = None, routing.PathStore(np.zeros(0, np.int32), reserve=ROUTE_RESERVE)
+        if "routes" in raw:
+            mode, o, d, ptr, arcs = take("routes")
+            self.set_routes(routing.RouteTable(mode, o, d, ptr, arcs, len(self.net.node_id)))
+            del mode, o, d, ptr, arcs
         weather = take("weather")
         self.weather = step.Weather.from_frame(weather, self.net) if len(weather) else None
         self._cover(take("cells"))
         self._occupancy(take("occupancy"))
         self._ghosts()
+        self._general(take("general") if "general" in raw else None)
         self._demand(take("demand"))
+        if consume:
+            trim_memory()
+
+    def set_routes(self, table):
+        """Use `table` (a `routing.RouteTable`) for the long trips; the path store starts from its arcs."""
+        self.paths = routing.PathStore(table.arcs, reserve=ROUTE_RESERVE, on_disk=len(table.arcs) > 5_000_000)
+        table.arcs = None  # the store holds the arcs; a second copy of them is 190 MB a task
+        self.routes = table
+
+    def _general(self, g):
+        """General traffic: vehicles on the road of each cell in each hour, as sorted cell arrays by resolution and hour."""
+        self.general = {9: {}, 10: {}}
+        if g is None or len(g) == 0:
+            return
+        for (res, hour), x in g.groupby(["res", "hour"]):
+            x = x.sort_values("h3")
+            self.general[int(res)][int(hour)] = (x["h3"].to_numpy(np.int64), x["vehicles"].to_numpy(float))
+
+    def general_at(self, cells, hour, res):
+        """General traffic vehicles in each of `cells` during `hour` of the day (0 where the cell has none)."""
+        ent = self.general[res].get(int(hour))
+        if ent is None or len(cells) == 0:
+            return np.zeros(len(cells))
+        ids, v = ent
+        pos = np.clip(np.searchsorted(ids, cells), 0, len(ids) - 1)
+        return np.where(ids[pos] == cells, v[pos], 0.0)
 
     def _cover(self, cells):
         from scipy.spatial import cKDTree
@@ -90,10 +296,10 @@ class Prepared:
         ids = self.tt_table.cell_ids
         for m, mode in enumerate(("truck", "ev")):
             c = cells[(cells["mode"] == mode) & cells["h3_r9"].isin(ids)]
-            c = c[c["node"].isin(list(net.node_index))]
+            c = c[net.node_pos(c["node"].to_numpy(np.int64)) >= 0]
             if c.empty:
                 continue
-            ni = np.array([net.node_index[int(n)] for n in c["node"]])
+            ni = net.node_pos(c["node"].to_numpy(np.int64))
             tree = cKDTree(np.column_stack([net.node_x[ni], net.node_y[ni]]))
             d, j = tree.query(np.column_stack([mx, my]), distance_upper_bound=COVER_M)
             ok = np.isfinite(d)
@@ -111,7 +317,7 @@ class Prepared:
         by_site = {(int(a), int(h)): (v, bool(i)) for a, h, v, i in zip(site_rows["site_id"], site_rows["hour"], site_rows["p_mean"], site_rows["in_sample"])}
         for i in np.flatnonzero(s.kind == st.TRUCK):
             for h in range(24):
-                hit = by_site.get((int(s.site_id[i]), h))
+                hit = by_site.get((int(s.out_id[i]), h))
                 if hit is not None:
                     p[h, i] = hit[0]
                     if hit[1]:
@@ -131,14 +337,20 @@ class Prepared:
 
     def _demand(self, d):
         net = self.net
-        d = d.copy()
         node = d["origin_node"].to_numpy(np.int64)
-        known = np.isin(node, net.node_id)
-        self.uncovered = (
-            d.assign(uncovered=~known).groupby("segment").apply(lambda g: pd.Series({"trips": g["trips"].sum(), "uncovered": g.loc[g["uncovered"], "trips"].sum()}))
-        )
-        d = d[known].copy()
+        # a trip starts at a node of the graph and ends at a place: one whose destination cell has no centre cannot be driven
+        known = np.isin(node, net.node_id) & np.isfinite(d["dest_lon"].to_numpy(float)) & np.isfinite(d["dest_lat"].to_numpy(float))
+        total = d.groupby("segment")["trips"].sum()
+        left_out = d["trips"].where(~known, 0.0).groupby(d["segment"]).sum()
+        self.uncovered = pd.DataFrame({"trips": total, "uncovered": left_out.reindex(total.index)})
+        d = d[known].drop(columns=["origin_h3_r9", "dest_h3_r9"], errors="ignore").copy()
+        for c in ("segment", "tod"):  # a few names over millions of rows
+            d[c] = d[c].astype("category")
         d["origin_node"] = np.searchsorted(net.node_id, d["origin_node"].to_numpy(np.int64))
+        if "dest_node" in d:
+            dn = d["dest_node"].to_numpy(np.int64)
+            pos = np.clip(np.searchsorted(net.node_id, dn), 0, len(net.node_id) - 1)
+            d["dest_node"] = np.where(net.node_id[pos] == dn, pos, -1)
         self.demand = d.reset_index(drop=True)
 
 
@@ -160,7 +372,14 @@ class Sim:
     def __init__(self, prep, params):
         self.prep, self.p = prep, params
         self.arm = params.get("arm", "A3")
-        self.rng = np.random.default_rng(int(params.get("seed", 0)))
+        if prep.inventory != inventory_of(self.arm):
+            raise ValueError(f"arm {self.arm} reads the {inventory_of(self.arm)} inventory but the inputs were prepared with the {prep.inventory} one. Fix: prepare them with run.prepare(raw, arm).")
+        # one stream each for the vehicles (spawn, charge, hours, compliance), the load already at the sites, and the choices and motion:
+        # the arms of a replicate share the seed, so the first two are the same in every arm, whatever the choices drew
+        ss = np.random.SeedSequence(int(params.get("seed", 0)))
+        self.rng_spawn, self.rng_bg, self.rng = (np.random.default_rng(s) for s in ss.spawn(3))
+        self.seek_at = float(params.get("seek_at", st.SEEK_AT))
+        self.ev_detour_max_min = float(params.get("ev_detour_max_min", 10.0))
         self.divisor = float(params.get("divisor", 3.0))
         self.compliance = float(params.get("compliance", 1.0))
         self.dt = float(params.get("dt_s", 30.0))
@@ -168,12 +387,21 @@ class Sim:
         self.start_s = float(params.get("start_h", 0.0)) * 3600.0
         self.hours = float(params.get("hours", 24.0))
         self.bg_share = float(params.get("bg_share", 1.0))
+        self.patience = tuple(params.get("patience_min", PATIENCE_MIN))
+        self.ring_margin_s = float(params.get("ring_margin_min", RING_MARGIN_MIN)) * 60.0
+        self.paths_high = int(params.get("paths_high", PATHS_HIGH))
+        self.cap_factor = float(params.get("trip_cap_factor", 3.0))
+        self.cap_add_m = float(params.get("trip_cap_add_m", 5000.0))
         s = prep.sites
         S = s.n
         self.res = choice.Reservations(s.cap)
         self.agents = st.Agents(0)
         self.tt = choice.TT(prep.tt_table, prep.net, self.agents, prep.cell_cov)
         self.pidx = 0
+        self.hour = 0
+        self.paths = prep.paths
+        self.paths.reset()
+        self.rev, self.fwd = prep.rev, prep.fwd  # bounded searches from a site, by kind of vehicle: the way to it and the way back
         self.bg_occ = np.zeros(S, np.int64)  # trucks parked at a site that the simulated agents did not bring
         self.occ_a = np.zeros(S, np.int64)  # agents in a place
         self.occ_g = np.zeros(S, np.int64)  # background cars charging
@@ -183,6 +411,8 @@ class Sim:
         self.visits = np.zeros(S, np.int64)
         self.peak_active = 0
         self.stuck = 0
+        self.cnt = defaultdict(int)  # things the run counts so the notebook can print them: caps, failed routes, closed sites, reneges
+        self.ep_agent, self.ep_wait = [], []  # one row for each wait that ended in a service: the agent and its wait in seconds
         self.parked_rows = []
         self.interstate = np.zeros((2, max(prep.net.n_interstate, 1)))
         self.occ_hist = {}
@@ -192,13 +422,20 @@ class Sim:
         return (self.q_a + self.q_g)[site_idx]
 
     def budgets(self, idx):
-        """Time in seconds a vehicle can still drive before it must stop, and for an EV the metres its charge reaches."""
-        ag = self.agents
+        """Time in seconds a vehicle can still drive before it must stop, and for an EV the metres its charge reaches.
+
+        The reach uses the cold of the edge the car is on and the speed it drives there, not a fixed temperature and speed.
+        """
+        ag, net = self.agents, self.prep.net
         idx = np.asarray(idx)
         t_left = np.minimum(np.minimum(st.HOURS_D - ag.d_s[idx], st.HOURS_W - ag.w_s[idx]), st.HOURS_B - ag.b_s[idx])
         ev = ag.cls[idx] == st.EV
         soc = np.nan_to_num(ag.soc[idx], nan=1.0)
-        per_km = step.kwh_per_km(20.0, 10.0)
+        arc = np.clip(ag.edge[idx], 0, None)
+        weather = self.prep.weather
+        temp = weather.temp_at(arc >> 1, self.hour) if weather is not None else step.DEFAULT_TEMP_C
+        v = np.maximum(net.arc_base[arc].astype(float) * ag.vfac[idx], 8.0)
+        per_km = step.kwh_per_km(v, temp)
         reach = np.where(ev, np.maximum(soc - ag.soc_res[idx], 0.0) * np.nan_to_num(ag.battery_kwh[idx], nan=75.0) / per_km * 1000.0, np.inf)
         return np.where(ev, 3 * 3600.0, np.maximum(t_left, 0.0)), reach
 
@@ -212,19 +449,51 @@ class Sim:
     # --- setup
     def start(self):
         p, prep = self.p, self.prep
-        ag = st.spawn(prep.demand, self.rng, 0.0, local_sample=float(p.get("local_sample", 1.0)), params=p)
+        ag = st.spawn(prep.demand, self.rng_spawn, 0.0, local_sample=float(p.get("local_sample", 1.0)), params=p)
         order = np.argsort(ag.t_depart, kind="stable")
         self.agents = ag
         self.tt.agents = ag
         self.order = order
-        self.ptr = 0
+        self.ptr = int(np.searchsorted(ag.t_depart[order], self.start_s, side="left"))  # a run of a window of the day starts at its first departure
         net = prep.net
         ag.dest_x[:], ag.dest_y[:] = net.xy(ag.dest_lon, ag.dest_lat)
-        ag.aware[:] = self.rng.random(len(ag)) < self.compliance
-        self.trace_ids = self.rng.choice(len(ag), size=min(int(p.get("trace_n", 300)), len(ag)), replace=False) if len(ag) else np.array([], int)
+        ag.aware[:] = self.rng_spawn.random(len(ag)) < self.compliance
+        ev = ag.cls == st.EV
+        ag.patience_s[ev] = self.rng_spawn.uniform(self.patience[0], self.patience[1], int(ev.sum())) * 60.0
+        self.trace_ids = self.rng_spawn.choice(len(ag), size=min(int(p.get("trace_n", 300)), len(ag)), replace=False) if len(ag) else np.array([], int)
         self.active = np.zeros(0, np.int64)
-        # the exit cells: destinations at a point of entry
         return ag
+
+    # --- searches from a site
+    def _cache(self, kind, mode):
+        d = self.rev if kind == "rev" else self.fwd
+        if mode not in d:
+            d[mode] = routing.TreeCache(self.prep.net.roads(mode), kind)
+        return d[mode]
+
+    def _detours(self, agents, sites, kind, other_nodes, need_s):
+        """Paths between each agent's node `other_nodes` and its site: `(start, end, ok)` of each in the path store.
+
+        `rev` is the way to the site (from the agent's node), `fwd` the way from the site back to the node. A search is made for
+        each site and kind of vehicle, and shared by the vehicles that name that site.
+        """
+        ag, prep = self.agents, self.prep
+        n = len(agents)
+        start, end, ok = np.full(n, -1, np.int64), np.full(n, -1, np.int64), np.zeros(n, bool)
+        ns = prep.site_node_idx[sites]
+        key = ag.cls[agents].astype(np.int64) * (len(prep.net.node_id) + 1) + ns
+        for k in np.unique(key):
+            m = np.flatnonzero(key == k)
+            mode, root = int(ag.cls[agents[m[0]]]), int(ns[m[0]])
+            road = prep.net.roads(mode)
+            tr = self._cache(kind, mode).get(root, float(np.max(need_s[m])))
+            if kind == "rev":
+                ptr, flat, good = routing.paths_to_root(road, tr, root, other_nodes[m])
+            else:
+                ptr, flat, good = routing.paths_from_root(road, tr, root, other_nodes[m])
+            s0, e0 = self.paths.add(ptr, flat)
+            start[m], end[m], ok[m] = s0, e0, good
+        return start, end, ok
 
     # --- one step
     def _spawn(self, t):
@@ -235,34 +504,53 @@ class Sim:
         if new.size == 0:
             return
         ag.tgt_x[new], ag.tgt_y[new] = ag.dest_x[new], ag.dest_y[new]
-        arc = net.first_arc(ag.origin_node[new], ag.tgt_x[new], ag.tgt_y[new], ag.cls[new].astype(np.int64), self.rng)
+        routed = np.zeros(len(new), bool)
+        rt = self.prep.routes
+        if rt is not None and len(rt):
+            cand = np.flatnonzero(np.isin(ag.segment[new], ROUTED_IDX) & (ag.dest_node[new] >= 0))
+            if cand.size:
+                a = new[cand]
+                start, end = rt.find(ag.cls[a], ag.origin_node[a], ag.dest_node[a])
+                ok = (start >= 0) & (end > start)
+                r = a[ok]
+                ag.edge[r] = self.paths.arcs[start[ok]]
+                ag.route_ptr[r], ag.route_end[r] = start[ok] + 1, end[ok]
+                ag.offset_m[r] = 0.0
+                ag.status[r] = st.DRIVING
+                routed[cand[ok]] = True
+                self.cnt["route_missing"] += int((~ok).sum())
+        walk = new[~routed]
+        arc = net.first_arc(ag.origin_node[walk], ag.tgt_x[walk], ag.tgt_y[walk], ag.cls[walk].astype(np.int64), self.rng)
         ok = arc >= 0
-        ag.edge[new[ok]] = arc[ok]
-        ag.offset_m[new[ok]] = 0.0
-        ag.status[new[ok]] = st.DRIVING
-        ag.status[new[~ok]] = st.STUCK
+        ag.edge[walk[ok]] = arc[ok]
+        ag.offset_m[walk[ok]] = 0.0
+        ag.status[walk[ok]] = st.DRIVING
+        ag.status[walk[~ok]] = st.STUCK
         self.stuck += int((~ok).sum())
         sx, sy = net.node_x[ag.origin_node[new]], net.node_y[ag.origin_node[new]]
         straight = np.hypot(ag.dest_x[new] - sx, ag.dest_y[new] - sy)
-        ag.trip_cap_s[new] = 3.0 * straight + 5000.0  # a trip that drives more metres than this has lost its way
+        ag.trip_cap_s[new] = self.cap_factor * straight + self.cap_add_m  # a trip that drives more metres than this has lost its way
         ag.t_spawn[new] = t
-        self.active = np.concatenate([self.active, new[ok]])
+        self.active = np.concatenate([self.active, new[routed | np.isin(new, walk[ok])]])
 
     def _hour_start(self, hour):
+        """The trucks the profile puts at each site this hour; they never take a place an agent holds."""
         s = self.prep.sites
         tr = s.kind == st.TRUCK
         p = np.clip(self.prep.bg_p[hour] * self.bg_share, 0.0, 1.0)
-        self.bg_occ = np.where(tr, self.rng.binomial(s.cap, p), 0).astype(np.int64)
+        draw = self.rng_bg.binomial(s.cap, p)
+        room = np.maximum(s.cap - self.occ_a - self.res.held, 0)
+        self.bg_occ = np.where(tr, np.minimum(draw, room), 0).astype(np.int64)
 
     def _ghosts(self, hour, t):
         s = self.prep.sites
         ev = s.kind == st.EV
         if not ev.any():
             return
-        done = self.rng.binomial(self.occ_g, 1.0 - np.exp(-s.mu_h * self.dt / 3600.0))
+        done = self.rng_bg.binomial(self.occ_g, 1.0 - np.exp(-s.mu_h * self.dt / 3600.0))
         self.occ_g -= done
         lam = self.prep.lam[hour] * self.bg_share * self.dt / 3600.0
-        arr = self.rng.poisson(lam)
+        arr = self.rng_bg.poisson(lam)
         free = np.maximum(s.cap - self.occ_a - self.occ_g - self.res.held, 0)
         now = np.minimum(arr, free)
         self.occ_g += now
@@ -320,7 +608,11 @@ class Sim:
         return dur, gain
 
     def _begin_service(self, idx, t, immediate=False):
-        """The agents `idx` take a place at their `target_site`: a stall for a truck, a port for an EV."""
+        """The agents `idx` take a place at their `target_site`: a stall for a truck, a port for an EV.
+
+        The wait is the time from the vehicle's first arrival at any site of this stop to the start of its service: a truck turned
+        away from a full lot and served at the next has waited from its first arrival.
+        """
         if len(idx) == 0:
             return
         s = self.prep.sites
@@ -330,8 +622,11 @@ class Sim:
         first = np.isnan(ag.t_first_arr[idx])
         ag.t_first_arr[idx[first]] = ag.t_site_arr[idx[first]]
         ag.t_served[idx] = t
-        ag.wait_s[idx] = 0.0 if immediate else np.maximum(t - ag.t_first_arr[idx], 0.0)
+        direct = immediate & (ag.tries[idx] == 0)  # a place was free on its first arrival: the step the loop notices it in is not a wait
+        ag.wait_s[idx] = np.where(direct, 0.0, np.maximum(t - ag.t_first_arr[idx], 0.0))
         ag.served[idx] = True
+        self.ep_agent.append(idx.copy())
+        self.ep_wait.append(ag.wait_s[idx].copy())
         dur = np.zeros(len(idx))
         if (~tr).any():
             e = np.flatnonzero(~tr)
@@ -341,10 +636,11 @@ class Sim:
             ag.kind[idx[e]] = 2
         if tr.any():
             k = np.flatnonzero(tr)
-            long = (ag.d_s[idx[k]] >= st.SEEK_AT * st.HOURS_D) | (ag.w_s[idx[k]] >= st.SEEK_AT * st.HOURS_W)
+            long = (ag.d_s[idx[k]] >= self.seek_at * st.HOURS_D) | (ag.w_s[idx[k]] >= self.seek_at * st.HOURS_W)
             dur[k] = np.where(long, TRUCK_REST_S + self.rng.random(len(k)) * 1800.0, TRUCK_BREAK_S + self.rng.random(len(k)) * 900.0)
             ag.kind[idx[k]] = np.where(long, 1, 0)
         ag.status[idx] = st.PARKED
+        ag.route_ptr[idx] = -1
         ag.t_free[idx] = t + dur
         ag.dwell_s[idx] = dur
         ag.speed_ms[idx] = 0.0
@@ -352,7 +648,7 @@ class Sim:
         np.add.at(self.visits, site, 1)
         rows = pd.DataFrame(
             {
-                "agent": idx, "site_id": s.site_id[site], "cls": np.where(tr, "truck", "ev"), "t_start": t, "t_end": t + dur,
+                "agent": idx, "site_id": s.out_id[site], "cls": np.where(tr, "truck", "ev"), "t_start": t, "t_end": t + dur,
                 "lon": s.lon[site], "lat": s.lat[site], "h3_15": s.site_h3_15[site], "kind": ag.kind[idx], "wait_s": ag.wait_s[idx],
             }
         )
@@ -386,6 +682,7 @@ class Sim:
             return
         first = np.isnan(ag.t_first_arr[arr])
         ag.t_first_arr[arr[first]] = ag.t_site_arr[arr[first]]
+        ag.route_ptr[arr], ag.route_end[arr] = -1, -1  # the drive to the site is over; the main route is kept for the way back
         # a vehicle that holds a place has it
         held = np.array([a in self.res.by_agent for a in arr.tolist()], bool)
         for a in arr[held].tolist():
@@ -405,47 +702,117 @@ class Sim:
             ok = rank < f
             go.append(rest[ok])
             bad = rest[~ok]
-            ev = bad[ag.cls[bad] == st.EV]
-            tr = bad[ag.cls[bad] == st.TRUCK]
-            if ev.size:  # join the line at the charger
-                ag.status[ev] = st.QUEUED
-                np.add.at(self.q_a, ag.target_site[ev], 1)
-                ag.t_site_arr[ev] = np.minimum(ag.t_site_arr[ev], t)
-            if tr.size:  # a full lot: back on the road from the lot for the next nearest
-                ag.tries[tr] += 1
-                self._resume_from_site(tr)
+            is_ev = ag.cls[bad] == st.EV
+            line = bad[is_ev & s.open[ag.target_site[bad]]]  # an open charger with every port in use: join the line
+            turned = bad[~(is_ev & s.open[ag.target_site[bad]])]  # a full lot, or a closed listing: on to the next site
+            if line.size:
+                ag.status[line] = st.QUEUED
+                np.add.at(self.q_a, ag.target_site[line], 1)
+                ag.t_site_arr[line] = np.minimum(ag.t_site_arr[line], t)
+            if turned.size:
+                self.cnt["closed_arrivals"] += int((~s.open[ag.target_site[turned]]).sum())
+                ag.tries[turned] += 1
+                self._resume_from_site(turned)
         go = np.concatenate(go)
         if go.size:
             self._begin_service(go, t, immediate=True)
 
+    def _renege(self, t):
+        """An EV that has waited in a line longer than its patience leaves it for the next site (a truck at a full lot leaves at once)."""
+        ag, s = self.agents, self.prep.sites
+        q = self.active[ag.status[self.active] == st.QUEUED]
+        gone = q[(t - ag.t_site_arr[q]) > ag.patience_s[q]]
+        if gone.size == 0:
+            return
+        np.subtract.at(self.q_a, ag.target_site[gone], 1)
+        ag.tries[gone] += 1
+        self.cnt["reneged"] += int(gone.size)
+        self._resume_from_site(gone)
+
     def _resume_from_site(self, idx):
-        """Put the vehicles `idx` back on the road at the node of their site, heading for their destination."""
-        ag, net, s = self.agents, self.prep.net, self.prep.sites
+        """Put the vehicles `idx` back on the road at the node of their site.
+
+        A vehicle that was on a long route goes back to the node it left the route at, by the shortest way, and drives the rest
+        of the route; any other vehicle heads for its destination by the tilted walk.
+        """
+        ag, net, prep = self.agents, self.prep.net, self.prep
         if len(idx) == 0:
             return
+        idx = np.asarray(idx)
         site = ag.target_site[idx]
-        node = np.array([net.node_index[int(n)] for n in s.node[site]])
-        ag.tgt_x[idx], ag.tgt_y[idx] = ag.dest_x[idx], ag.dest_y[idx]
-        arc = net.first_arc(node, ag.tgt_x[idx], ag.tgt_y[idx], ag.cls[idx].astype(np.int64), self.rng)
-        ok = arc >= 0
-        ag.edge[idx[ok]] = arc[ok]
-        ag.offset_m[idx[ok]] = 0.0
-        ag.status[idx[ok]] = st.DRIVING
-        ag.status[idx[~ok]] = st.STUCK
+        node = prep.site_node_idx[site]
+        routed = ag.main_ptr[idx] >= 0
+        placed = np.zeros(len(idx), bool)
+        if routed.any():
+            r = idx[routed]
+            start, end, ok = self._detours(r, site[routed], "fwd", ag.leave_node[r], np.maximum(ag.det_s[r], 120.0))
+            for j, a in enumerate(r):
+                if not ok[j]:
+                    self.cnt["rejoin_failed"] += 1
+                    continue
+                back = self.paths.arcs[start[j]: end[j]]
+                rest = self.paths.arcs[ag.main_ptr[a]: ag.main_end[a]]
+                whole = np.concatenate([back, rest])
+                if len(whole) == 0:  # it left the route at its destination
+                    ag.status[a] = st.DONE
+                    ag.arrived[a] = True
+                    ag.t_end[a] = self.t_now
+                    placed[np.flatnonzero(routed)[j]] = True
+                    continue
+                s0, _ = self.paths.add(np.array([0, len(whole)]), whole)
+                ag.edge[a] = self.paths.arcs[s0[0]]
+                ag.offset_m[a] = 0.0
+                ag.route_ptr[a], ag.route_end[a] = s0[0] + 1, s0[0] + len(whole)
+                ag.status[a] = st.DRIVING
+                placed[np.flatnonzero(routed)[j]] = True
+            ag.main_ptr[r], ag.main_end[r] = -1, -1
+        walk = idx[~placed]
+        if walk.size:
+            ag.route_ptr[walk], ag.route_end[walk] = -1, -1
+            ag.tgt_x[walk], ag.tgt_y[walk] = ag.dest_x[walk], ag.dest_y[walk]
+            arc = net.first_arc(prep.site_node_idx[ag.target_site[walk]], ag.tgt_x[walk], ag.tgt_y[walk], ag.cls[walk].astype(np.int64), self.rng)
+            ok = arc >= 0
+            ag.edge[walk[ok]] = arc[ok]
+            ag.offset_m[walk[ok]] = 0.0
+            ag.status[walk[ok]] = st.DRIVING
+            ag.status[walk[~ok]] = st.STUCK
         ag.target_site[idx] = -1
         ag.t_site_arr[idx] = np.inf
+
+    def _stretch(self, idx):
+        """The through vehicles of `idx` that can reach their exit with `ring_margin_min` to spare drive on: a site up the road takes them.
+
+        They are not counted as needing a site here. The agents that must stop now are returned.
+        """
+        ag = self.agents
+        thr = idx[ag.dest_exit[idx]]
+        if thr.size == 0:
+            return idx
+        b_s, b_m = self.budgets(thr)
+        net = self.prep.net
+        x, y = net.xy_of(ag.edge[thr], ag.offset_m[thr])
+        rem_m = np.hypot(x - ag.dest_x[thr], y - ag.dest_y[thr])
+        ev = ag.cls[thr] == st.EV
+        can = np.where(ev, rem_m + self.ring_margin_s * CRUISE_MS <= b_m, rem_m / CRUISE_MS + self.ring_margin_s <= b_s)
+        go = thr[can]
+        ag.stretched[go] = True
+        self.cnt["stretched"] += int(go.size)
+        return idx[~np.isin(idx, go)]
 
     def _needs(self, t, period):
         self._sync_res()
         ag, net = self.agents, self.prep.net
         act = self.active
-        drv = act[(ag.status[act] == st.DRIVING) & (ag.target_site[act] == -1) & ~ag.local[act]]
+        drv = act[(ag.status[act] == st.DRIVING) & (ag.target_site[act] == -1) & ~ag.local[act] & ~ag.stretched[act]]
         if drv.size == 0:
             return
         tr = ag.cls[drv] == st.TRUCK
         f = st.fatigue_of(ag, drv)
-        need = np.where(tr, f >= st.SEEK_AT, np.nan_to_num(ag.soc[drv], nan=1.0) <= ag.soc_trig[drv])
+        need = np.where(tr, f >= self.seek_at, np.nan_to_num(ag.soc[drv], nan=1.0) <= ag.soc_trig[drv])
         idx = drv[need]
+        if idx.size == 0:
+            return
+        idx = self._stretch(idx)
         if idx.size == 0:
             return
         new = np.isnan(ag.t_need[idx])
@@ -457,34 +824,55 @@ class Sim:
         a = np.fromiter(got.keys(), np.int64, len(got))
         sidx = np.fromiter(got.values(), np.int64, len(got))
         tt_s = self._tt_pairs(a, sidx)
+        s = self.prep.sites
         ag.target_site[a] = sidx
         ag.status[a] = st.SEEKING
         ag.t_site_arr[a] = t + tt_s
-        s = self.prep.sites
+        ag.det_s[a] = tt_s
         ag.tgt_x[a], ag.tgt_y[a] = net.xy(s.lon[sidx], s.lat[sidx])
+        # the drive to the site: the shortest path from the end of the arc the vehicle is on
+        u = net.a_to[ag.edge[a]].astype(np.int64)
+        ag.leave_node[a] = u
+        was_routed = ag.route_ptr[a] >= 0
+        ag.main_ptr[a] = np.where(was_routed, ag.route_ptr[a], -1)
+        ag.main_end[a] = np.where(was_routed, ag.route_end[a], -1)
+        start, end, ok = self._detours(a, sidx, "rev", u, tt_s)
+        ag.route_ptr[a[ok]], ag.route_end[a[ok]] = start[ok], end[ok]
+        ag.route_ptr[a[~ok]], ag.route_end[a[~ok]] = -1, -1  # no path in the search's reach: the tilted walk takes it there
+        self.cnt["seek_route_failed"] += int((~ok).sum())
 
     def _tt_pairs(self, agents_idx, site_idx):
-        """Travel time from each agent's place to its chosen site, from the table of the current period."""
-        pos, site, t, d = self.tt.lookup(agents_idx, self.pidx)
-        key = {}
-        for p_, s_, t_ in zip(pos.tolist(), site.tolist(), t.tolist()):
-            key.setdefault((p_, s_), t_)
-        pos2, site2, t2, d2 = self.tt.lookup(agents_idx, 0)
-        key0 = {}
-        for p_, s_, t_ in zip(pos2.tolist(), site2.tolist(), t2.tolist()):
-            key0.setdefault((p_, s_), t_)
-        return np.array([key.get((i, int(s)), key0.get((i, int(s)), 600.0)) for i, s in enumerate(site_idx)])
+        """Travel time from each agent's place to its chosen site, from the table of the current period (free flow if the period has no row)."""
+        n = len(agents_idx)
+        out = np.full(n, np.nan)
+        for pidx in (self.pidx, 0):
+            pos, site, t, d = self.tt.lookup(agents_idx, pidx)
+            k = pos.astype(np.int64) * (self.prep.sites.n + 1) + site
+            order = np.lexsort((t, k))
+            k, tt_sorted = k[order], t[order]
+            want = np.arange(n, dtype=np.int64) * (self.prep.sites.n + 1) + np.asarray(site_idx, dtype=np.int64)
+            at = np.clip(np.searchsorted(k, want), 0, max(len(k) - 1, 0))
+            hit = (k[at] == want) if len(k) else np.zeros(n, bool)
+            fill = np.isnan(out) & hit
+            out[fill] = tt_sorted[at[fill]]
+        miss = np.isnan(out)
+        if miss.any():  # no row for the pair in either period: ten minutes, and it is counted
+            self.cnt["tt_fallback"] += int(miss.sum())
+            out[miss] = 600.0
+        return out
 
     def _trips(self, t):
-        """End the trip of vehicles near their destination, and of those that have driven past their allowance."""
+        """End the trip of vehicles that arrive, and count the ones that have driven past their allowance (`lost`)."""
         ag, net = self.agents, self.prep.net
         act = self.active
         drv = act[(ag.status[act] == st.DRIVING)]
         if drv.size == 0:
             return
         x, y = net.xy_of(ag.edge[drv], ag.offset_m[drv])
-        near = np.hypot(x - ag.dest_x[drv], y - ag.dest_y[drv]) < ARRIVE_M
-        lost = ag.dist_m[drv] > ag.trip_cap_s[drv]
+        routed = ag.route_ptr[drv] >= 0
+        at_end = (ag.route_ptr[drv] >= ag.route_end[drv]) & (ag.offset_m[drv] >= net.arc_len[ag.edge[drv]] - 1.0)
+        near = np.where(routed, at_end, np.hypot(x - ag.dest_x[drv], y - ag.dest_y[drv]) < ARRIVE_M)
+        lost = ~routed & (ag.dist_m[drv] > ag.trip_cap_s[drv])
         arrived = drv[near]
         ag.arrived[arrived] = True
         ex = arrived[ag.dest_exit[arrived]]
@@ -493,7 +881,36 @@ class Sim:
         ag.status[ex] = st.EXITED
         gone = drv[lost & ~near]
         ag.status[gone] = st.DONE
+        ag.lost[gone] = True
         ag.t_end[np.concatenate([arrived, gone])] = t
+
+    def _stranded(self, t):
+        """A vehicle on its way to a site that runs out of charge (an EV) or hours (a truck) before it gets there stops where it is."""
+        ag = self.agents
+        sk = self.active[ag.status[self.active] == st.SEEKING]
+        if sk.size == 0:
+            return
+        ev = ag.cls[sk] == st.EV
+        dead = np.where(ev, np.nan_to_num(ag.soc[sk], nan=1.0) <= 0.0, st.fatigue_of(ag, sk) >= 1.0)
+        stop = sk[dead]
+        if stop.size == 0:
+            return
+        for a in stop.tolist():
+            self.res.release(a)
+        ag.status[stop] = st.OVERFLOW
+        ag.target_site[stop] = -1
+        ag.route_ptr[stop], ag.route_end[stop] = -1, -1
+        ag.needed[stop] = True
+        ag.t_end[stop] = t
+        ag.speed_ms[stop] = 0.0
+        self.cnt["stranded_seeking"] += int(stop.size)
+
+    def _release_dead(self):
+        """A place held for a vehicle that is stuck, out of hours or finished goes back to the site."""
+        dead = (st.STUCK, st.OVERFLOW, st.DONE, st.EXITED)
+        for a in [a for a in self.res.by_agent if self.agents.status[a] in dead]:
+            self.res.release(a)
+            self.cnt["held_places_freed"] += 1
 
     def _overflow(self, t):
         ag = self.agents
@@ -516,26 +933,27 @@ class Sim:
         mv = act[(stt == st.DRIVING) | (stt == st.SEEKING)]
         at = act[(stt == st.QUEUED) | (stt == st.PARKED) | (stt == st.OVERFLOW)]
         out = {}
+        hour = int(t // 3600) % 24
         for res in (9, 10):
             cells = np.concatenate([net.cell_of(ag.edge[mv], ag.offset_m[mv], res), (net.node_c9 if res == 9 else net.node_c10)[self._node_of(at)]])
             sel = np.concatenate([mv, at])
             w = ag.weight[sel]
             ev = (ag.cls[sel] == st.EV).astype(np.int64)
             if len(cells) == 0:
-                out[res] = pd.DataFrame({"t": [], f"h3_r{res}": [], "n_trucks": [], "n_evs": []})
+                out[res] = pd.DataFrame({c: pd.Series(dtype=t) for c, t in DENS_DTYPES[f"density_r{res}"].items()})  # typed: a float column would round 64-bit cell ids
                 continue
             u, inv = np.unique(cells, return_inverse=True)
             nt = np.bincount(inv, weights=w * (1 - ev), minlength=len(u))
             ne = np.bincount(inv, weights=w * ev, minlength=len(u))
-            out[res] = pd.DataFrame({"t": t, f"h3_r{res}": u, "n_trucks": np.rint(nt).astype(np.int32), "n_evs": np.rint(ne).astype(np.int32)})
+            out[res] = pd.DataFrame({"t": t, f"h3_r{res}": u, "n_trucks": np.rint(nt).astype(np.int32), "n_evs": np.rint(ne).astype(np.int32),
+                                     "n_general": np.rint(self.prep.general_at(u, hour, res)).astype(np.int32)})
         self.dens9.append(out[9])
         self.dens10.append(out[10])
         occ = self._occupied_total()
         q = self.q_a + self.q_g
         keep = np.flatnonzero((occ > 0) | (q > 0) | (self.res.held > 0))
-        self.site_rows.append(
-            pd.DataFrame({"t": t, "site_id": s.site_id[keep], "occupied": occ[keep].astype(np.int32), "queue": q[keep].astype(np.int32), "reserved": self.res.held[keep].astype(np.int32)})
-        )
+        rows = pd.DataFrame({"t": t, "site_id": s.out_id[keep], "occupied": occ[keep].astype(np.int32), "queue": q[keep].astype(np.int32), "reserved": self.res.held[keep].astype(np.int32)})
+        self.site_rows.append(rows.groupby(["t", "site_id"], as_index=False).sum())  # two records of one place are one site in the output
         self.occ_hist[int(t // 300)] = occ.copy()
         if len(self.trace_ids):
             tid = self.trace_ids
@@ -550,8 +968,29 @@ class Sim:
         out = net.a_to[ag.edge[idx]].astype(np.int64)
         has = ag.target_site[idx] >= 0
         if has.any():
-            out[has] = [net.node_index[int(n)] for n in s.node[ag.target_site[idx][has]]]
+            out[has] = self.prep.site_node_idx[ag.target_site[idx][has]]
         return out
+
+    def _paths_gc(self):
+        """Forget the detour paths nobody drives any more, when they have grown past `paths_high` arcs (a day adds tens of millions)."""
+        ps = self.paths
+        if ps.top - ps.S0 < self.paths_high:
+            return
+        ag = self.agents
+        dead = np.isin(ag.status, (st.DONE, st.EXITED, st.STUCK, st.OVERFLOW))
+        pairs = (("route_ptr", "route_end"), ("main_ptr", "main_end"))
+        rows = [np.flatnonzero(getattr(ag, a) >= ps.S0) for a, _ in pairs]
+        keep = [r[~dead[r]] for r in rows]
+        for (a, b), r in zip(pairs, rows):
+            gone = r[dead[r]]
+            getattr(ag, a)[gone], getattr(ag, b)[gone] = -1, -1
+        new_s, new_e = ps.compact(np.concatenate([getattr(ag, a)[k] for (a, _), k in zip(pairs, keep)]),
+                                  np.concatenate([getattr(ag, b)[k] for (_, b), k in zip(pairs, keep)]))
+        at = 0
+        for (a, b), k in zip(pairs, keep):
+            getattr(ag, a)[k], getattr(ag, b)[k] = new_s[at: at + len(k)], new_e[at: at + len(k)]
+            at += len(k)
+        self.cnt["paths_compacted"] += 1
 
     def _heartbeat(self, k, n_steps, elapsed_s):
         """Write the steps done to the file of `params["heartbeat"]` (when given), so the notebook can show how far a run is."""
@@ -566,28 +1005,41 @@ class Sim:
         n_steps = int(round(self.hours * 3600.0 / self.dt))
         every = max(int(round(self.site_s / self.dt)), 1)
         self.dens9, self.dens10, self.site_rows, self.trace_rows = [], [], [], []
+        spill = self.p.get("spill_dir")
+        if spill:  # the tables of the day are written in parts as the run goes (a task has little memory to hold them)
+            rows = int(self.p.get("spill_rows", 500_000))
+            self.dens9 = SpillList(spill, "density_r9", DENS_DTYPES["density_r9"], rows)
+            self.dens10 = SpillList(spill, "density_r10", DENS_DTYPES["density_r10"], rows)
+            self.site_rows = SpillList(spill, "site_state", DENS_DTYPES["site_state"], rows)
+            self.trace_rows = SpillList(spill, "trace", DENS_DTYPES["trace"], rows)
         last_hour = -1
         t_wall = time.time()
         for k in range(n_steps):
             if k % HEARTBEAT_STEPS == 0:
                 self._heartbeat(k, n_steps, time.time() - t_wall)
             t = self.start_s + k * self.dt
+            self.t_now = t
             hour = int(t // 3600) % 24
+            self.hour = hour
             period = _cmap_period(hour)
             self.pidx = _pidx(period)
             if hour != last_hour:
                 self._hour_start(hour)
                 last_hour = hour
+            self._paths_gc()
             self._spawn(t)
             self._ghosts(hour, t)
             self._release(t)
             self._sync_res()
-            step.advance(ag, net, None, self.dt, period, prep.weather, self.rng, hour=hour, interstate_counts=self.interstate, active=self.active)
+            step.advance(ag, net, None, self.dt, period, prep.weather, self.rng, hour=hour, interstate_counts=self.interstate, active=self.active, paths=self.paths.arcs)
+            self._stranded(t)
             self._arrivals(t + self.dt)
+            self._renege(t + self.dt)
             self._start_queue(t + self.dt)
             self._needs(t, period)
             self._trips(t)
             self._overflow(t)
+            self._release_dead()
             ev = prep.sites.kind == st.EV
             self.busy_s += np.where(ev, self.occ_a + self.occ_g, self.occ_a + self.bg_occ) * self.dt
             if k % 10 == 0:
@@ -599,56 +1051,76 @@ class Sim:
         return self
 
 
-def _wait_minutes(sim):
-    """Wait of each agent that needed a site, in minutes: first arrival at a site to service, or to the end of the run."""
+def _episodes(sim):
+    """Every wait of the run as `(agent, minutes, served)`.
+
+    A wait runs from a vehicle's first arrival at a site to the start of its service (or, if it is not served, to the end of its
+    trip or of the run): it is time at a site or in a line for one. A vehicle that ran out of hours or charge before it reached
+    any site has no wait: it is in the overflow count.
+    """
     ag = sim.agents
-    need = ag.needed & ~ag.local
-    idx = np.flatnonzero(need)
-    end = np.where(np.isnan(ag.t_end[idx]), sim.t_final, ag.t_end[idx])
-    served = ag.served[idx]
-    arrived = ~np.isnan(ag.t_first_arr[idx])
-    w = np.where(served, ag.wait_s[idx], np.where(arrived, end - ag.t_first_arr[idx], end - np.nan_to_num(ag.t_need[idx], nan=0.0)))
-    # an agent served earlier in the day is not in line now; wait_s holds its last wait
-    return idx, np.maximum(w, 0.0) / 60.0
+    if sim.ep_agent:
+        a_s, w_s = np.concatenate(sim.ep_agent), np.concatenate(sim.ep_wait)
+    else:
+        a_s, w_s = np.zeros(0, np.int64), np.zeros(0)
+    op = np.flatnonzero(~np.isnan(ag.t_first_arr) & np.isnan(ag.t_served) & ~ag.local)
+    end = np.where(np.isnan(ag.t_end[op]), sim.t_final, ag.t_end[op])
+    w_o = np.maximum(end - ag.t_first_arr[op], 0.0)
+    return np.concatenate([a_s, op]), np.concatenate([w_s, w_o]) / 60.0, np.concatenate([np.ones(len(a_s), bool), np.zeros(len(op), bool)])
 
 
 def _metrics(sim):
     ag, s = sim.agents, sim.prep.sites
-    idx, w = _wait_minutes(sim)
-    n_need = len(idx)
+    idx, w, served = _episodes(sim)
+    need = np.flatnonzero(ag.needed & ~ag.local)
+    n_need = len(need)
+    n_wait = len(idx)
     over = int((ag.status == st.OVERFLOW).sum())
-    exited_needing = int(((ag.status == st.EXITED) & ag.needed & ~ag.served).sum())
+    n_stretch = int(ag.stretched.sum())
     started = ~np.isnan(ag.t_spawn) & (ag.status != st.PENDING)
     n_agents = int(np.rint(ag.weight[started].sum())) if len(ag) else 0
+    used = (s.cls_code <= 2) & s.open & (s.cap > 0)  # truck stops, public parking and DC sites: a level-2 charger is not a place a trip is planned around
+    used2 = (s.cls_code == 3) & s.open & (s.cap > 0)
     m = {
         "overflow": over,
-        "p95_wait_min": float(np.percentile(w, 95)) if n_need else 0.0,
-        "share_wait_over_30": float((w > 30).mean()) if n_need else 0.0,
-        "idle_site_share": float((sim.visits[s.cap > 0] == 0).mean()) if (s.cap > 0).any() else 0.0,
-        "absorbed_by_ring": float(exited_needing / n_need) if n_need else 0.0,
+        "p95_wait_min": float(np.percentile(w, 95)) if n_wait else 0.0,
+        "share_wait_over_30": float((w > 30).mean()) if n_wait else 0.0,
+        "idle_site_share": float((sim.visits[used] == 0).mean()) if used.any() else 0.0,
+        "absorbed_by_ring": float(n_stretch / (n_need + n_stretch)) if (n_need + n_stretch) else 0.0,
         "n_agents": n_agents,
     }
-    tr = ag.cls[idx] == st.TRUCK
+    tr_e = ag.cls[idx] == st.TRUCK
     summary = {
         "n_agents_peak": int(sim.peak_active),
         "n_needed": int(n_need),
-        "n_needed_trucks": int(tr.sum()),
-        "n_needed_evs": int((~tr).sum()),
+        "n_needed_trucks": int((ag.cls[need] == st.TRUCK).sum()),
+        "n_needed_evs": int((ag.cls[need] == st.EV).sum()),
         "overflow_trucks": int(((ag.status == st.OVERFLOW) & (ag.cls == st.TRUCK)).sum()),
         "overflow_evs": int(((ag.status == st.OVERFLOW) & (ag.cls == st.EV)).sum()),
         "served": int(ag.served.sum()),
-        "p95_wait_trucks": float(np.percentile(w[tr], 95)) if tr.any() else 0.0,
-        "p95_wait_evs": float(np.percentile(w[~tr], 95)) if (~tr).any() else 0.0,
+        "waits": int(n_wait),
+        "waits_unserved": int((~served).sum()),
+        "p95_wait_trucks": float(np.percentile(w[tr_e], 95)) if tr_e.any() else 0.0,
+        "p95_wait_evs": float(np.percentile(w[~tr_e], 95)) if (~tr_e).any() else 0.0,
         "arrived": int(ag.arrived.sum()),
-        "stuck": int(sim.stuck),
+        "stuck": int((ag.status == st.STUCK).sum()),
         "started": int(started.sum()),
+        "stretched": n_stretch,
+        "lost_total": int(ag.lost.sum()),
+        "lost_weighted": int(np.rint(ag.weight[ag.lost].sum())),
+        "idle_site_share_l2": float((sim.visits[used2] == 0).mean()) if used2.any() else 0.0,
+        "dispatched_total": int(((~np.isnan(ag.t_spawn)) & ~ag.local).sum()),
     }
     ov = np.flatnonzero(ag.status == st.OVERFLOW)
     # a vehicle that ran out of hours or charge where the travel-time table has no cell within reach: no site could be offered
     summary["overflow_outside_table"] = int((sim.tt.covered(ov) < 0).sum()) if len(ov) else 0
     for k, name in enumerate(st.SEGMENTS):
         summary[f"overflow_{name}"] = int(((ag.status == st.OVERFLOW) & (ag.segment == k)).sum())
-        summary[f"needed_{name}"] = int((ag.segment[idx] == k).sum())
+        summary[f"needed_{name}"] = int((ag.segment[need] == k).sum())
+        summary[f"lost_{name}"] = int((ag.lost & (ag.segment == k)).sum())
+        summary[f"started_{name}"] = int((started & (ag.segment == k)).sum())
+    for k, v in sim.cnt.items():
+        summary[f"n_{k}"] = int(v)
     return m, summary
 
 
@@ -676,27 +1148,42 @@ def _validation(sim):
         m = ~np.isnan(obs) & tr & (s.cap > 0)
         if m.any():
             err.append((occ[m] / s.cap[m] - obs[m]).mean())
-    if by_hour_pub:
-        out["public_peak_util"] = float(max(np.nanmean(v) for v in by_hour_pub.values()))
-        out["truck_peak_util"] = float(max(np.nanmean(v) for v in by_hour_all.values()))
+    def peak_mean(by_hour):
+        means = [float(np.mean([x for x in v if np.isfinite(x)])) for v in by_hour.values() if any(np.isfinite(x) for x in v)]
+        return max(means) if means else None
+
+    for key, by_hour in (("public_peak_util", by_hour_pub), ("truck_peak_util", by_hour_all)):
+        val = peak_mean(by_hour)
+        if val is not None:
+            out[key] = val
     if err:
         out["tpims_bias"] = float(np.mean(err))
     out["start_h"] = float(start_h)
     return out
 
 
-def prepare(raw):
-    return raw if isinstance(raw, Prepared) else Prepared(raw)
+def inventory_of(arm):
+    """`single` for the arms that read one source (A0, A1), `resolved` for the others."""
+    return "single" if arm in SINGLE_ARMS else "resolved"
+
+
+def prepare(raw, arm="A3"):
+    """The inputs of a run as a `Prepared` with the inventory of `arm` (a `Prepared` given is returned as it is)."""
+    return raw if isinstance(raw, Prepared) else Prepared(raw, inventory=inventory_of(arm))
 
 
 def run_one(params, inputs):
     """One run for `params` (arm, shock, seed, hours, ...) on `inputs` (raw frames or a `Prepared`): tables and metrics."""
-    prep = prepare(inputs)
+    prep = prepare(inputs, params.get("arm", "A3"))
     sim = Sim(prep, params).run()
     metrics, summary = _metrics(sim)
 
-    def cat(rows, cols):
-        return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame({c: [] for c in cols})
+    def cat(rows, cols, table=None):
+        if isinstance(rows, SpillList):
+            return rows
+        if rows:
+            return pd.concat(rows, ignore_index=True)
+        return pd.DataFrame({c: pd.Series(dtype=DENS_DTYPES[table][c]) if table in DENS_DTYPES else [] for c in cols})
 
     parked = cat(sim.parked_rows, ["agent", "site_id", "cls", "t_start", "t_end", "lon", "lat", "h3_15", "kind", "wait_s"])
     t0 = pd.Timestamp(params.get("sim_start", "2026-01-30T06:00:00Z"))
@@ -706,11 +1193,11 @@ def run_one(params, inputs):
     return {
         "metrics": metrics,
         "summary": summary,
-        "density_r9": cat(sim.dens9, ["t", "h3_r9", "n_trucks", "n_evs"]),
-        "density_r10": cat(sim.dens10, ["t", "h3_r10", "n_trucks", "n_evs"]),
-        "site_state": cat(sim.site_rows, ["t", "site_id", "occupied", "queue", "reserved"]),
+        "density_r9": cat(sim.dens9, ["t", "h3_r9", "n_trucks", "n_evs", "n_general"], "density_r9"),
+        "density_r10": cat(sim.dens10, ["t", "h3_r10", "n_trucks", "n_evs", "n_general"], "density_r10"),
+        "site_state": cat(sim.site_rows, ["t", "site_id", "occupied", "queue", "reserved"], "site_state"),
         "parked": parked,
-        "trace": cat(sim.trace_rows, ["t", "agent", "cls", "lon", "lat"]),
+        "trace": cat(sim.trace_rows, ["t", "agent", "cls", "lon", "lat"], "trace"),
         "validation": _validation(sim),
         "interstate": sim.interstate,
     }

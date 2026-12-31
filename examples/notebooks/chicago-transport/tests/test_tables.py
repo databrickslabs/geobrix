@@ -114,3 +114,28 @@ def test_default_twin_function_is_the_product_h3_to_string():
     from chicago.tables import _product_h3_to_string
 
     assert "h3_h3tostring(`site_h3_cellid`)" in str(_product_h3_to_string("site_h3_cellid"))
+
+
+def test_persist_where_creates_the_table_from_its_ddl_and_replaces_only_the_rows_that_match():
+    from unittest.mock import MagicMock
+
+    from pyspark.sql.types import DoubleType
+
+    from chicago.tables import persist_where
+
+    spark, df = MagicMock(), MagicMock()
+    spark.catalog.tableExists.return_value = False
+    spark.table.return_value.schema = StructType([StructField("run_id", StringType()), StructField("shock", StringType()), StructField("x", DoubleType())])
+    persist_where(spark, df, "sim_x", where="shock = 'none'", ddl="run_id STRING, shock STRING, x DOUBLE")
+    spark.sql.assert_called_once_with("CREATE TABLE IF NOT EXISTS sim_x (run_id STRING, shock STRING, x DOUBLE) USING DELTA")
+    cols = df.select.call_args.args
+    assert [str(c).split("AS ")[-1].strip("`'>") for c in cols] == ["run_id", "shock", "x"]      # the table's order and its types
+    w = df.select.return_value.write
+    w.format.assert_called_once_with("delta")
+    w.format.return_value.mode.assert_called_once_with("overwrite")
+    w.format.return_value.mode.return_value.option.assert_called_once_with("replaceWhere", "shock = 'none'")
+    w.format.return_value.mode.return_value.option.return_value.saveAsTable.assert_called_once_with("sim_x")
+    spark.catalog.tableExists.return_value = True
+    spark.sql.reset_mock()
+    persist_where(spark, df, "sim_x", where="shock = 'none'", ddl="run_id STRING")
+    spark.sql.assert_not_called()                       # an existing table is not created again

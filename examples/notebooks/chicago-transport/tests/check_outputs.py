@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check an executed notebook's outputs, and optionally the tables it wrote.
 
-    python3 check_outputs.py <notebook.ipynb> [--min-images N] [--expect TEXT]... [--sql STATEMENT]...
+    python3 check_outputs.py <notebook.ipynb> [--min-images N] [--expect TEXT]... [--forbid TEXT]... [--sql STATEMENT]...
                              [--profile P --warehouse WAREHOUSE_ID]
 
 The notebook passes when
@@ -10,6 +10,7 @@ The notebook passes when
 * it holds at least `--min-images` image outputs (PNG, JPEG, GIF or SVG, or HTML with an embedded `data:image`),
 * every `--expect TEXT` appears in the text of some output (printed text, plain-text results, HTML), never in the
   source or markdown cells (a word of the code is not a result), and
+* no `--forbid TEXT` appears in the text of any output (a path of a workspace user, a warning), and
 * every `--sql STATEMENT` returns one row whose boolean column `ok` is true, run on the SQL warehouse through the
   Databricks CLI with the named profile (the CLI is never asked to log in; an expired login is a failed check).
 
@@ -50,7 +51,7 @@ def collect(nb):
     return errors, images, "\n".join(texts)
 
 
-def check_notebook(path, min_images=0, expect=()):
+def check_notebook(path, min_images=0, expect=(), forbid=()):
     """The notebook checks as `[(ok, message)]`."""
     with open(path, encoding="utf-8") as f:
         nb = json.load(f)
@@ -63,6 +64,8 @@ def check_notebook(path, min_images=0, expect=()):
     results.append((images >= min_images, f"{images} image output(s), need at least {min_images}"))
     for e in expect:
         results.append((e in text, f"output text contains {e!r}"))
+    for f_ in forbid:
+        results.append((f_ not in text, f"output text lacks {f_!r}"))
     return results
 
 
@@ -110,13 +113,14 @@ def main(argv=None):
     ap.add_argument("notebook")
     ap.add_argument("--min-images", type=int, default=0)
     ap.add_argument("--expect", action="append", default=[])
+    ap.add_argument("--forbid", action="append", default=[])
     ap.add_argument("--sql", action="append", default=[])
     ap.add_argument("--profile")
     ap.add_argument("--warehouse")
     a = ap.parse_args(argv)
     if a.sql and not (a.profile and a.warehouse):
         ap.error("--sql needs --profile and --warehouse")
-    results = check_notebook(a.notebook, a.min_images, a.expect)
+    results = check_notebook(a.notebook, a.min_images, a.expect, a.forbid)
     results += [sql_ok(s, a.warehouse, a.profile) for s in a.sql]
     for ok, msg in results:
         print(("PASS  " if ok else "FAIL  ") + msg)

@@ -3,6 +3,8 @@ import ctypes
 import gc
 import json
 import os
+import shutil
+import tempfile
 import time
 import traceback
 
@@ -17,8 +19,8 @@ SIM_TABLES = {
     "sim_runs": "run_id STRING, arm STRING, shock STRING, rep INT, seed BIGINT, status STRING, n_agents_peak INT, inputs_version STRING",
     "sim_metrics": "run_id STRING, arm STRING, shock STRING, rep INT, overflow BIGINT, p95_wait_min DOUBLE, share_wait_over_30 DOUBLE, "
     "idle_site_share DOUBLE, absorbed_by_ring DOUBLE, n_agents INT",
-    "sim_density_r9": "run_id STRING, arm STRING, shock STRING, stat STRING, t TIMESTAMP, h3_r9 BIGINT, n_trucks INT, n_evs INT",
-    "sim_density_r10": "run_id STRING, arm STRING, shock STRING, stat STRING, t TIMESTAMP, h3_r10 BIGINT, n_trucks INT, n_evs INT",
+    "sim_density_r9": "run_id STRING, arm STRING, shock STRING, stat STRING, t TIMESTAMP, h3_r9 BIGINT, n_trucks INT, n_evs INT, n_general INT",
+    "sim_density_r10": "run_id STRING, arm STRING, shock STRING, stat STRING, t TIMESTAMP, h3_r10 BIGINT, n_trucks INT, n_evs INT, n_general INT",
     "sim_site_state": "run_id STRING, arm STRING, shock STRING, stat STRING, t TIMESTAMP, site_id BIGINT, class STRING, occupied INT, "
     "queue INT, reserved INT",
     "sim_validation": "run_id STRING, arm STRING, shock STRING, rep INT, kind STRING, metric STRING, value DOUBLE",
@@ -26,12 +28,16 @@ SIM_TABLES = {
 
 
 def grid_rows(arms, shocks, reps, base_seed):
-    """One dict per run: every arm and replicate of every shock, a distinct seed each (`base_seed` plus the row's index)."""
+    """One dict per run: every arm and replicate of every shock.
+
+    The seed is the replicate's (`base_seed` plus `rep`): the five arms of a replicate share it, so they start the same vehicles
+    with the same tanks and hours, and a difference between arms is the arm and not the draw (common random numbers).
+    """
     rows = []
     for shock in shocks:
         for arm in arms:
             for rep in range(reps):
-                rows.append({"run_id": f"{shock}-{arm}-r{rep:02d}", "shock": shock, "arm": arm, "rep": rep, "seed": base_seed + len(rows)})
+                rows.append({"run_id": f"{shock}-{arm}-r{rep:02d}", "shock": shock, "arm": arm, "rep": rep, "seed": base_seed + rep})
     return rows
 
 
@@ -45,17 +51,18 @@ def _rss_peak_mb():
     return int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
 
 
-def _prepared(path):
-    """The inputs of a folder, built once for every run a process makes."""
-    if path not in _CACHE:
+def _prepared(path, inventory="resolved"):
+    """The inputs of a folder for one inventory, built once for every run of that inventory a process makes."""
+    key = (path, inventory)
+    if key not in _CACHE:
         _CACHE.clear()
-        _CACHE[path] = run_mod.Prepared(run_mod.load_inputs(path), consume=True)
+        _CACHE[key] = run_mod.Prepared(run_mod.load_inputs(path, lazy=True), consume=True, inventory=inventory)
         gc.collect()
         try:  # hand the memory of the frames back to the system
             ctypes.CDLL("libc.so.6").malloc_trim(0)
         except OSError:
             pass
-    return _CACHE[path]
+    return _CACHE[key]
 
 
 def _long(row, d, kind):
@@ -88,14 +95,19 @@ def apply_runs(pdf):
         folder = f"{row['out_dir']}/{row['run_id']}"
         try:
             t0 = time.time()
-            prep = _prepared(row["inputs_dir"])
+            prep = _prepared(row["inputs_dir"], run_mod.inventory_of(row["arm"]))
             t_prep = time.time() - t0
             os.makedirs(folder, exist_ok=True)
             params["heartbeat"] = f"{folder}/heartbeat.json"
-            out = run_mod.run_one(params, prep)
-            with open(f"{folder}/timing.json", "w") as f:
-                json.dump({"inputs_s": round(t_prep, 1), "run_s": round(time.time() - t0 - t_prep, 1), "rss_peak_mb": _rss_peak_mb()}, f)
-            _write_run(row, out, folder)
+            spill = tempfile.mkdtemp(prefix="gbx-sim-")  # the tables of the day are written in parts here as the run goes, then to the Volume
+            params["spill_dir"] = spill
+            try:
+                out = run_mod.run_one(params, prep)
+                with open(f"{folder}/timing.json", "w") as f:
+                    json.dump({"inputs_s": round(t_prep, 1), "run_s": round(time.time() - t0 - t_prep, 1), "rss_peak_mb": _rss_peak_mb()}, f)
+                _write_run(row, out, folder)
+            finally:
+                shutil.rmtree(spill, ignore_errors=True)
             status, peak = "ok", int(out["summary"]["n_agents_peak"])
         except Exception:  # a run that fails is a row of the manifest, so one bad run does not hide the others
             os.makedirs(folder, exist_ok=True)

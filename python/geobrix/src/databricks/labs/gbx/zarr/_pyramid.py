@@ -2729,6 +2729,19 @@ def _root_row(spark, plan, cube, root, identity, *, mode, built_at, counts=None,
     )
 
 
+def _insert_row(spark, table, row, *, root, what, fix) -> None:
+    """Add ``row`` to the catalog; a failure is a ``ZarrError`` with a ``Fix:``, not a raw Spark error. ``what`` says
+    which row it was (the row a stopped build left out, or the one that records new labels); the root is untouched.
+    """
+    try:
+        _catalog.append_row(spark, table, row)
+    except Exception as exc:  # noqa: BLE001
+        raise ZarrError(
+            f"the {what} of the pyramid at {root} could not be written to {table}: {type(exc).__name__}: {exc}.",
+            fix=fix,
+        ) from exc
+
+
 def _heal(spark, table, plan, cube, root, identity, latest, newest) -> tuple:
     """With the lease held: add the row a stopped build left out. Returns ``(built_at, row)``: the ``built_at`` the
     next row must follow (the latest of the build's row and ``newest``, the latest at the path; ``None`` for none),
@@ -2771,7 +2784,15 @@ def _heal(spark, table, plan, cube, root, identity, latest, newest) -> tuple:
         mode="create" if latest is None else "append",
         built_at=_catalog.next_built_at(behind),
     )
-    _catalog.append_row(spark, table, row)
+    _insert_row(
+        spark,
+        table,
+        row,
+        root=root,
+        what="catalog row a stopped build left out",
+        fix="fix the table (its schema, or your privileges on it), then run mode='append' on the pyramid again with "
+        "the same catalog_table, name= and labels=: the root is as it was, and the append adds the row",
+    )
     _LOG.warning(
         "added the catalog row of %s, which a stopped build had not (%s, %d steps)",
         root,
@@ -2819,7 +2840,15 @@ def _no_step_row(spark, table, plan, cube, root, identity, latest, previous):
             counts=(0, 0),
             built_by=_catalog.current_user(spark),
         )
-        _catalog.append_row(spark, table, row)
+        _insert_row(
+            spark,
+            table,
+            row,
+            root=root,
+            what="catalog row that records the new labels",
+            fix="fix the table (its schema, or your privileges on it), then run mode='append' on the pyramid again with "
+            "the same catalog_table, name= and labels=: the root keeps its old labels until the row is written",
+        )
     _stamp_root(root, cube, identity)
     return row
 

@@ -949,7 +949,7 @@ def test_a_no_op_append_with_new_labels_writes_a_row_and_then_the_root(spark_del
     before = _bytes(out)
     with monkeypatch.context() as m:
         _killed_row(m)
-        with pytest.raises(RuntimeError, match="could not be written"):
+        with pytest.raises(ZarrError, match="could not be written.*Fix:"):
             gbx_zarr_pyramid(spark_delta, src, out, mode="append", catalog_table=cat, labels={"tier": "public"})  # fmt: skip
     assert _bytes(out) == before  # no row, so the root is as it was
     assert spark_delta.table(cat).count() == 1
@@ -972,7 +972,7 @@ def test_a_heal_whose_insert_fails_leaves_the_root_as_it_was(spark_delta, cat, t
         with pytest.raises(ZarrError):
             gbx_zarr_pyramid(spark_delta, src, out, catalog_table=cat, tms="native", name="ida", labels={"tier": "gold"})  # fmt: skip
         before = _bytes(out)
-        with pytest.raises(RuntimeError, match="could not be written"):
+        with pytest.raises(ZarrError, match="could not be written.*Fix:"):
             gbx_zarr_pyramid(spark_delta, src, out, mode="append", catalog_table=cat, name="ida", labels={"tier": "x"})  # fmt: skip
     assert _bytes(out) == before and spark_delta.table(cat).count() == 0
 
@@ -985,7 +985,7 @@ def test_a_legacy_heal_whose_insert_fails_adds_only_the_build_id_and_lists_once(
     before = _cube_of(out)
     with monkeypatch.context() as m:
         _killed_row(m)
-        with pytest.raises(RuntimeError, match="could not be written"):
+        with pytest.raises(ZarrError, match="could not be written.*Fix:"):
             gbx_zarr_pyramid(spark_delta, src, out, mode="append", catalog_table=cat, name="p", labels={})  # fmt: skip
     after = _cube_of(out)
     minted = after.pop("build_id")
@@ -1010,3 +1010,35 @@ def test_an_append_whose_row_fails_keeps_the_roots_old_labels(spark_delta, cat, 
     rows = _rows(spark_delta, cat)
     assert [(r["mode"], dict(r["labels"])["tier"], r["time_steps"]) for r in rows] == [("create", "gold", 2), ("append", "public", 3)]  # fmt: skip
     assert _cube_of(out)["labels"] == {"tier": "public"}
+
+
+# --- the rows a heal and a no-step append write fail with a Fix, as the build's own row does ---
+
+
+def test_a_failed_heal_row_is_a_zarr_error_with_a_fix(spark_delta, cat, tmp_path, monkeypatch):  # fmt: skip
+    src = _src(tmp_path)
+    out = str(tmp_path / "p.zarr")
+    with monkeypatch.context() as m:
+        _killed_row(m)
+        with pytest.raises(ZarrError):
+            gbx_zarr_pyramid(spark_delta, src, out, catalog_table=cat, tms="native", name="ida", labels={"tier": "gold"})  # fmt: skip
+        with pytest.raises(ZarrError) as got:
+            gbx_zarr_pyramid(spark_delta, src, out, mode="append", catalog_table=cat, name="ida", labels={"tier": "gold"})  # fmt: skip
+    assert isinstance(got.value.__cause__, RuntimeError)
+    assert "could not be written" in str(got.value) and cat in got.value.message
+    assert got.value.fix and str(got.value).endswith(got.value.fix)
+    assert "Fix:" in str(got.value) and "catalog_table" in got.value.fix
+
+
+def test_a_failed_no_step_row_is_a_zarr_error_with_a_fix(spark_delta, cat, tmp_path, monkeypatch):  # fmt: skip
+    src = _src(tmp_path)
+    out = str(tmp_path / "p.zarr")
+    gbx_zarr_pyramid(spark_delta, src, out, catalog_table=cat, tms="native", labels={"tier": "gold"})  # fmt: skip
+    with monkeypatch.context() as m:
+        _killed_row(m)
+        with pytest.raises(ZarrError) as got:
+            gbx_zarr_pyramid(spark_delta, src, out, mode="append", catalog_table=cat, labels={"tier": "public"})  # fmt: skip
+    assert isinstance(got.value.__cause__, RuntimeError)
+    assert "could not be written" in str(got.value) and cat in got.value.message
+    assert "Fix:" in str(got.value) and "labels=" in got.value.fix
+    assert spark_delta.table(cat).count() == 1

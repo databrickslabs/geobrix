@@ -426,16 +426,35 @@ def test_a_refusal_raised_in_the_planning_tasks_comes_back_as_a_value_error(
 
 
 class _Wrapped(Exception):
-    """Stands for the Spark error a task's exception arrives as (its type differs by session)."""
+    """Stands for the Spark error a task's exception arrives as (its type and its text format differ by session)."""
 
 
-_TRACE = 'An exception was thrown from the Python worker.\nTraceback (most recent call last):\n  File "t.py", line 3, in run\n'
+def _arrives_as(exc: BaseException, then: str = "") -> _Wrapped:
+    """What the driver sees of ``exc`` raised in a ``_marks_refusals`` task: ``str(exc)`` inside some traceback text."""
+    return _Wrapped(
+        "An exception was thrown from the Python worker.\nTraceback (most recent call last):\n"
+        f'  File "t.py", line 3, in run\n{type(exc).__name__}: {exc}\n{then}'
+    )
 
 
-def test_a_refusal_from_a_task_is_raised_with_the_spark_error_as_its_cause():
-    """The ``ValueError ... Fix:`` line of the traceback is the message; the Spark error stays available (its stage,
-    its task, the whole traceback) as the chained cause, not dropped."""
-    wrapped = _Wrapped(_TRACE + "ValueError: no polygons here. Fix: pass points.\n")
+def _raised_by_a_task(exc: BaseException) -> BaseException:
+    @_sample._marks_refusals
+    def task(batches):
+        raise exc
+        yield  # a generator, as a mapInArrow function is
+
+    with pytest.raises(BaseException) as e:  # noqa: B017 - whatever the task lets out
+        list(task([]))
+    return e.value
+
+
+def test_a_refusal_marked_in_a_task_is_raised_with_the_spark_error_as_its_cause():
+    """The task marks its own argument refusals (a ``ValueError`` that ends in ``Fix:``); the driver recognises the mark,
+    not the text around it, and raises the ValueError with the Spark error chained as its cause.
+    """
+    out = _raised_by_a_task(ValueError("no polygons here. Fix: pass points."))
+    assert isinstance(out, ValueError) and _sample._MARK_OPEN in str(out)
+    wrapped = _arrives_as(out)
     with pytest.raises(
         ValueError, match=r"^no polygons here\. Fix: pass points\.$"
     ) as e:
@@ -444,26 +463,51 @@ def test_a_refusal_from_a_task_is_raised_with_the_spark_error_as_its_cause():
     assert e.value.__cause__ is wrapped and "Traceback" in str(e.value.__cause__)
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        # an error that quotes a refusal mid-line is not the refusal
-        _TRACE
-        + "databricks.labs.gbx.zarr.errors.ZarrError: store said ValueError: no. Fix: yes\n",
-        # a refusal the task handled and went on from: the error that ended the task is the other one
-        _TRACE
-        + "ValueError: first. Fix: one\n\nThe above exception was the direct cause of the following exception:\n\n"
-        + 'Traceback (most recent call last):\n  File "t.py", line 9, in run\nRuntimeError: the store broke\n',
-        # a ValueError that does not end in Fix: is not a refusal
-        _TRACE + "ValueError: bad shape\n",
-    ],
-)
-def test_a_task_error_that_is_not_a_refusal_surfaces_as_itself(text):
-    wrapped = _Wrapped(text)
-    with pytest.raises(_Wrapped) as e:
-        with _sample._refusals_as_value_errors():
-            raise wrapped
-    assert e.value is wrapped
+def test_a_refusal_in_any_text_format_is_still_a_refusal():
+    """No reliance on line starts or on the traceback's shape: the mark carries the refusal (a message of several lines
+    too), wherever and however the session puts the error text."""
+    msg = _raised_by_a_task(ValueError("two\nlines. Fix: do it."))
+    for text in (
+        f"JVM wrapper -> {msg} <- end",
+        f"  {msg}",
+        f"Error from server: {msg}\n\tat org.apache.spark",
+    ):
+        with pytest.raises(ValueError, match=r"^two\nlines\. Fix: do it\.$"):
+            with _sample._refusals_as_value_errors():
+                raise _Wrapped(text)
+
+
+def test_a_store_error_a_runtime_error_and_a_plain_value_error_surface_as_themselves():
+    from databricks.labs.gbx.zarr.errors import ZarrGridMismatch, ZarrUnsupported
+
+    marked = str(_raised_by_a_task(ValueError("quoted. Fix: x.")))
+    cases = [
+        # a ZarrError subclass is not an argument error: the task lets it out unmarked, whatever its text quotes
+        _arrives_as(
+            _raised_by_a_task(
+                ZarrUnsupported("store said ValueError: no. Fix: yes.", fix="f")
+            )
+        ),
+        _arrives_as(_raised_by_a_task(ZarrGridMismatch("grids differ", fix="f"))),
+        # a refusal the task met, then a store error ended the task (chained: a second traceback follows)
+        _Wrapped(
+            f"Traceback (most recent call last):\nValueError: {marked}\n\nThe above exception was the direct cause "
+            "of the following exception:\n\nTraceback (most recent call last):\n"
+            "databricks.labs.gbx.zarr.errors.ZarrUnsupported: the store broke. Fix: f\n"
+        ),
+        _arrives_as(
+            _raised_by_a_task(RuntimeError("boom. ValueError: nope. Fix: yes."))
+        ),
+        # a ValueError that is not a refusal (no Fix:) is not marked
+        _arrives_as(_raised_by_a_task(ValueError("bad shape"))),
+    ]
+    for wrapped in cases:
+        with pytest.raises(_Wrapped) as e:
+            with _sample._refusals_as_value_errors():
+                raise wrapped
+        assert e.value is wrapped
+    assert isinstance(_raised_by_a_task(ZarrUnsupported("a", fix="b")), ZarrUnsupported)
+    assert type(_raised_by_a_task(RuntimeError("c"))) is RuntimeError
 
 
 def test_an_executor_error_that_is_not_an_argument_error_reaches_the_caller_unchanged(

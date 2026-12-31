@@ -436,3 +436,219 @@ def test_the_length_weighted_mean_equals_a_dense_walk_of_the_line(
         num, den = num + step * a[r, c].sum(), den + step * t.size
     assert got == pytest.approx(num / den, rel=1e-6)
     assert len(rows) > 40
+
+
+# --- fix round 1: the grid's own longitude, bounded batches, one refusal type, the kernel's degenerate segments -----
+
+
+def _point_values(spark, src, xs, y):
+    """``gbx_zarr_sample`` at the points ``(x, y)`` for each x: the values the lines must read at the same places."""
+    from databricks.labs.gbx.zarr import gbx_zarr_sample
+
+    df = spark.createDataFrame(
+        [(i, f"POINT ({x} {y})") for i, x in enumerate(xs)], "i INT, geom STRING"
+    )
+    return {
+        r["i"]: r["mean_sea_level_pressure"]
+        for r in gbx_zarr_sample(spark, df, src).collect()
+    }
+
+
+def test_a_regional_store_in_0_360_is_read_where_the_line_is(spark_delta, tmp_path):
+    """The store covers 170..195 and does not wrap. A line at 185 is read at 185 (``sample_geom`` says -175, EPSG:4326
+    in -180..180, but the read position is the grid's own longitude): the values are those of the points route.
+    """
+    src = str(
+        H.era5_box_store(
+            tmp_path / "s.zarr", hours=1, nan_box=False, lon0=170.0, nx=100
+        )
+    )
+    rows = sorted(
+        gbx_zarr_sample_lines(spark_delta, _lines_df(spark_delta, ["LINESTRING (185.0 30.1, 186.0 30.1)"]), src).collect(),
+        key=lambda r: r["sample"],
+    )  # fmt: skip
+    xs = [shapely.from_wkb(bytes(r["sample_geom"])).x for r in rows]
+    assert len(rows) == 4 and all(-180.0 <= x <= -174.0 for x in xs)
+    want = _point_values(spark_delta, src, [x + 360.0 for x in xs], 30.1)
+    assert all(r["mean_sea_level_pressure"] is not None for r in rows)
+    assert [r["mean_sea_level_pressure"] for r in rows] == [want[i] for i in range(4)]
+
+
+def test_a_line_ending_at_exactly_180_reads_the_cell_at_180(spark_delta, tmp_path):
+    """A cell centred on 180 holds a sample at exactly 180.0: canonical longitude would make it -180 (off a regional grid)."""
+    src = str(
+        H.era5_box_store(
+            tmp_path / "s.zarr", hours=1, nan_box=False, lon0=179.875, nx=40
+        )
+    )
+    rows = gbx_zarr_sample_lines(
+        spark_delta,
+        _lines_df(spark_delta, ["LINESTRING (179.9 30.1, 180.1 30.1)"]),
+        src,
+    ).collect()
+    assert len(rows) == 1 and rows[0]["mean_sea_level_pressure"] is not None
+    assert shapely.from_wkb(bytes(rows[0]["sample_geom"])).x == pytest.approx(
+        -180.0, abs=1e-9
+    ) or shapely.from_wkb(bytes(rows[0]["sample_geom"])).x == pytest.approx(
+        180.0, abs=1e-9
+    )
+    assert (
+        rows[0]["mean_sea_level_pressure"]
+        == _point_values(spark_delta, src, [180.0], 30.1)[0]
+    )
+
+
+def test_a_wrapping_global_store_reads_what_the_points_route_reads(
+    spark_delta, tmp_path
+):
+    """Unchanged where the grid wraps: across 180, at 0, on a 0..360 and a -180..180 layout."""
+    from databricks.labs.gbx.zarr import gbx_zarr_sample
+
+    for lon0 in (None, -179.5):
+        src = str(H.global_0_360_store(tmp_path / f"g{lon0}.zarr", lon0=lon0))
+        df = _lines_df(
+            spark_delta,
+            [
+                "LINESTRING (178.2 10.5, -176.2 10.5)",
+                "LINESTRING (-2.3 40.5, 3.3 40.5)",
+            ],
+        )
+        rows = gbx_zarr_sample_lines(spark_delta, df, src).collect()
+        pts = spark_delta.createDataFrame(
+            [(i, bytes(r["sample_geom"])) for i, r in enumerate(rows)],
+            "i INT, geom BINARY",
+        )
+        want = {
+            r["i"]: r["t"]
+            for r in gbx_zarr_sample(spark_delta, pts, src, crs="EPSG:4326").collect()
+        }
+        assert len(rows) > 6 and [r["t"] for r in rows] == [
+            want[i] for i in range(len(rows))
+        ]
+
+
+def _task_batches(spark_delta_rows, task):
+    import pyarrow as pa
+
+    batch = pa.RecordBatch.from_pylist(spark_delta_rows)
+    return list(task([batch]))
+
+
+def test_a_task_yields_a_batch_for_each_group_of_lines_under_the_bound(
+    tmp_path, monkeypatch
+):
+    """``_BATCH_SAMPLES`` bounds a batch: many lines of many samples come out as several batches, each under the bound, and
+    together the rows of the one-batch run."""
+    grid = _grid_of_box(tmp_path)
+    lines = [
+        {
+            "line": i,
+            "geom": f"LINESTRING (-99.0 {20.1 + 0.3 * i}, -97.0 {20.1 + 0.3 * i})",
+        }
+        for i in range(40)
+    ]
+    one = _task_batches(lines, _lines._lines_task(grid, None, "cells", None, "geom"))
+    assert len(one) == 1 and one[0].num_rows > 300
+    monkeypatch.setattr(_lines, "_BATCH_SAMPLES", 60)
+    got = _task_batches(lines, _lines._lines_task(grid, None, "cells", None, "geom"))
+    assert len(got) > 5 and all(b.num_rows <= 60 for b in got)
+    assert sum(b.num_rows for b in got) == one[0].num_rows
+    assert [r["line"] for b in got for r in b.to_pylist()] == [
+        r["line"] for r in one[0].to_pylist()
+    ]
+
+
+def test_a_task_counts_the_width_of_the_line_columns_in_its_bound(
+    tmp_path, monkeypatch
+):
+    """A line's columns repeat for each sample, so a long column weighs on the batch: the bound is bytes, counted as
+    samples times the width of the row (``_read._budget_bytes()`` sets it)."""
+    grid = _grid_of_box(tmp_path)
+    note = "x" * 5_000
+    lines = [
+        {
+            "line": i,
+            "note": note,
+            "geom": f"LINESTRING (-99.0 {20.1 + 0.3 * i}, -98.0 {20.1 + 0.3 * i})",
+        }
+        for i in range(12)
+    ]
+    monkeypatch.setattr(_lines, "_batch_bytes", lambda: 40_000)
+    got = _task_batches(lines, _lines._lines_task(grid, None, "cells", None, "geom"))
+    assert len(got) >= 6 and all(
+        b.num_rows * 5_000 <= 40_000 * 1.5 for b in got
+    )  # a line makes about 5 samples
+    assert sum(b.num_rows for b in got) > 40
+
+
+def _grid_of_box(tmp_path):
+    from databricks.labs.gbx.zarr import _read, _sample
+
+    path = H.era5_box_store(tmp_path / "s.zarr", hours=1, nan_box=False)
+    src = _read._open_source(None, str(path), "path", None, None)
+    names = _read._choose_variables(None, src, level=None)
+    sel, isel, valid = _read._cube_selection(
+        src, names, None, None, "table", True, None, grid_crs=None, valid_time=False
+    )
+    return _sample._plan_sample(
+        src, names, sel, None, None, None, None, isel=isel, valid=valid
+    ).grid
+
+
+@pytest.mark.parametrize("large", [False, True])
+def test_a_bad_embedded_srid_is_a_value_error_on_both_routes(
+    spark_delta, tmp_path, monkeypatch, large
+):
+    from databricks.labs.gbx.zarr import _sample
+
+    src = str(H.era5_box_store(tmp_path / "s.zarr", hours=1))
+    if large:
+        monkeypatch.setattr(_sample, "_POINT_LIMIT", 0)
+    with pytest.raises(ValueError, match=r"CRS 99999.*Fix: "):
+        gbx_zarr_sample_lines(
+            spark_delta,
+            _lines_df(spark_delta, ["SRID=99999;LINESTRING (-95 30, -94 30)"]),
+            src,
+        ).collect()
+
+
+def test_crossings_of_degenerate_segments():
+    e = np.arange(5.0)
+    # a segment of no length is one piece in its cell
+    seg, t0, t1, row, col = _lines.crossings(
+        np.array([1.5, 1.5]), np.array([2.5, 2.5]), e, e
+    )
+    assert (seg.tolist(), t0.tolist(), t1.tolist(), row.tolist(), col.tolist()) == (
+        [0],
+        [0.0],
+        [1.0],
+        [2],
+        [1],
+    )
+    # a segment along a vertical edge and one along a horizontal edge: no sliver, tiles 0..1, the same side each time
+    for xs, ys in (([2.0, 2.0], [0.5, 3.5]), ([0.5, 3.5], [2.0, 2.0])):
+        seg, t0, t1, row, col = _lines.crossings(np.array(xs), np.array(ys), e, e)
+        assert np.isclose((t1 - t0).sum(), 1.0) and (t1 > t0).all()
+        assert (
+            len({(a, b) for a, b in zip(row.tolist(), col.tolist()) if 2 in (a, b)})
+            >= 1
+        )
+    # a duplicate vertex on an edge adds a zero-length segment that is its own one piece
+    seg, t0, t1, row, col = _lines.crossings(
+        np.array([0.5, 1.0, 1.0, 1.5]), np.array([0.5, 0.5, 0.5, 0.5]), e, e
+    )
+    assert seg.tolist() == [0, 1, 2] or seg.tolist() == [0, 0, 1, 2, 2]
+    # the diagonal through a corner: two cells, not three
+    seg, t0, t1, row, col = _lines.crossings(
+        np.array([0.5, 1.5]), np.array([0.5, 1.5]), e, e
+    )
+    assert sorted(zip(row.tolist(), col.tolist())) == [(0, 0), (1, 1)]
+    # a line wholly off the grid is flagged by cells outside 0..n-1
+    seg, t0, t1, row, col = _lines.crossings(
+        np.array([10.5, 12.5]), np.array([10.5, 12.5]), e, e
+    )
+    assert (
+        ((row < 0) | (row >= 4)).all()
+        and ((col < 0) | (col >= 4)).all()
+        and np.isclose((t1 - t0).sum(), 1.0)
+    )

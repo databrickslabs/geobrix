@@ -28,7 +28,7 @@ import math
 import numpy as np
 import pyarrow as pa
 
-from databricks.labs.gbx.zarr import _sample, _zonal
+from databricks.labs.gbx.zarr import _read, _sample, _zonal
 from databricks.labs.gbx.zarr._meta import _check_mask_flag
 from databricks.labs.gbx.zarr._read import (
     check_access,
@@ -42,13 +42,16 @@ __all__ = ["crossings", "gbx_zarr_sample_lines", "piece_lengths"]
 _AT = ("cells", "spacing")
 _T_EPS = 1e-12  # a piece shorter than this share of its segment is the rounding of a corner, not a cell crossed
 _BATCH_SAMPLES = 200_000  # samples a task builds before it hands a batch on
-_M_PER_DEGREE = 111_320.0  # a size estimate only: how many samples a line of a given length will make
+_M_PER_DEGREE = 111_700.0  # the longest degree (the poles'): an upper bound on how many samples a line makes
 _NEW = (
     "sample",
     "distance_m",
     "length_m",
     "sample_geom",
 )  # the columns the result adds after the line's own
+_POS = "_gbx_lines_pos"  # a hidden column: where each sample is read, in the grid's CRS and its own longitude
+_BATCH_SHARE = 8  # a batch of samples is at most this share of the memory budget
+_ROW_BYTES = 64  # what a sample row itself weighs (WKB points, three numbers), besides the line's own columns
 
 
 # --- the kernel: where a segment crosses the grid ----------------------------------------------------------------
@@ -202,7 +205,8 @@ def _refuse(seen: str) -> str:
 
 
 def _check_kinds(values) -> None:
-    """``ValueError`` for a geometry among ``values`` that is not a LINESTRING or MULTILINESTRING."""
+    """``ValueError`` for a geometry among ``values`` that is not a LINESTRING or MULTILINESTRING, or whose embedded
+    SRID is not a CRS."""
     import shapely
 
     geoms = _sample._parse(values)
@@ -211,6 +215,11 @@ def _check_kinds(values) -> None:
     wrong = (found >= 0) & ~np.isin(found, (1, 5))
     if wrong.any():
         raise ValueError(_refuse(geoms[wrong][0].geom_type.upper()))
+    srid = shapely.get_srid(geoms)
+    for k in np.unique(srid[(found >= 0) & (srid > 0)]):
+        _sample._resolve(
+            int(k), None
+        )  # a CRS that cannot be read is an argument mistake: ValueError, here
 
 
 @dataclasses.dataclass(frozen=True)
@@ -366,7 +375,9 @@ def _estimates(grid, geoms, at: str, spacing: float | None) -> np.ndarray:
 
 
 def _wkb_4326(grid, x: np.ndarray, y: np.ndarray) -> pa.Array:
-    """The points ``(x, y)`` of the grid's CRS as WKB in EPSG:4326 (a longitude within -180..180)."""
+    """The points ``(x, y)`` of the grid's CRS as WKB in EPSG:4326, a longitude within -180..180 (the output
+    ``sample_geom``: where the sample is, not where it is read, which is ``_wkb_grid``).
+    """
     import shapely
 
     from databricks.labs.gbx.core.crs import crs_equal, get_transformer
@@ -377,53 +388,82 @@ def _wkb_4326(grid, x: np.ndarray, y: np.ndarray) -> pa.Array:
     return pa.array(list(shapely.to_wkb(pts)), type=pa.binary())
 
 
-def _expand(grid, crs, at: str, spacing, values):
-    """``(take, columns)``: the rows of the lines ``values`` as samples: ``take`` the position in ``values`` of each row's
-    line, ``columns`` its ``sample``, ``distance_m``, ``length_m`` and ``sample_geom`` (Arrow). A line that is missing,
-    empty, unmovable or has no sample is one row with ``NULL`` in all four, so it keeps its place.
+def _wkb_grid(x: np.ndarray, y: np.ndarray) -> pa.Array:
+    """The points ``(x, y)`` as WKB, as they are: in the grid's CRS and its own longitude (0..360 stays 0..360, a
+    sample at exactly 180 stays 180), so the read finds the cell the line was cut in."""
+    import shapely
+
+    pts = shapely.points(
+        np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64)
+    )
+    return pa.array(list(shapely.to_wkb(pts)), type=pa.binary())
+
+
+def _batch_bytes() -> int:
+    """The bytes a batch of samples may hold: a share of the memory budget (``_read._budget_bytes()``)."""
+    return max(1, _read._budget_bytes() // _BATCH_SHARE)
+
+
+def _expand(grid, crs, at: str, spacing, values, widths):
+    """Yield ``(take, columns)`` for each group of the lines ``values``: their rows as samples, ``take`` the position in
+    ``values`` of each row's line, ``columns`` its ``sample``, ``distance_m``, ``length_m``, ``sample_geom`` and the read
+    position (Arrow). A group holds at most ``_BATCH_SAMPLES`` samples and ``_batch_bytes()`` bytes by the estimate of
+    each line's samples (``widths``: the bytes of each line's own columns, which every sample repeats); a line over
+    the bound is a group of its own. A line that is missing, empty, unmovable or has no sample is one row with ``NULL``
+    in all five, in the last group.
     """
     import shapely
 
     geoms, _ = _zonal._grid_geoms(grid, values, crs, (1, 5), _refuse, _unwrap_line)
     live = np.flatnonzero(~shapely.is_missing(geoms))
-    take, cols = [], [[], [], [], []]
     done = np.zeros(len(values), dtype=bool)
-    for lo, hi in (
-        _zonal._groups(_estimates(grid, geoms[live], at, spacing), _BATCH_SAMPLES)
-        if live.size
-        else ()
-    ):
+    groups = []
+    if live.size:
+        n = _estimates(grid, geoms[live], at, spacing)
+        weight = np.maximum(
+            n / _BATCH_SAMPLES,
+            n * (np.asarray(widths)[live] + _ROW_BYTES) / _batch_bytes(),
+        )
+        groups = _zonal._groups(weight, 1.0)
+    for lo, hi in groups:
         line, sample, dist, length, x, y = _sample_rows(
             grid, geoms[live[lo:hi]], at, spacing
         )
-        take.append(live[lo:hi][line])
-        done[live[lo:hi][line]] = True
-        for c, v in zip(cols, (pa.array(sample.astype(np.int32)), pa.array(dist), pa.array(length), _wkb_4326(grid, x, y))):  # fmt: skip
-            c.append(v)
+        take = live[lo:hi][line]
+        done[take] = True
+        yield take, [
+            pa.array(sample.astype(np.int32)),
+            pa.array(dist),
+            pa.array(length),
+            _wkb_4326(grid, x, y),
+            _wkb_grid(x, y),
+        ]
     empty = np.flatnonzero(~done)
-    types = (pa.int32(), pa.float64(), pa.float64(), pa.binary())
-    take.append(empty)
-    for c, t in zip(cols, types):
-        c.append(pa.nulls(empty.size, type=t))
-    take = np.concatenate(take)
-    order = np.argsort(take, kind="stable")
-    return take[order], [pa.concat_arrays(c).take(pa.array(order)) for c in cols]
+    if empty.size or not groups:
+        types = (pa.int32(), pa.float64(), pa.float64(), pa.binary(), pa.binary())
+        yield empty, [pa.nulls(empty.size, type=t) for t in types]
 
 
 def _lines_task(grid, crs, at: str, spacing, geom_col: str):
-    """The ``mapInArrow`` function that turns lines into samples: each batch of lines is the batch of its samples, the
-    lines' own columns repeated and the four new ones after them."""
+    """The ``mapInArrow`` function that turns lines into samples: a batch of samples for each group of lines (see
+    ``_expand``), the lines' own columns repeated and the new ones after them."""
 
+    @_sample._marks_refusals
     def run(batches):
         for batch in batches:
-            take, new = _expand(
-                grid, crs, at, spacing, batch.column(geom_col).to_pylist()
+            values = batch.column(geom_col).to_pylist()
+            rows = max(batch.num_rows, 1)
+            own = (batch.nbytes - batch.column(geom_col).nbytes) / rows
+            widths = own + np.array(
+                [len(v) if v is not None else 0 for v in values], dtype=np.float64
             )
-            index = pa.array(take)
-            yield pa.RecordBatch.from_arrays(
-                [batch.column(i).take(index) for i in range(batch.num_columns)] + new,
-                names=[*batch.schema.names, *_NEW],
-            )
+            for take, new in _expand(grid, crs, at, spacing, values, widths):
+                index = pa.array(take)
+                yield pa.RecordBatch.from_arrays(
+                    [batch.column(i).take(index) for i in range(batch.num_columns)]
+                    + new,
+                    names=[*batch.schema.names, *_NEW, _POS],
+                )
 
     return run
 
@@ -521,17 +561,26 @@ def gbx_zarr_sample_lines(
     - ``"cells"`` (the default): one sample for each cell the line passes through. The sample sits at the middle, by
       length, of the line's part inside the cell (pieces of one cell that follow one another along the line are one
       sample), and ``length_m`` is that part's length, so the length-weighted mean along a line is one SQL aggregate,
-      ``SUM(v * length_m) / SUM(length_m)``. A line that leaves a cell and comes back has a sample for each visit. A
-      part of the line off the grid is one sample with no value, so ``length_m`` still adds up to the line.
+      ``SUM(v * length_m) / SUM(length_m)``, and ``SUM(length_m)`` is the line's length. A line that leaves a cell
+      and comes back has a sample for each visit. A part of the line off the grid is one sample with no value, so
+      ``length_m`` still adds up to the line. Each segment of the line is taken as straight in the grid's x and y (in
+      lon/lat on a geographic grid, after the quarter-cell densify), which is how it crosses the cells; only the
+      lengths are geodesic.
     - ``"spacing"``: a sample every ``spacing_m`` metres from the start of each part, along the geodesic of a geographic
-      grid and the plane of a projected one, then the end point. ``length_m`` is ``spacing_m``, the last sample's the
-      distance from the one before it. ``method`` may be ``"bilinear"`` here (as in ``gbx_zarr_sample``: the four cells
+      grid (the shortest path on the ellipsoid, which is not the straight lon/lat line ``"cells"`` follows) and the
+      plane of a projected one, then the end point. ``length_m`` is ``spacing_m``, the last sample's the distance from
+      the one before it. So ``SUM(length_m)`` is not the line's length here: each part counts one ``spacing_m`` too
+      many (its first sample stands for a step before the start). The line's length is ``MAX(distance_m)`` (a
+      MULTILINESTRING's parts one after the other), and ``AVG(v)`` is the mean of the samples (a regular walk, with a
+      short last step; for a length-weighted mean use ``"cells"``). ``method`` may be ``"bilinear"`` here (as in ``gbx_zarr_sample``: the four cells
       around the sample, weighted); with ``"cells"`` it may not (a cell's value is the cell).
 
     The result has every column of ``lines_df``, then ``sample INT`` (0-based along the line, continuing across the parts
     of a MULTILINESTRING), ``distance_m DOUBLE`` (from the line's start to the sample, the parts of a MULTILINESTRING
     one after the other, the gaps between them not counted), ``length_m DOUBLE`` and ``sample_geom BINARY`` (a WKB point
-    in EPSG:4326), then a column for each dimension that ``sel`` leaves in (one row for each sample and step), then the
+    in EPSG:4326, longitude in -180..180: where the sample is, whatever the store's longitude convention, which
+    is the one it is read in: a line at 185 east reads a store of 170..195 at 185, and a line ending at 180 reads the
+    cell at 180 of a 0..360 store), then a column for each dimension that ``sel`` leaves in (one row for each sample and step), then the
     variables, as in ``gbx_zarr_sample``, then ``version_col`` if given. A line that is missing, empty, or has a vertex
     that cannot be moved to the grid's CRS is one row with ``NULL`` in ``sample``, ``distance_m``, ``length_m``,
     ``sample_geom`` and the variables.
@@ -544,6 +593,12 @@ def gbx_zarr_sample_lines(
 
     Refusals are a ``ValueError`` that ends in ``Fix:`` (an argument: ``at``, ``spacing_m``, ``method``, a geometry that is
     not a line, a column the result adds) or a ``ZarrError`` (the store).
+
+    A task builds the samples of a group of lines at a time, not of all its lines: a group is cut so that its samples
+    stay under a bound (200,000 samples, and an eighth of the memory budget counting the bytes of every column of the
+    line, which each of its samples repeats). A single line whose samples alone are over the bound cannot be split,
+    so with a very long ``geom`` and many samples a line, drop ``geom`` (and any wide column the result does not
+    need) from ``lines_df`` before the call and join it back after.
 
     Up to 100,000 lines are collected, checked, and cut into samples by one Spark job. Above that, ``lines_df`` is read
     more than once, so it must be deterministic. The samples are read as ``gbx_zarr_sample`` reads points: one read a
@@ -584,7 +639,7 @@ def gbx_zarr_sample_lines(
             f"lines_df has column(s) {used}, whose names are reserved: the sample uses the prefix "
             f"{_sample._RESERVED!r} for its own columns. Fix: rename them in lines_df."
         )
-    clash = sorted(n for n in _NEW if n in lines_df.columns)
+    clash = sorted(n for n in (*_NEW, _POS) if n in lines_df.columns)
     if clash:
         raise ValueError(
             f"lines_df already has column(s) {clash}, which the result adds. Fix: rename them in lines_df."
@@ -619,22 +674,17 @@ def gbx_zarr_sample_lines(
             T.StructField("distance_m", T.DoubleType()),
             T.StructField("length_m", T.DoubleType()),
             T.StructField("sample_geom", T.BinaryType()),
+            T.StructField(_POS, T.BinaryType()),
         ]
     )
     samples = base.mapInArrow(
         _lines_task(cfg.grid, cfg.crs, at, spacing_m, geom_col), out_schema
     )
     cfg = dataclasses.replace(
-        cfg, crs="EPSG:4326"
-    )  # the samples are WKB points in EPSG:4326
-    return _sample._sample_planned(
-        spark,
-        samples,
-        "sample_geom",
-        src,
-        cfg,
-        weighted,
-        None,
-        version_col,
-        what="lines_df",
-    )
+        cfg, crs=cfg.grid.crs
+    )  # the read positions are in the grid's own CRS
+    with _sample._refusals_as_value_errors():
+        out = _sample._sample_planned(
+            spark, samples, _POS, src, cfg, weighted, None, version_col, what="lines_df"
+        )
+    return out.drop(_POS)

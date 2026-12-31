@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import functools
 import logging
 import math
 import re
@@ -302,21 +303,38 @@ def _parse(values) -> np.ndarray:
     return out
 
 
-# the line of a traceback that is a refusal: a ``ValueError`` that ends in ``Fix:``, at the start of its line
-_REFUSAL = re.compile(r"^[ \t]*ValueError: ([^\n]*\bFix:[^\n]*)$", re.MULTILINE)
-# the line that ends a traceback is ``<ExceptionType>: <message>`` (a dotted type) at the start of its line
-_ENDS = re.compile(r"^[ \t]*[A-Za-z_][\w.]*(?:Error|Exception):", re.MULTILINE)
+# A refusal a task raises is marked in its own message, so the driver recognises it however a session formats the error
+# text around it (classic, Connect, Databricks): the mark, not the traceback's shape, says "this is an argument refusal".
+_MARK_OPEN, _MARK_CLOSE = "[[gbx:refusal]] ", " [[/gbx:refusal]]"
+_MARKED = re.compile(r"\[\[gbx:refusal\]\] (.*?) \[\[/gbx:refusal\]\]", re.DOTALL)
+
+
+def _marks_refusals(run):
+    """Wrap the ``mapInArrow`` function ``run`` (a generator function) so that an argument refusal it raises, a
+    ``ValueError`` that ends in ``Fix:``, leaves it marked (``_MARK_OPEN`` ... ``_MARK_CLOSE`` around its message) for
+    ``_refusals_as_value_errors``. Any other error (a ``ZarrError``, a ``RuntimeError``, a ``ValueError`` that is not a
+    refusal) leaves as it is. since: 0.6.2."""
+
+    @functools.wraps(run)
+    def wrapped(batches):
+        try:
+            yield from run(batches)
+        except ValueError as e:
+            if "Fix:" in str(e) and _MARK_OPEN not in str(e):
+                raise ValueError(f"{_MARK_OPEN}{e}{_MARK_CLOSE}") from e
+            raise
+
+    return wrapped
 
 
 @contextlib.contextmanager
 def _refusals_as_value_errors():
-    """Run a Spark action whose tasks check the caller's arguments (a point or zone of the wrong type): a refusal a
-    task raises reaches the driver wrapped in a Spark error, and is raised again as the ``ValueError`` it was, with its
-    message and its ``Fix:`` line, and the Spark error chained as its cause (the stage, the task and the traceback
-    stay available). It is a refusal only when the ``ValueError ... Fix:`` line is a line of its own and the last
-    exception of the traceback: an error that merely quotes one (a ``ZarrError`` whose text holds a refusal), or one
-    that a task met and went on from, passes unchanged, as does any other error. since: 0.6.2.
-    """
+    """Run a Spark action whose tasks check the caller's arguments (a point, zone or line of the wrong type, a CRS that
+    cannot be read; the tasks are wrapped by ``_marks_refusals``): a refusal a task raises reaches the driver wrapped
+    in a Spark error, and is raised again as the ``ValueError`` it was, with its message and its ``Fix:`` line, and the
+    Spark error chained as its cause (the stage, the task and the traceback stay available). Only a marked refusal
+    is one: a ``ZarrError``, a chained error that ended the task after a refusal, and every other error pass
+    unchanged, whatever their text quotes. since: 0.6.2."""
     try:
         yield
     except ValueError:
@@ -325,10 +343,11 @@ def _refusals_as_value_errors():
         Exception
     ) as e:  # noqa: BLE001 - the Spark wrapper types differ by session (classic, Connect)
         text = str(e)
-        found = list(_REFUSAL.finditer(text))
-        if not found or _ENDS.search(text, found[-1].end()):
+        found = list(_MARKED.finditer(text))
+        # a traceback after the mark is another error that ended the task (a chained one): it is not a refusal
+        if not found or "Traceback (most recent call last)" in text[found[-1].end() :]:
             raise
-        raise ValueError(found[-1].group(1).strip()) from e
+        raise ValueError(found[-1].group(1)) from e
 
 
 def _resolve(srid, crs):
@@ -1364,6 +1383,7 @@ def _map_task(cfg: _SampleConfig, geom_col: str):
     position it reads along each at dimension)."""
     crs = cfg.crs
 
+    @_marks_refusals
     def run(batches):
         for batch in batches:
             uid, row, col, at = _map_at(
@@ -1535,6 +1555,7 @@ def _weights_task(cfg: _SampleConfig, geom_col: str):
     """
     crs = cfg.crs
 
+    @_marks_refusals
     def run(batches):
         for batch in batches:
             w, labels = _cell_rows(

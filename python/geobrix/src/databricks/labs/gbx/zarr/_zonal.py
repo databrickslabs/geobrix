@@ -999,6 +999,7 @@ def _pieces_task(cfg, geom_col: str, dense: float, block_min: int, cap: int):
     """The ``mapInArrow`` function that weighs each zone: a row for each of its pieces (``_KEY``, ``_KEY2``, then the
     ``_piece_fields``)."""
 
+    @_sample._marks_refusals
     def run(batches):
         for whole in batches:
             every, gone = _zone_geoms(
@@ -1055,6 +1056,7 @@ def _pieces_task(cfg, geom_col: str, dense: float, block_min: int, cap: int):
 def _uids_task(cfg, geom_col: str):
     """The ``mapInArrow`` function of the planning pass: ``(unit, estimated cells)`` of every unit a zone reads."""
 
+    @_sample._marks_refusals
     def run(batches):
         for batch in batches:
             zones, _ = _zone_geoms(

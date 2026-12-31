@@ -1225,7 +1225,7 @@ def test_the_sdk_is_pinned_and_an_interpreter_older_than_3_11_is_passed_over(
             ["--file", "x.sql", "--profile", "p", "--warehouse-id", "w"],
             {},
             "uc_sql",
-            [],
+            ["databricks-sql-connector"],  # the session-zone case opens a SQL session with it
         ),
         (
             "gbx-examples-uc-sql.sh",

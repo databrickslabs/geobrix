@@ -1079,14 +1079,20 @@ class XyzSeriesWriter(DataSourceWriter):
             if r is None:
                 continue  # dropped by a window, or deleted by an overwrite: not this write's to bring back
             same = all(r.get(f) == e.get(f) for f in ("minzoom", "maxzoom", "bounds"))
+            eb = e.get("bounds")
+            # a step or a root with no bounds to compare (none is written so) is judged by its zooms alone
+            covered = (
+                not (isinstance(eb, list) and len(eb) == 4)
+                or not (isinstance(tb, list) and len(tb) == 4)
+                or (
+                    tb[0] <= eb[0]
+                    and tb[1] <= eb[1]
+                    and tb[2] >= eb[2]
+                    and tb[3] >= eb[3]
+                )
+            )
             inside = (
-                isinstance(tb, list)
-                and len(tb) == 4
-                and isinstance(e.get("bounds"), list)
-                and tb[0] <= e["bounds"][0]
-                and tb[1] <= e["bounds"][1]
-                and tb[2] >= e["bounds"][2]
-                and tb[3] >= e["bounds"][3]
+                covered
                 and top.get("minzoom", e["minzoom"]) <= e["minzoom"]
                 and top.get("maxzoom", e["maxzoom"]) >= e["maxzoom"]
             )

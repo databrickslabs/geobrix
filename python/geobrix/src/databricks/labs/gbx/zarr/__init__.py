@@ -49,6 +49,11 @@ _EXPORTS = {
     "gbx_zarr_export": ("databricks.labs.gbx.zarr.functions", "gbx_zarr_export"),
     "gbx_zarr_pyramid": ("databricks.labs.gbx.zarr.functions", "gbx_zarr_pyramid"),
     "BLOCKS_SCHEMA": ("databricks.labs.gbx.zarr.functions", "BLOCKS_SCHEMA"),
+    "CURRENT_BUILD_SQL": ("databricks.labs.gbx.zarr._catalog", "CURRENT_BUILD_SQL"),
+    "CURRENT_BUILD_PORTABLE_SQL": (
+        "databricks.labs.gbx.zarr._catalog",
+        "CURRENT_BUILD_PORTABLE_SQL",
+    ),
     "block_to_numpy": ("databricks.labs.gbx.zarr.functions", "block_to_numpy"),
     "block_to_xarray": ("databricks.labs.gbx.zarr.functions", "block_to_xarray"),
 }

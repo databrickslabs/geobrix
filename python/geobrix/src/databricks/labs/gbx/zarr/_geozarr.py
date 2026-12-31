@@ -362,6 +362,7 @@ def cube_descriptor(
     source_info: dict,
     build_id: str | None = None,
     name: str | None = None,
+    labels: dict | None = None,
 ) -> dict:
     """The ``gbx:cube`` root attribute (``version`` 1): the data contract mapbase and the viewer read. ``source_info``
     is ``{kind, table, version, tag, path}``; ``plan`` is the build's ``PyramidPlan``.
@@ -373,7 +374,8 @@ def cube_descriptor(
     ``valid``, the first and last valid time. Both are ``None`` otherwise.
 
     ``build_id`` (the create's uuid; an append keeps it) and ``name`` (the logical pyramid) identify the build for the
-    catalog table; a descriptor made without them has neither key.
+    catalog table; a descriptor made without them has neither key. ``labels`` (a dict of strings) are the catalog's
+    row-filter tags; the key is absent when there are none (a missing key means no labels).
 
     The descriptor reaches SQL in the catalog's ``descriptor`` and ``dims`` columns (a build writes files in a notebook
     or job; a warehouse reads the catalog table)."""
@@ -407,6 +409,8 @@ def cube_descriptor(
         identity["build_id"] = build_id
     if name is not None:
         identity["name"] = name
+    if labels is not None:
+        identity["labels"] = dict(labels)
     return {
         "version": 1,
         **identity,
@@ -438,6 +442,7 @@ def root_attributes(
     source_info: dict,
     build_id: str | None = None,
     name: str | None = None,
+    labels: dict | None = None,
 ) -> dict:
     """The root group's attributes: the multiscales convention and layout, ``gbx:tms`` (the tile offsets of each
     level) and ``gbx:cube`` (the descriptor)."""
@@ -448,6 +453,11 @@ def root_attributes(
         "multiscales": multiscales_attr(plan.levels, plan.resampling),
         "gbx:tms": gbx_tms_attr(plan.tms, plan.levels),
         "gbx:cube": cube_descriptor(
-            plan, mode=mode, source_info=source_info, build_id=build_id, name=name
+            plan,
+            mode=mode,
+            source_info=source_info,
+            build_id=build_id,
+            name=name,
+            labels=labels,
         ),
     }

@@ -6,16 +6,22 @@ without opening the store (source version, extent, dimensions, time steps, the d
 grants and governed tags apply, and an ABAC row filter over ``labels`` with a mapping table of principal to entitlement
 gates rows. The files keep Volume privileges, so the layout that fits is one Volume per entitlement tier.
 
-The write order is the point. A row is added **after** the pyramid's documents (the root's last), and after an append's
-commit, so a row always names a pyramid that is whole. A build that fails or is killed writes no row. The one window
-left is between the last document and the row: a driver killed there leaves a whole pyramid with no row, which the
-catalog does not list (the pyramid reads as it always did; its root ``gbx:cube`` and the catalog's ``descriptor``
-column are the same text, so the row can be put in by hand). A row that fails to write while the driver lives is
-raised with the pyramid's path, never retried silently and never rolled back over: the data stays committed.
+The write order is the point. Everything that can fail (the source kind, the user, the bounds, the table and its
+schema) is settled **before** the first object is written. A row is added **after** the pyramid's documents (the
+root's last), and after an append's commit, so a row always names a pyramid that is whole. A build that fails or is
+killed writes no row. After the root document only the clock, the object and byte counts, the descriptor text and
+the insert remain. A driver killed in that window leaves a whole pyramid with no row. The next append finds it (its
+root ``gbx:cube`` has a ``build_id`` the catalog has no row for, or a time range longer than the latest row's) and adds
+the missing row, made from the root descriptor, before its own; a create at that path is refused with that way back
+named. A row that fails to write while the driver lives is raised with the pyramid's path, never retried silently and
+never rolled back over: the data stays committed.
 
-Two appends of one pyramid never run at once (the lease), so their rows come in order. Rows of different pyramids, or
-of different machines, are Delta appends, which are safe to run at once. ``CURRENT_BUILD_SQL`` gives one row per name
-and the same one every time it is run: ties on ``built_at`` break on ``path`` and ``mode``.
+Two appends of one pyramid never run at once (the lease), so their rows come in order, and a row's ``built_at`` is
+never at or before the one before it (:func:`next_built_at`), whatever the machine's clock says. Rows of different
+pyramids, or of different machines, are Delta appends, which are safe to run at once. ``CURRENT_BUILD_SQL`` gives one
+row per name and the same one every time it is run: ties on ``built_at`` break on ``time_steps`` (the longer pyramid)
+and then ``path``. ``labels`` are kept in the root ``gbx:cube`` too, so an append carries them without reading a table
+a row filter may hide from the building principal.
 
 Everything here goes through ``spark.sql``, ``createDataFrame`` and ``insertInto`` (Spark Connect-safe).
 """
@@ -41,7 +47,7 @@ from pyspark.sql.types import (
 __all__ = [
     "CATALOG_DDL",
     "CATALOG_SCHEMA",
-    "CURRENT_BUILD_QUALIFY_SQL",
+    "CURRENT_BUILD_PORTABLE_SQL",
     "CURRENT_BUILD_SQL",
     "append_row",
     "catalog_row",
@@ -51,7 +57,10 @@ __all__ = [
     "current_user",
     "default_name",
     "ensure_table",
-    "inherited_labels",
+    "finish_row",
+    "latest_of_build",
+    "next_built_at",
+    "now_utc",
     "source_kind",
 ]
 
@@ -131,24 +140,19 @@ CATALOG_DDL = """CREATE TABLE IF NOT EXISTS {table} (
   descriptor STRING
 ) USING DELTA CLUSTER BY (name, built_at)"""
 
-# One row per name, the latest build. Ties on ``built_at`` (two builds in one microsecond, or clocks that agree) break
-# on ``path`` and ``mode`` so a rerun, or a reader on another cluster, gets the same row; an append sorts after the
-# create it extends. Clocks of different machines are only as good as NTP: appends of one pyramid run one at a time,
-# so a skew of more than the time an append takes is the only way for the order to differ from the true one.
+# One row per name, the latest build. Ties on ``built_at`` (two builds in one microsecond) break on ``time_steps`` (the
+# longer pyramid is the later one) and then ``path``, so a rerun, or a reader on another cluster, gets the same row.
 #
-# ``CURRENT_BUILD_SQL`` is the subquery form: it runs on Databricks SQL, on a Databricks cluster and on open-source
-# Spark 4.0 (which has no QUALIFY, so the local tests run it). ``CURRENT_BUILD_QUALIFY_SQL`` is the same query in the
-# QUALIFY form the docs show for a warehouse.
-_ORDER = "ORDER BY built_at DESC, path DESC, mode DESC"
-CURRENT_BUILD_QUALIFY_SQL = (
-    "SELECT * FROM {table} "
-    f"QUALIFY row_number() OVER (PARTITION BY name {_ORDER}) = 1"
+# ``CURRENT_BUILD_SQL`` is the QUALIFY form the docs show for a warehouse (spec 3.6.1). ``CURRENT_BUILD_PORTABLE_SQL``
+# is the same query as a subquery with the columns listed, which also runs on open-source Spark 4.0 (it has no
+# QUALIFY, so the local tests run this one). They share ``_WINDOW`` and the column list.
+_WINDOW = "row_number() OVER (PARTITION BY name ORDER BY built_at DESC, time_steps DESC, path DESC)"
+CURRENT_BUILD_SQL = f"SELECT * FROM {{table}} QUALIFY {_WINDOW} = 1"
+CURRENT_BUILD_PORTABLE_SQL = (
+    "SELECT "
+    + ", ".join(f.name for f in CATALOG_SCHEMA.fields)
+    + f" FROM (SELECT *, {_WINDOW} AS gbx_rn FROM {{table}}) WHERE gbx_rn = 1"
 )
-CURRENT_BUILD_SQL = (
-    "SELECT {columns} FROM (SELECT *, row_number() OVER (PARTITION BY name "
-    + _ORDER
-    + ") AS gbx_rn FROM {table}) WHERE gbx_rn = 1"
-).replace("{columns}", ", ".join(f.name for f in CATALOG_SCHEMA.fields))
 
 _NAMES = [f.name for f in CATALOG_SCHEMA.fields]
 _SHAPE = [(f.name, f.dataType.simpleString()) for f in CATALOG_SCHEMA.fields]
@@ -210,7 +214,13 @@ def check_table(spark, table: str) -> bool:
 def ensure_table(spark, table: str) -> None:
     """Check ``table`` and create it when it is absent (``CATALOG_DDL``)."""
     if not check_table(spark, table):
-        spark.sql(CATALOG_DDL.format(table=table))
+        try:
+            spark.sql(CATALOG_DDL.format(table=table))
+        except Exception:
+            # two first builds can race on the create: the one that lost finds the winner's table. Anything else
+            # leaves the table absent, and is raised as it was.
+            if not spark.catalog.tableExists(table):
+                raise
         check_table(spark, table)  # whatever the session made, it is the catalog's
 
 
@@ -245,10 +255,9 @@ def append_row(spark, table: str, row: dict) -> dict:
     return row
 
 
-def inherited_labels(spark, table: str, build_id: str) -> dict | None:
-    """The labels of the latest row of build ``build_id`` in ``table`` (what an append carries when it is given none:
-    a row filter over ``labels`` must not see the new steps as untagged), or ``None`` with no such row.
-    """
+def latest_of_build(spark, table: str, build_id: str) -> dict | None:
+    """``{built_at, time_steps}`` of the latest row of build ``build_id`` in ``table`` (the order of
+    ``CURRENT_BUILD_SQL``), or ``None`` when the table is absent or has none."""
     from pyspark.sql import functions as F
 
     if not spark.catalog.tableExists(table):
@@ -256,12 +265,35 @@ def inherited_labels(spark, table: str, build_id: str) -> dict | None:
     rows = (
         spark.table(table)
         .where(F.col("build_id") == build_id)
-        .orderBy(F.col("built_at").desc(), F.col("path").desc(), F.col("mode").desc())
+        .orderBy(
+            F.col("built_at").desc(), F.col("time_steps").desc(), F.col("path").desc()
+        )
         .limit(1)
-        .select("labels")
+        .select("built_at", "time_steps")
         .collect()
     )
-    return dict(rows[0]["labels"]) if rows and rows[0]["labels"] is not None else None
+    if not rows:
+        return None
+    return {"built_at": rows[0]["built_at"], "time_steps": rows[0]["time_steps"]}
+
+
+def now_utc() -> dt.datetime:
+    """The clock of a row's ``built_at`` (a name of its own so a test can move it)."""
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def next_built_at(
+    previous: dt.datetime | None, now: dt.datetime | None = None
+) -> dt.datetime:
+    """``built_at`` of the next row of a build: the clock, but at least one microsecond after ``previous`` (the latest
+    ``built_at`` of the build's rows, read while the append holds the lease), so a machine whose clock is behind
+    cannot make an append sort before the one it extends."""
+    now = now_utc() if now is None else now
+    if previous is None:
+        return now
+    if previous.tzinfo is None:
+        previous = previous.replace(tzinfo=dt.timezone.utc)
+    return max(now, previous + dt.timedelta(microseconds=1))
 
 
 # --- the row -----------------------------------------------------------------------------------------------------
@@ -376,7 +408,7 @@ def catalog_row(
     """The catalog row of one build or append, as a dict of the ``CATALOG_SCHEMA`` columns in order.
 
     ``plan`` is the build's ``PyramidPlan``; ``result`` what the call returns (``path``, ``objects``, ``bytes``: of
-    this call); ``descriptor`` the pyramid's root ``gbx:cube`` as written, which gives the source, variables,
+    this call; ``None`` for a row made from a pyramid's descriptor after the fact); ``descriptor`` the pyramid's root ``gbx:cube`` as written, which gives the source, variables,
     dimensions and time steps. ``source_kind`` and ``built_by`` are asked of the session by the caller
     (:func:`source_kind`, :func:`current_user`); the row itself needs no Spark."""
     from databricks.labs.gbx.core.crs import crs_to_canonical, resolve_crs
@@ -391,7 +423,7 @@ def catalog_row(
         "path": result["path"],
         "build_id": build_id,
         "mode": mode,
-        "built_at": built_at or dt.datetime.now(dt.timezone.utc),
+        "built_at": built_at or now_utc(),
         "built_by": built_by,
         "source": src.get("table") or src.get("path") or result.get("source"),
         "source_kind": source_kind,
@@ -417,12 +449,36 @@ def catalog_row(
         "time_max": _instant(values[-1]) if values else None,
         "time_steps": len(values) if values else None,
         "time_period": time.get("period"),
-        "objects": int(result["objects"]),
-        "bytes": int(result["bytes"]),
+        "objects": _count(result.get("objects")),
+        "bytes": _count(result.get("bytes")),
         "labels": dict(labels) if labels is not None else None,
         "descriptor": _dump(descriptor),
     }
     return {n: row[n] for n in _NAMES}
+
+
+def _count(v) -> int | None:
+    return None if v is None else int(v)
+
+
+def finish_row(
+    row: dict,
+    *,
+    built_at: dt.datetime,
+    objects: int,
+    bytes: int,
+    descriptor: dict,
+) -> dict:
+    """``row`` (made by :func:`catalog_row` before the build wrote anything) with what is only known once the root
+    document is down: the clock, the counts of this call and the descriptor as written.
+    """
+    return {
+        **row,
+        "built_at": built_at,
+        "objects": int(objects),
+        "bytes": int(bytes),
+        "descriptor": _dump(descriptor),
+    }
 
 
 def _dump(descriptor: dict) -> str:

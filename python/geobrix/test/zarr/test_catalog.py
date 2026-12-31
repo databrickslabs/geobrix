@@ -57,7 +57,9 @@ def test_the_current_build_query(spark_delta, cat, tmp_path):
     src = str(H.era5_box_store(tmp_path / "s.zarr", hours=2))
     gbx_zarr_pyramid(spark_delta, src, str(tmp_path / "a.zarr"), catalog_table=cat, name="ida", tms="native")  # fmt: skip
     gbx_zarr_pyramid(spark_delta, src, str(tmp_path / "b.zarr"), catalog_table=cat, name="ida", tms="native")  # fmt: skip
-    cur = spark_delta.sql(_catalog.CURRENT_BUILD_SQL.format(table=cat)).collect()
+    cur = spark_delta.sql(
+        _catalog.CURRENT_BUILD_PORTABLE_SQL.format(table=cat)
+    ).collect()
     assert len(cur) == 1 and cur[0]["path"].endswith("b.zarr")
 
 
@@ -261,7 +263,7 @@ def test_two_writers_both_land_and_the_current_build_is_one_and_stable(spark_del
     with ThreadPoolExecutor(2) as pool:
         list(pool.map(lambda p: _catalog.append_row(spark_delta, cat, row(p)), ["/v/a.zarr", "/v/b.zarr"]))  # fmt: skip
     assert spark_delta.table(cat).count() == 2
-    sql = _catalog.CURRENT_BUILD_SQL.format(table=cat)
+    sql = _catalog.CURRENT_BUILD_PORTABLE_SQL.format(table=cat)
     picks = {spark_delta.sql(sql).collect()[0]["path"] for _ in range(3)}
     assert picks == {
         "/v/b.zarr"
@@ -280,3 +282,295 @@ def test_catalog_row_is_pure_and_gives_every_column(spark_delta, tmp_path):
     row = _catalog.catalog_row(plan, got, name="x", build_id="b", mode="create", labels=None, descriptor=desc)  # fmt: skip
     assert list(row) == [f.name for f in _catalog.CATALOG_SCHEMA]
     assert row["labels"] is None and row["built_by"] is None and row["name"] == "x"
+
+
+# --- fix round 1 ---
+
+
+def _rows(spark, cat):
+    return spark.table(cat).orderBy("built_at").collect()
+
+
+def _boom(*a, **k):
+    raise RuntimeError("the row could not be written")
+
+
+def _cube_of(path):
+    return json.load(open(f"{path}/zarr.json"))["attributes"]["gbx:cube"]
+
+
+@pytest.mark.parametrize("step", ["source_kind", "current_user", "_bounds"])
+def test_a_create_prepares_its_row_before_the_first_object(spark_delta, cat, tmp_path, monkeypatch, step):  # fmt: skip
+    out = tmp_path / "p.zarr"
+    with monkeypatch.context() as m:
+        m.setattr(_catalog, step, _boom)
+        with pytest.raises(RuntimeError, match="could not be written"):
+            gbx_zarr_pyramid(spark_delta, _src(tmp_path), str(out), catalog_table=cat)
+    assert not out.exists() and spark_delta.table(cat).count() == 0
+
+
+@pytest.mark.parametrize("step", ["source_kind", "current_user", "_bounds"])
+def test_an_append_prepares_its_row_before_it_writes(spark_delta, cat, tmp_path, monkeypatch, step):  # fmt: skip
+    src = H.era5_box_store(tmp_path / "s.zarr", hours=2)
+    out = str(tmp_path / "p.zarr")
+    gbx_zarr_pyramid(spark_delta, str(src), out, catalog_table=cat, tms="native")
+    before = open(f"{out}/zarr.json").read()
+    H.extend_plain_hours(src, hours=1)
+    with monkeypatch.context() as m:
+        m.setattr(_catalog, step, _boom)
+        with pytest.raises(RuntimeError, match="could not be written"):
+            gbx_zarr_pyramid(spark_delta, str(src), out, mode="append", catalog_table=cat)  # fmt: skip
+    assert open(f"{out}/zarr.json").read() == before  # nothing was written
+    assert not (tmp_path / "p.zarr" / ".gbx-append.journal").exists()
+    assert spark_delta.table(cat).count() == 1
+
+
+def _killed_row(m):
+    """Make the catalog insert fail, as a driver killed between the documents and the row would leave it."""
+    m.setattr(_catalog, "append_row", _boom)
+
+
+def test_an_append_adds_the_row_of_a_create_that_never_got_one(spark_delta, cat, tmp_path, monkeypatch):  # fmt: skip
+    src = H.era5_box_store(tmp_path / "s.zarr", hours=2)
+    out = str(tmp_path / "p.zarr")
+    with monkeypatch.context() as m:
+        _killed_row(m)
+        with pytest.raises(ZarrError):
+            gbx_zarr_pyramid(spark_delta, str(src), out, catalog_table=cat, tms="native", labels={"tier": "gold"})  # fmt: skip
+    assert spark_delta.table(cat).count() == 0
+    H.extend_plain_hours(src, hours=1)
+    gbx_zarr_pyramid(spark_delta, str(src), out, mode="append", catalog_table=cat)
+    rows = _rows(spark_delta, cat)
+    assert [r["mode"] for r in rows] == ["create", "append"]
+    assert [r["time_steps"] for r in rows] == [2, 3]
+    assert rows[0]["build_id"] == rows[1]["build_id"] == _cube_of(out)["build_id"]
+    assert rows[0]["objects"] is None and rows[1]["objects"] > 0
+    assert [dict(r["labels"]) for r in rows] == [{"tier": "gold"}] * 2
+    assert rows[0]["built_at"] < rows[1]["built_at"]
+
+
+def test_an_append_of_nothing_still_heals_the_missing_row(spark_delta, cat, tmp_path, monkeypatch):  # fmt: skip
+    src = _src(tmp_path)
+    out = str(tmp_path / "p.zarr")
+    with monkeypatch.context() as m:
+        _killed_row(m)
+        with pytest.raises(ZarrError):
+            gbx_zarr_pyramid(spark_delta, src, out, catalog_table=cat, tms="native")
+    got = gbx_zarr_pyramid(spark_delta, src, out, mode="append", catalog_table=cat)
+    assert got["steps_written"] == 0 and got["catalog_row"] is None
+    assert [r["mode"] for r in _rows(spark_delta, cat)] == ["create"]
+    gbx_zarr_pyramid(spark_delta, src, out, mode="append", catalog_table=cat)
+    assert spark_delta.table(cat).count() == 1  # healed once
+
+
+def test_an_append_adds_the_row_of_an_append_that_never_got_one(spark_delta, cat, tmp_path, monkeypatch):  # fmt: skip
+    src = H.era5_box_store(tmp_path / "s.zarr", hours=2)
+    out = str(tmp_path / "p.zarr")
+    gbx_zarr_pyramid(spark_delta, str(src), out, catalog_table=cat, tms="native")
+    H.extend_plain_hours(src, hours=1)
+    with monkeypatch.context() as m:
+        _killed_row(m)
+        with pytest.raises(ZarrError):
+            gbx_zarr_pyramid(spark_delta, str(src), out, mode="append", catalog_table=cat)  # fmt: skip
+    assert spark_delta.table(cat).count() == 1
+    H.extend_plain_hours(src, hours=1)
+    gbx_zarr_pyramid(spark_delta, str(src), out, mode="append", catalog_table=cat)
+    rows = _rows(spark_delta, cat)
+    assert [r["mode"] for r in rows] == ["create", "append", "append"]
+    assert [r["time_steps"] for r in rows] == [2, 3, 4]
+    assert len({r["built_at"] for r in rows}) == 3
+    cur = spark_delta.sql(_catalog.CURRENT_BUILD_PORTABLE_SQL.format(table=cat)).collect()  # fmt: skip
+    assert [r["time_steps"] for r in cur] == [4]
+
+
+def test_a_pyramid_made_with_no_catalog_is_listed_by_its_next_append(spark_delta, cat, tmp_path):  # fmt: skip
+    src = H.era5_box_store(tmp_path / "s.zarr", hours=2)
+    out = str(tmp_path / "p.zarr")
+    gbx_zarr_pyramid(spark_delta, str(src), out, tms="native")
+    H.extend_plain_hours(src, hours=1)
+    gbx_zarr_pyramid(spark_delta, str(src), out, mode="append", catalog_table=cat)
+    assert [r["time_steps"] for r in _rows(spark_delta, cat)] == [2, 3]
+
+
+def test_a_create_over_an_unlisted_pyramid_names_the_way_back(spark_delta, cat, tmp_path, monkeypatch):  # fmt: skip
+    src = _src(tmp_path)
+    out = str(tmp_path / "p.zarr")
+    with monkeypatch.context() as m:
+        _killed_row(m)
+        with pytest.raises(ZarrError):
+            gbx_zarr_pyramid(spark_delta, src, out, catalog_table=cat, tms="native")
+    with pytest.raises(ZarrError, match=r"has no row for it.*mode='append'.*catalog_table.*Fix:|Fix:.*has no row.*mode='append'"):  # fmt: skip
+        gbx_zarr_pyramid(spark_delta, src, out, catalog_table=cat, tms="native")
+    gbx_zarr_pyramid(
+        spark_delta, src, out, mode="append", catalog_table=cat
+    )  # the way back
+    with pytest.raises(ZarrError) as e:  # listed now: the plain refusal
+        gbx_zarr_pyramid(spark_delta, src, out, catalog_table=cat, tms="native")
+    assert "has no row" not in str(e.value) and "already holds a Zarr store" in str(
+        e.value
+    )
+
+
+def test_a_full_tie_on_the_current_build_prefers_the_longer_pyramid(spark_delta, cat):  # fmt: skip
+    import datetime as dt
+
+    at = dt.datetime(2026, 12, 30, 12, 0, 0, tzinfo=dt.timezone.utc)
+
+    def row(path, steps, mode):
+        r = {f.name: None for f in _catalog.CATALOG_SCHEMA}
+        r.update(name="ida", path=path, build_id="b", mode=mode, built_at=at, source="s", source_kind="plain", tms="native", crs="EPSG:4326", variables=[], dims=[], labels={}, descriptor="{}", time_steps=steps)  # fmt: skip
+        return r
+
+    for r in (row("/v/a.zarr", 2, "create"), row("/v/a.zarr", 3, "append"), row("/v/0.zarr", 3, "append")):  # fmt: skip
+        _catalog.append_row(spark_delta, cat, r)
+    sql = _catalog.CURRENT_BUILD_PORTABLE_SQL.format(table=cat)
+    got = {(r["path"], r["time_steps"]) for r in spark_delta.sql(sql).collect()}
+    assert got == {("/v/a.zarr", 3)}  # time_steps, then path: a is above 0
+
+
+def test_the_two_current_build_forms_share_their_window_and_columns():
+    import re
+
+    def window(sql):
+        return re.search(r"row_number\(\) OVER \((.*?)\)", sql).group(1)
+
+    assert window(_catalog.CURRENT_BUILD_SQL) == window(_catalog.CURRENT_BUILD_PORTABLE_SQL)  # fmt: skip
+    assert "QUALIFY" in _catalog.CURRENT_BUILD_SQL and "{table}" in _catalog.CURRENT_BUILD_SQL  # fmt: skip
+    cols = re.match(r"SELECT (.*?) FROM", _catalog.CURRENT_BUILD_PORTABLE_SQL).group(1)  # fmt: skip
+    assert cols.split(", ") == [f.name for f in _catalog.CATALOG_SCHEMA]
+    assert "ORDER BY built_at DESC, time_steps DESC, path DESC" in window(_catalog.CURRENT_BUILD_SQL)  # fmt: skip
+
+
+def test_the_current_build_sql_is_public():
+    import databricks.labs.gbx.zarr as z
+
+    assert z.CURRENT_BUILD_SQL is _catalog.CURRENT_BUILD_SQL
+    assert z.CURRENT_BUILD_PORTABLE_SQL is _catalog.CURRENT_BUILD_PORTABLE_SQL
+
+
+class _RacyCreate:
+    """A session whose first CREATE TABLE reports that a racing build made the table first."""
+
+    def __init__(self, spark, make=True):
+        self._spark, self._make = spark, make
+
+    def sql(self, q, *a, **k):
+        if q.lstrip().upper().startswith("CREATE TABLE"):
+            if self._make:
+                self._spark.sql(q, *a, **k)  # the other build's create lands
+            raise RuntimeError(
+                "[TABLE_OR_VIEW_ALREADY_EXISTS] the table already exists"
+            )
+        return self._spark.sql(q, *a, **k)
+
+    def __getattr__(self, name):
+        return getattr(self._spark, name)
+
+
+def test_a_lost_create_race_is_not_an_error(spark_delta, cat):
+    _catalog.ensure_table(_RacyCreate(spark_delta), cat)
+    assert spark_delta.catalog.tableExists(cat)
+
+
+def test_a_create_that_fails_for_another_reason_is_raised(spark_delta, cat):
+    with pytest.raises(RuntimeError, match="already exists"):
+        _catalog.ensure_table(_RacyCreate(spark_delta, make=False), cat)
+
+
+def _stub(src_crs, transform, shape, tms):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(src_crs=src_crs, src_transform=transform, src_shape=shape, tms=tms)  # fmt: skip
+
+
+def test_bounds_of_a_box_across_the_antimeridian_are_the_whole_circle():
+    assert _catalog._bounds(_stub("EPSG:4326", (1, 0, 170, 0, -1, 10), (20, 30), "native")) == [-180.0, -10.0, 180.0, 10.0]  # fmt: skip
+
+
+def test_bounds_east_of_180_shift_west():
+    assert _catalog._bounds(_stub("EPSG:4326", (1, 0, 190, 0, -1, 10), (20, 10), "native")) == [-170.0, -10.0, -160.0, 10.0]  # fmt: skip
+
+
+def test_bounds_of_a_full_turn_are_the_whole_circle():
+    assert _catalog._bounds(_stub("EPSG:4326", (1, 0, 0, 0, -1, 10), (20, 360), "native")) == [-180.0, -10.0, 180.0, 10.0]  # fmt: skip
+
+
+def test_bounds_the_reader_gets_when_the_transform_wraps(monkeypatch):
+    from databricks.labs.gbx.core import crs
+
+    class T:
+        def transform_bounds(self, *a, **k):
+            return (
+                170.0,
+                0.0,
+                -170.0,
+                10.0,
+            )  # a projected box over 180, as pyproj gives it
+
+    monkeypatch.setattr(crs, "get_transformer", lambda *a: T())
+    assert _catalog._bounds(_stub("EPSG:3832", (1, 0, 0, 0, -1, 0), (1, 1), "native")) == [-180.0, 0.0, 180.0, 10.0]  # fmt: skip
+
+
+def test_bounds_clip_at_the_web_mercator_edge_and_not_on_native():
+    box = ("EPSG:4326", (1, 0, -10, 0, -1, 90), (180, 20))
+    assert _catalog._bounds(_stub(*box, "WebMercatorQuad")) == [-10.0, -85.0511, 10.0, 85.0511]  # fmt: skip
+    assert _catalog._bounds(_stub(*box, "native")) == [-10.0, -90.0, 10.0, 90.0]
+    assert _catalog._bounds(_stub(*box, "WorldCRS84Quad")) == [-10.0, -90.0, 10.0, 90.0]  # fmt: skip
+
+
+def test_next_built_at_never_goes_back():
+    import datetime as dt
+
+    at = dt.datetime(2026, 12, 30, 12, tzinfo=dt.timezone.utc)
+    one = dt.timedelta(microseconds=1)
+    assert _catalog.next_built_at(None, at) == at
+    assert _catalog.next_built_at(at, at - dt.timedelta(seconds=5)) == at + one
+    assert _catalog.next_built_at(at, at) == at + one
+    assert _catalog.next_built_at(at, at + dt.timedelta(seconds=5)) == at + dt.timedelta(seconds=5)  # fmt: skip
+
+
+def test_an_append_from_a_clock_that_ran_back_still_ranks_after_the_build(spark_delta, cat, tmp_path, monkeypatch):  # fmt: skip
+    import datetime as dt
+
+    src = H.era5_box_store(tmp_path / "s.zarr", hours=2)
+    out = str(tmp_path / "p.zarr")
+    gbx_zarr_pyramid(spark_delta, str(src), out, catalog_table=cat, tms="native")
+    created = _rows(spark_delta, cat)[0]["built_at"]
+    H.extend_plain_hours(src, hours=1)
+    monkeypatch.setattr(_catalog, "now_utc", lambda: dt.datetime(2001, 1, 1, tzinfo=dt.timezone.utc))  # fmt: skip
+    gbx_zarr_pyramid(spark_delta, str(src), out, mode="append", catalog_table=cat)
+    rows = _rows(spark_delta, cat)
+    assert [r["mode"] for r in rows] == ["create", "append"]
+    assert rows[1]["built_at"] - created == dt.timedelta(microseconds=1)
+    cur = spark_delta.sql(_catalog.CURRENT_BUILD_PORTABLE_SQL.format(table=cat)).collect()  # fmt: skip
+    assert [r["mode"] for r in cur] == ["append"]
+
+
+def test_the_labels_are_in_the_root_and_an_append_inherits_them_from_there(spark_delta, cat, tmp_path):  # fmt: skip
+    src = H.era5_box_store(tmp_path / "s.zarr", hours=2)
+    out = str(tmp_path / "p.zarr")
+    gbx_zarr_pyramid(spark_delta, str(src), out, catalog_table=cat, tms="native", labels={"tier": "gold"})  # fmt: skip
+    assert _cube_of(out)["labels"] == {"tier": "gold"}
+    H.extend_plain_hours(src, hours=1)
+    spark_delta.sql(
+        f"DELETE FROM {cat}"
+    )  # the catalog is not where the labels are kept
+    gbx_zarr_pyramid(spark_delta, str(src), out, mode="append", catalog_table=cat)
+    assert _cube_of(out)["labels"] == {"tier": "gold"}
+    assert [dict(r["labels"]) for r in _rows(spark_delta, cat)] == [{"tier": "gold"}] * 2  # fmt: skip
+    H.extend_plain_hours(src, hours=1)
+    gbx_zarr_pyramid(spark_delta, str(src), out, mode="append", catalog_table=cat, labels={})  # fmt: skip
+    assert _cube_of(out)["labels"] == {}
+    H.extend_plain_hours(src, hours=1)
+    gbx_zarr_pyramid(spark_delta, str(src), out, mode="append", catalog_table=cat)
+    assert (
+        dict(_rows(spark_delta, cat)[-1]["labels"]) == {}
+    )  # a cleared set stays cleared
+
+
+def test_a_root_with_no_labels_key_means_no_labels(spark_delta, cat, tmp_path):
+    out = str(tmp_path / "p.zarr")
+    gbx_zarr_pyramid(spark_delta, _src(tmp_path), out, tms="native")
+    assert "labels" not in _cube_of(out)
+    gbx_zarr_pyramid(spark_delta, _src(tmp_path), out, mode="append", catalog_table=cat)  # fmt: skip
+    assert _rows(spark_delta, cat)[0]["labels"] is None

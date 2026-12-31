@@ -5,8 +5,6 @@
 tuple by tuple: same order, same keys, same bytes. A case the old loop refused must be refused the same way.
 """
 
-import math
-import time
 import warnings
 
 import pytest
@@ -20,7 +18,7 @@ import shapely  # noqa: E402
 from shapely.geometry import box  # noqa: E402
 from shapely.ops import transform  # noqa: E402
 
-from databricks.labs.gbx.pyvx import _geojson, _mvt  # noqa: E402
+from databricks.labs.gbx.pyvx import _mvt  # noqa: E402
 from databricks.labs.gbx.pyvx._geom import parse_geom  # noqa: E402
 from databricks.labs.gbx.pyvx._props import to_native_props  # noqa: E402
 
@@ -105,6 +103,16 @@ GEOMS = {
     ),
     "world_box": "POLYGON ((-179 -80, 179 -80, 179 80, -179 80, -179 -80))",
     "grid_aligned": "POLYGON ((0 0, 11.25 0, 11.25 -11.25, 0 -11.25, 0 0))",
+    # past the antimeridian and the poles, and the geometries a clip can turn into something else
+    "antimeridian_over": "POLYGON ((170 10, 190 10, 190 20, 170 20, 170 10))",
+    "antimeridian_line": "LINESTRING (179 0, 181 1, 185 2)",
+    "past_180_point": "POINT (185 10)",
+    "north_pole_polygon": "POLYGON ((-120 80, 0 80, 120 80, 120 89.99, -120 89.99, -120 80))",
+    "south_pole_over": "POLYGON ((-170 -90, 170 -90, 170 -86, -170 -86, -170 -90))",
+    "collection": "GEOMETRYCOLLECTION (POINT (-73.9 40.7), LINESTRING (-74 40.5, -73.8 40.8), POLYGON ((-74.1 40.6, -73.9 40.6, -73.9 40.8, -74.1 40.8, -74.1 40.6)))",
+    "huge_polygon": "POLYGON ((-1000000 -1000000, 1000000 -1000000, 1000000 1000000, -1000000 1000000, -1000000 -1000000))",
+    "huge_point": "POINT (1000000000 1000000000)",
+    "diagonal_line": "LINESTRING (-10 -10, 10 10)",
 }
 
 
@@ -126,8 +134,10 @@ def _same(geom, attrs, lo, hi, layer="layer", extent=4096, **kw):
 @pytest.mark.parametrize("zooms", [(0, 3), (9, 12), (14, 14)])
 def test_pyramid_bytes_equal_the_per_tile_loop(name, zooms):
     want = _same(GEOMS[name], PROPS, *zooms)
-    # the world box over z9 and up is over the tile cap: both loops refuse it alike
-    assert want[0] == ("raise" if name == "world_box" and zooms[0] >= 9 else "ok")
+    # over z9 and up these cover too many tiles: both loops refuse alike. A collection cannot be encoded: both refuse.
+    over_cap = {"world_box", "huge_polygon", "north_pole_polygon"}
+    refused = name == "collection" or (name in over_cap and zooms[0] >= 9)
+    assert want[0] == ("raise" if refused else "ok")
 
 
 @pytest.mark.parametrize("name", ["point", "line", "polygon_hole", "multipolygon"])
@@ -135,6 +145,32 @@ def test_pyramid_bytes_equal_the_per_tile_loop(name, zooms):
 @pytest.mark.parametrize("buffer", [0, 4, 64, 300])
 def test_extent_and_buffer(name, extent, buffer):
     _same(GEOMS[name], PROPS, 9, 11, "pickups", extent, buffer=buffer)
+
+
+def test_a_diagonal_line_has_tiles_whose_clip_is_empty():
+    # its bounds cover a block of tiles; the line crosses only the diagonal of them
+    geom = GEOMS["diagonal_line"]
+    spans = _mvt.tile_spans(shapely.from_wkt(geom), 5, 7)
+    in_bounds = sum(len(xr) * len(yr) for xr, yr in spans.values())
+    want = _same(geom, PROPS, 5, 7)
+    assert want[0] == "ok" and 0 < len(want[1]) < in_bounds
+
+
+@pytest.mark.parametrize("z", [3, 9, 14, 20])
+def test_points_exactly_on_tile_edges_and_corners(z):
+    n = 2**z
+    for x, y in [(0, 0), (1, 1), (n // 2, n // 2), (n - 1, n - 1), (n // 3, n // 5)]:
+        w, s_, e, nn = _mvt._tile_bounds(z, x, y)
+        for lon, lat in [
+            (w, nn),
+            (e, s_),
+            (w, s_),
+            (e, nn),
+            ((w + e) / 2, nn),
+            (w, (s_ + nn) / 2),
+        ]:
+            for buffer in (0, 64):
+                _same(f"POINT ({lon!r} {lat!r})", PROPS, z, z, buffer=buffer)
 
 
 def test_a_feature_of_more_tiles_than_one_batch_keeps_order_and_bytes():
@@ -225,35 +261,100 @@ def test_a_random_corpus_is_byte_identical():
         _same(g.wkb, {"i": i, "f": float(r)}, 8, 11)
 
 
-# --- the cost: a tile of the MVT pyramid is no dearer than a tile of its GeoJSON peer ---------------------------------
+# --- the memory of a batch: a feature's batch is bounded by its vertices, from the task budget --------------------------
 
 
-def _points(n):
-    rng = np.random.default_rng(3)
-    lon = rng.normal(-73.98, 0.05, n)
-    lat = rng.normal(40.75, 0.05, n)
-    return list(shapely.to_wkb(shapely.points(lon, lat)))
+def _ring(n, radius=0.04, lon=-73.98, lat=40.75):
+    t = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    r = radius * (1 + 0.05 * np.sin(37 * t))
+    return shapely.Polygon(np.column_stack((lon + r * np.cos(t), lat + r * np.sin(t))))
 
 
-def _per_tile_seconds(fn, wkbs, props):
-    best = math.inf
-    for _ in range(3):
-        tiles = 0
-        t0 = time.perf_counter()
-        for g in wkbs:
-            tiles += sum(1 for _ in fn(g, props))
-        best = min(best, (time.perf_counter() - t0) / tiles)
-    return best
+def _budget(monkeypatch, nbytes):
+    monkeypatch.setattr(_mvt, "_batch_budget_bytes", lambda: nbytes)
 
 
-def test_an_mvt_tile_costs_at_most_a_geojson_tile_over_points():
-    """Points over z10-14 one feature at a time, the shape of the row UDTF. Measured 1.95x before the batching;
-    the bound has room for a noisy host and still fails the per-tile loop."""
-    wkbs, props = _points(400), {"time": 1_421_280_000_000, "fare": 12.5}
-    mv = _per_tile_seconds(
-        lambda g, p: _mvt.pyramid_tiles(g, p, 10, 14, "pickups"), wkbs, props
+def test_a_point_and_a_small_feature_keep_the_full_batch(monkeypatch):
+    _budget(monkeypatch, 64 * 1024**2)  # the Serverless decoded budget
+    assert _mvt.batch_for(1) == _mvt.BATCH
+    assert _mvt.batch_for(100) == _mvt.BATCH
+    assert _mvt.batch_for(0) == _mvt.BATCH
+
+
+def test_the_batch_shrinks_with_the_vertices_and_falls_to_one_tile(monkeypatch):
+    _budget(monkeypatch, 64 * 1024**2)
+    sizes = [_mvt.batch_for(n) for n in (1_000, 10_000, 100_000, 200_000, 1_000_000)]
+    assert sizes == [419, 41, 4, 2, 1]
+    assert _mvt.batch_for(200_000) == 2  # the reviewed case: 64 MiB / 160 B / 200,000
+    assert _mvt.batch_for(1_000_000) == 1
+    assert _mvt.batch_for(10**9) == 1
+    # the clipped vertices of a full batch stay inside the budget
+    for n in (1_000, 10_000, 100_000, 200_000):
+        assert _mvt.batch_for(n) * n * _mvt.BYTES_PER_VERTEX <= 64 * 1024**2
+
+
+def test_the_budget_is_the_tasks_decoded_budget():
+    from databricks.labs.gbx.pyrx.core.budget import decoded_budget_bytes
+
+    _mvt._batch_budget_bytes.cache_clear()
+    assert _mvt._batch_budget_bytes() == decoded_budget_bytes("auto")
+
+
+def test_pyramid_tiles_sizes_its_batch_from_the_vertices_of_the_feature(monkeypatch):
+    seen = []
+    real = _mvt._tile_batches
+    monkeypatch.setattr(
+        _mvt, "_tile_batches", lambda *a, **k: (seen.append(a[4]), real(*a, **k))[1]
     )
-    gj = _per_tile_seconds(
-        lambda g, p: _geojson.pyramid_tiles(g, p, 10, 14), wkbs, props
-    )
-    assert mv <= 1.2 * gj, f"mvt {mv * 1e3:.4f} ms a tile, geojson {gj * 1e3:.4f}"
+    _budget(monkeypatch, 64 * 1024**2)
+    list(_mvt.pyramid_tiles("POINT (1 2)", {}, 0, 3, "l"))
+    big = _ring(150_000, radius=0.01)
+    list(_mvt.pyramid_tiles(big.wkb, {}, 12, 12, "l"))
+    assert seen == [_mvt.BATCH, 2]
+
+
+def test_a_batch_holds_no_more_tiles_than_its_size_and_keeps_the_order():
+    spans = _mvt.tile_spans(shapely.from_wkt(GEOMS["world_box"]), 0, 5)
+    for size in (1, 2, 7, 4096):
+        sizes, tiles = [], []
+        for z, x, y, boxes in _mvt._tile_batches(spans, 0, 5, 64 / 4096, size):
+            sizes.append(len(z))
+            assert len(z) == len(x) == len(y) == len(boxes)
+            tiles += list(zip(z.tolist(), x.tolist(), y.tolist()))
+        assert max(sizes) <= size and all(n == size for n in sizes[:-1])
+        want = [(z, x, y) for z in range(6) for x in spans[z][0] for y in spans[z][1]]
+        assert tiles == want
+
+
+@pytest.mark.parametrize("tiles_per_batch", [1, 2, 3, 50])
+def test_a_big_polygon_is_byte_identical_at_a_small_batch(monkeypatch, tiles_per_batch):
+    """A 3,000-vertex polygon over z9-13 (106 tiles of five zooms) at batch sizes from one tile up."""
+    poly = _ring(3_000, radius=0.15)
+    nv = int(shapely.get_num_coordinates(poly))
+    _budget(monkeypatch, tiles_per_batch * nv * _mvt.BYTES_PER_VERTEX)
+    assert _mvt.batch_for(nv) == tiles_per_batch
+    want = _run(_legacy_pyramid_tiles, poly.wkb, PROPS, 9, 13, "layer", 4096)
+    got = _run(_mvt.pyramid_tiles, poly.wkb, PROPS, 9, 13, "layer", 4096)
+    assert want[0] == "ok" and len(want[1]) > 100
+    assert got == want
+
+
+def test_a_batched_pyramid_clips_and_projects_once_for_a_point(monkeypatch):
+    """The cost guard that does not depend on a clock: a feature of five tiles is one clip call and one projection,
+    not five of each (the per-tile loop was twice as dear as the GeoJSON pyramid; ``bench.mvt_pyramid_timing``
+    holds the wall-clock ratio, ``--max-ratio``)."""
+    calls = {"clip": 0, "project": 0}
+    real_i, real_p = shapely.intersection, _mvt._project_batch
+
+    def clip(*a, **k):
+        calls["clip"] += 1
+        return real_i(*a, **k)
+
+    def project(*a, **k):
+        calls["project"] += 1
+        return real_p(*a, **k)
+
+    monkeypatch.setattr(shapely, "intersection", clip)
+    monkeypatch.setattr(_mvt, "_project_batch", project)
+    tiles = list(_mvt.pyramid_tiles("POINT (-73.98 40.75)", {"a": 1}, 10, 14, "l"))
+    assert len(tiles) == 5 and calls == {"clip": 1, "project": 1}

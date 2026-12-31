@@ -1,5 +1,6 @@
 """Pure-Python MVT encoding + XYZ pyramid tiling (Spark-free, Serverless-safe)."""
 
+import functools
 import math
 from typing import Any, Dict, Iterator, List, Tuple
 
@@ -13,7 +14,11 @@ from ._props import to_native_props
 
 MAX_ZOOM = 20
 MAX_TILES = 1_000_000
-BATCH = 4096  # tiles clipped, projected and encoded per vectorised call
+BATCH = 4096  # the most tiles clipped, projected and encoded per vectorised call
+# Bytes one vertex of a clipped tile holds while its batch is in flight: the GEOS clip, the coordinate arrays of the
+# projection (about a dozen float64 and index arrays a vertex) and the projected copy. MEASURED (a 200,000-vertex
+# polygon over z11-15, a batch of 2,048 tiles): about 150 bytes a vertex; 160 keeps a margin.
+BYTES_PER_VERTEX = 160
 DEFAULT_EXTENT = 4096
 # Tile buffer in tile-local pixels (at `extent`). Features straddling a tile boundary are
 # clipped to the tile box EXPANDED by this margin, so their geometry overhangs the [0,
@@ -195,11 +200,13 @@ def pyramid_tiles(
         return
     props = to_native_props(attrs)
     spans = tile_spans(shp, min_z, max_z)
-    # RUST-REVISIT: the tiles of a feature are cut in batches of BATCH (all zooms together): one GEOS clip call, one
+    # RUST-REVISIT: the tiles of a feature are cut in batches (all zooms together; up to BATCH tiles, fewer for a feature of
+    # many vertices, see `batch_for`): one GEOS clip call, one
     # vectorised projection, then one encode per tile. Measured per tile (100k points, z10-14, local): see the MVT
     # encode row in section 7 of the Rust register. What is left per tile is `mapbox_vector_tile.encode`.
     pad = buffer / extent
-    for z_arr, x_arr, y_arr, boxes in _tile_batches(spans, min_z, max_z, pad):
+    batch = batch_for(int(shapely.get_num_coordinates(shp)))
+    for z_arr, x_arr, y_arr, boxes in _tile_batches(spans, min_z, max_z, pad, batch):
         clipped = shapely.intersection(shp, boxes)
         keep = ~shapely.is_empty(clipped)
         if not keep.all():
@@ -221,8 +228,28 @@ def pyramid_tiles(
             )
 
 
-def _tile_batches(spans, min_z: int, max_z: int, pad: float):
-    """Yield ``(z, x, y, boxes)`` arrays of at least BATCH tiles (fewer at the end), in the order z, x, y.
+@functools.lru_cache(maxsize=None)
+def _batch_budget_bytes() -> int:
+    """The bytes a batch of clipped tiles may hold: the task's decoded budget (64 MiB on Serverless, 1.5 GiB classic).
+    Read once for the process (the runtime does not change), so a point feature does not pay for it.
+    """
+    from databricks.labs.gbx.pyrx.core.budget import decoded_budget_bytes
+
+    return decoded_budget_bytes("auto")
+
+
+def batch_for(n_vertices: int) -> int:
+    """Tiles a batch of this feature holds: ``BATCH``, fewer when ``n_vertices`` times the tiles would pass the budget.
+
+    Every tile of a feature may hold most of the feature (a polygon that covers its tiles), so the bound takes the
+    feature's own vertex count; a point or a small feature keeps ``BATCH`` and a big polygon falls toward one tile.
+    """
+    cap = _batch_budget_bytes() // BYTES_PER_VERTEX // max(1, n_vertices)
+    return max(1, min(BATCH, cap))
+
+
+def _tile_batches(spans, min_z: int, max_z: int, pad: float, batch: int = BATCH):
+    """Yield ``(z, x, y, boxes)`` arrays of exactly ``batch`` tiles (fewer at the end), in the order z, x, y.
 
     ``boxes`` holds each tile's box grown by ``pad`` of its width and height (the buffer). A tile edge is computed once
     for each distinct x or y, with ``math`` as ``_tile_bounds`` does, so the box is the one that function gives. The
@@ -243,8 +270,9 @@ def _tile_batches(spans, min_z: int, max_z: int, pad: float):
         total = nx * ny
         if total > 16:
             lon_a, lat_a = np.array(lon), np.array(lat)
-        for start in range(0, total, BATCH):
-            stop = min(start + BATCH, total)
+        start = 0
+        while start < total:
+            stop = min(start + batch - len(zs), total)
             if stop - start <= 16:  # the usual feature: a few tiles of a zoom
                 for k in range(start, stop):
                     xi, yi = divmod(k, ny)
@@ -265,7 +293,8 @@ def _tile_batches(spans, min_z: int, max_z: int, pad: float):
                 lon2.extend(lon_a[xi + 1].tolist())
                 lat1.extend(lat_a[yi].tolist())
                 lat2.extend(lat_a[yi + 1].tolist())
-            if len(zs) >= BATCH:
+            start = stop
+            if len(zs) >= batch:
                 yield _boxes(cols, pad)
                 for c in cols:
                     c.clear()

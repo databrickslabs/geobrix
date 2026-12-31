@@ -19,7 +19,12 @@ GEOS clip, move into tile pixels, MVT encode) and for the batched one, so a chan
 Usage::
 
     python -m databricks.labs.gbx.bench.mvt_pyramid_timing [--points 100000] [--min-z 10] [--max-z 14]
-        [--repeats 3] [--stages 2000] [--seed 7]
+        [--repeats 3] [--stages 2000] [--seed 7] [--max-ratio 1.0]
+    PYTHONHASHSEED=0 python -m databricks.labs.gbx.bench.mvt_pyramid_timing --rss old|unbounded|bounded [--vertices 200000]
+        [--radius 0.3]   (peak RSS of one big polygon over z11-15, one mode a process)
+
+``--max-ratio`` is the wall-clock guard on the MVT cost against GeoJSON: it lives here, not in the unit tests, because a
+loaded CI host moves a ratio of two clocks.
 
 One process, no Spark, so the figures are approximate. Prints a table and one line, ``RESULT <json>``.
 """
@@ -250,6 +255,48 @@ def stage_split(wkbs, props, min_z, max_z, extent=4096, buffer=64):
     return acc, tiles
 
 
+def rss_case(mode: str, vertices: int, radius: float, min_z: int, max_z: int) -> dict:
+    """Peak RSS of one big polygon cut over ``min_z``-``max_z`` in this process (run one mode a process).
+
+    ``mode``: ``old`` is the one-tile-at-a-time loop; ``unbounded`` is the batched pyramid with every batch at BATCH
+    tiles (the memory of the first batched version); ``bounded`` is the pyramid as shipped (the batch sized from the
+    vertices and the task budget). The tiles are hashed, so equal ``hash`` across modes is equal bytes (run them with
+    ``PYTHONHASHSEED=0``).
+    """
+    import resource
+
+    from databricks.labs.gbx.pyvx import _mvt
+
+    t = np.linspace(0, 2 * np.pi, vertices, endpoint=False)
+    r = radius * (1 + 0.05 * np.sin(37 * t))
+    g = shapely.Polygon(
+        np.column_stack((-73.98 + r * np.cos(t), 40.75 + r * np.sin(t)))
+    ).wkb
+    base = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024  # Linux: KiB
+    if mode == "old":
+        fn, batch = _legacy_pyramid_tiles, None
+    else:
+        if mode == "unbounded":
+            _mvt.batch_for = lambda n: _mvt.BATCH  # type: ignore[assignment]
+        fn, batch = _mvt.pyramid_tiles, _mvt.batch_for(vertices)
+    t0, n, h = time.perf_counter(), 0, 0
+    for _z, _x, _y, blob in fn(g, {"a": 1}, min_z, max_z, "l"):
+        n += 1
+        h ^= hash(blob)
+    out = {
+        "mode": mode,
+        "vertices": vertices,
+        "tiles": n,
+        "batch": batch,
+        "seconds": round(time.perf_counter() - t0, 1),
+        "base_rss_mb": round(base),
+        "peak_rss_mb": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024),
+        "hash": h,
+    }
+    print("RESULT " + json.dumps(out))
+    return out
+
+
 def main(argv=None) -> dict:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--points", type=int, default=100_000)
@@ -263,7 +310,32 @@ def main(argv=None) -> dict:
         help="points in the stage split (0 skips it)",
     )
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument(
+        "--max-ratio",
+        type=float,
+        default=None,
+        help="exit 1 when mvt / geojson per tile is over this",
+    )
+    ap.add_argument(
+        "--rss",
+        choices=("old", "unbounded", "bounded"),
+        help="peak RSS of one big polygon instead",
+    )
+    ap.add_argument(
+        "--vertices", type=int, default=200_000, help="--rss: polygon vertices"
+    )
+    ap.add_argument(
+        "--radius", type=float, default=0.3, help="--rss: polygon radius in degrees"
+    )
     a = ap.parse_args(argv)
+    if a.rss:
+        return rss_case(
+            a.rss,
+            a.vertices,
+            a.radius,
+            11 if a.min_z == 10 else a.min_z,
+            15 if a.max_z == 14 else a.max_z,
+        )
 
     wkbs, props = synth_points(a.points, a.seed), synth_props(a.points, a.seed)
     fns = forms(a.min_z, a.max_z)
@@ -305,6 +377,10 @@ def main(argv=None) -> dict:
             for k, v in acc.items():
                 print(f"  {k:12} {v / tiles * 1000:8.4f} ms  {v / total * 100:5.1f}%")
     print("RESULT " + json.dumps(out))
+    if a.max_ratio is not None and out["mvt_over_geojson"] > a.max_ratio:
+        raise SystemExit(
+            f"mvt / geojson per tile {out['mvt_over_geojson']} is over --max-ratio {a.max_ratio}"
+        )
     return out
 
 

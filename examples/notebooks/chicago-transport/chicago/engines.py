@@ -499,8 +499,12 @@ def ai_search_query(index, text, vector, h3_ring, family=None, provider=None, k=
 
 
 def _missing(exc):
-    """Whether an error of the vector search client says the endpoint or index does not exist (read by name and text)."""
-    return type(exc).__name__ in ("NotFound", "ResourceDoesNotExist") or "does not exist" in str(exc) or "not found" in str(exc).lower()
+    """Whether an error of the vector search client says the endpoint or index does not exist.
+
+    Read by the name of the error class (`NotFound`) and by the service's own codes, so a message that only contains
+    the words "not found" is not taken for a missing resource."""
+    text = str(exc)
+    return type(exc).__name__ in ("NotFound", "ResourceDoesNotExist") or "RESOURCE_DOES_NOT_EXIST" in text or text.startswith("[NOT_FOUND]")
 
 
 def ai_search_ensure(client, endpoint, index_name, source_table, dim=1024, resync=False, log=print, sleep=time.sleep, ready_wait_s=600, poll_s=10):
@@ -515,14 +519,16 @@ def ai_search_ensure(client, endpoint, index_name, source_table, dim=1024, resyn
     if index_name == source_table:
         raise ValueError(f"the index and its source table have the same name, {index_name}. Fix: name the index differently (AI_SEARCH_INDEX).")
     out = {"endpoint_created": False, "index_created": False, "endpoint_s": 0.0, "index_s": 0.0}
-    names = {e["name"] for e in client.list_endpoints().get("endpoints", [])}
-    if endpoint not in names:
+    try:
+        client.get_endpoint(endpoint)   # asked by name: a list of endpoints comes in pages, and a miss on the first would create a second
+        log(f"... AI Search endpoint {endpoint}: reused")
+    except Exception as exc:  # noqa: BLE001 - only "does not exist" means "make it"
+        if not _missing(exc):
+            raise
         t0 = time.time()
         log(f"... AI Search endpoint {endpoint}: creating (STANDARD)")
         client.create_endpoint_and_wait(name=endpoint, endpoint_type="STANDARD")
         out.update(endpoint_created=True, endpoint_s=time.time() - t0)
-    else:
-        log(f"... AI Search endpoint {endpoint}: reused")
     try:
         index = client.get_index(endpoint_name=endpoint, index_name=index_name)
         index.describe()

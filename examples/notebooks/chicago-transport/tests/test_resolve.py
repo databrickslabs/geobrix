@@ -778,3 +778,48 @@ def test_entity_stats_count_entities_multi_provider_entities_and_the_largest_for
     got = resolve.entity_stats(ent, std).set_index("category_family")
     assert got.loc["fuel", "entities"] == 2 and got.loc["fuel", "multi_provider"] == 1 and got.loc["fuel", "largest"] == 2
     assert got.loc["car_parking", "entities"] == 1 and got.loc["car_parking", "multi_provider"] == 0 and got.loc["car_parking", "records"] == 2
+
+
+# ---- the label freeze, intervals and the road cells ----------------------------------------------------------------
+
+
+def test_the_queue_freezes_on_the_files_and_the_table_together():
+    assert resolve.freeze_keys({"a|b"}, {"c|d"}) == {"a|b", "c|d"}
+    assert resolve.freeze_keys(set(), set()) == set()
+    assert resolve.freeze_keys({"a|b"}, set()) == {"a|b"}
+
+
+def test_a_table_with_labels_and_an_empty_folder_stops_the_run_before_the_queue_is_drawn():
+    with pytest.raises(ValueError, match="labels folder holds none"):
+        resolve.freeze_keys(set(), {"a|b", "c|d"})
+
+
+def test_wilson_interval_of_all_links_right_is_not_one_to_one():
+    lo, hi = resolve.wilson_interval(19, 19)
+    assert 0.80 < lo < 0.86 and hi == pytest.approx(1.0)
+    lo, hi = resolve.wilson_interval(10, 20)
+    assert lo < 0.5 < hi
+    assert all(np.isnan(x) for x in resolve.wilson_interval(0, 0))
+
+
+def test_rule_difference_counts_the_pairs_two_rules_disagree_on_by_label():
+    held = pd.DataFrame({"label": ["match", "non_match", "match", "non_match"], "a": [True, True, False, False], "b": [True, False, False, True]})
+    assert resolve.rule_difference(held, "a", "b") == (2, 0, 2)
+    assert resolve.rule_difference(held, "a", "a") == (0, 0, 0)
+
+
+def test_the_roads_kept_for_the_test_include_the_neighbour_ring_of_the_line_cells():
+    sql = resolve.roads_near_sql("roads_all", "pair_lines")
+    assert "h3_kring(cell, 1)" in sql and "JOIN pc ON pc.cell = rc.cell" in sql
+    assert "h3_kring(cell, 1)" in resolve.road_cross_sql("l", "r")
+
+
+def test_a_short_road_in_a_cell_next_to_a_line_cell_is_recovered_with_the_ring():
+    h3 = pytest.importorskip("h3")
+    res = resolve.ROAD_CELL_RES
+    line = [h3.latlng_to_cell(41.9, -87.6, res), h3.latlng_to_cell(41.9 + 0.0009, -87.6, res)]       # about 100 m long
+    near = h3.grid_ring(line[0], 1)[0]                                                                  # a road that lies one cell beside the line's first cell
+    line_cells = set(line)
+    ring = {c for cell in line_cells for c in h3.grid_disk(cell, 1)}
+    assert near not in line_cells            # without the ring the road shares no cell with the line
+    assert near in ring                      # with it the road is kept

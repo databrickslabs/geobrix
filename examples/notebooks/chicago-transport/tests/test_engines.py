@@ -683,8 +683,10 @@ class FakeClient:
         self.endpoints, self.indexes, self.calls = set(endpoints), set(indexes), []
         self.not_ready = 0   # how many queries are refused as "not ready" before one is answered
 
-    def list_endpoints(self):
-        return {"endpoints": [{"name": n} for n in sorted(self.endpoints)]}
+    def get_endpoint(self, name):
+        if name not in self.endpoints:
+            raise NotFound(f"[NOT_FOUND] AI Search endpoint {name} not found.")
+        return {"name": name}
 
     def create_endpoint_and_wait(self, name, endpoint_type="STANDARD", **kw):
         self.calls.append(("create_endpoint", name, endpoint_type))
@@ -790,6 +792,17 @@ def test_ai_search_ensure_gives_up_when_the_index_never_answers():
     client.not_ready = 10**6
     with pytest.raises(RuntimeError, match="not ready"):
         engines.ai_search_ensure(client, "ep", "c.s.idx", **ENSURE, log=lambda *a: None, sleep=lambda s: None, ready_wait_s=3, poll_s=1)
+
+
+def test_ai_search_ensure_asks_for_the_endpoint_by_name_and_does_not_mistake_another_not_found_for_a_missing_one():
+    class Odd(FakeClient):
+        def get_endpoint(self, name):
+            raise RuntimeError("the proxy said: route not found")
+
+    with pytest.raises(RuntimeError, match="route not found"):
+        engines.ai_search_ensure(Odd(), "ep", "c.s.idx", **ENSURE, log=lambda *a: None)
+    assert engines._missing(NotFound("x")) and engines._missing(RuntimeError("[RESOURCE_DOES_NOT_EXIST] gone"))
+    assert not engines._missing(RuntimeError("the proxy said: route not found"))
 
 
 def test_ai_search_ensure_does_not_swallow_other_errors():

@@ -25,6 +25,41 @@ NEGATIVE = "non_match"
 SILVER_GATE_M = 1000.0
 
 
+def freeze_keys(csv_keys, table_keys):
+    """The pair keys that freeze the audit queue: those of the label files and of the `audit_labels` table together.
+
+    A table that holds labels while the folder of files holds none means the folder is missing or was emptied. The
+    queue must not be drawn again then, so this raises and the notebook stops before it touches `audit_queue`.
+    """
+    csv_keys, table_keys = set(csv_keys), set(table_keys)
+    if table_keys and not csv_keys:
+        raise ValueError(
+            f"audit_labels holds {len(table_keys)} labelled pairs and the labels folder holds none. Fix: put the label files back "
+            "in the folder (your copy is in ~/.chicago-labels); the audit queue is not drawn again while labels exist."
+        )
+    return csv_keys | table_keys
+
+
+def wilson_interval(successes, n, z=1.96):
+    """The Wilson score interval of a share: `(low, high)` for `successes` of `n`. A bootstrap of 19 of 19 gives 1 to 1; this does not."""
+    if n == 0:
+        return float("nan"), float("nan")
+    p = successes / n
+    d = 1 + z * z / n
+    centre = (p + z * z / (2 * n)) / d
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return max(0.0, centre - half), min(1.0, centre + half)
+
+
+def rule_difference(held, col_a, col_b):
+    """How two rules differ on the held-out pairs: `(pairs they disagree on, matches among them, non-matches among them)`.
+
+    `held` has a boolean column for each rule (is the pair a link) and a `label`.
+    """
+    d = held[held[col_a] != held[col_b]]
+    return len(d), int((d["label"] == POSITIVE).sum()), int((d["label"] == NEGATIVE).sum())
+
+
 def queue_fingerprint(queue):
     """A short hash of the audit queue (a frame of `pair_key`, `split`, `stratum`, `shown_round`, `relabel`, `family_group`).
 
@@ -845,10 +880,13 @@ def _cells_sql(wkb_col, res=ROAD_CELL_RES):
 def roads_near_sql(roads="roads_all", lines="pair_lines", res=ROAD_CELL_RES):
     """The roads of `roads` that share an H3 cell with the line of some pair of `lines`: `road_id`, `class`, `geom_wkb`.
 
-    Only these can cross a line, so only these are kept (a few hundred thousand of the millions of roads of the ring).
+    The cells of the lines are widened by one ring of neighbours, as in `road_cross_sql`, so a short road that lies in a
+    cell next to a line's cell is kept and found there. Only these can cross a line, so only these are kept (a few
+    hundred thousand of the millions of roads of the ring).
     """
     return f"""
-        WITH pc AS (SELECT DISTINCT explode({_cells_sql('line_wkb', res)}) AS cell FROM {lines} WHERE line_wkb IS NOT NULL),
+        WITH lc AS (SELECT DISTINCT explode({_cells_sql('line_wkb', res)}) AS cell FROM {lines} WHERE line_wkb IS NOT NULL),
+        pc AS (SELECT DISTINCT explode(h3_kring(cell, 1)) AS cell FROM lc),
         rc AS (SELECT road_id, explode({_cells_sql('geom_wkb', res)}) AS cell FROM {roads}),
         hit AS (SELECT DISTINCT rc.road_id FROM rc JOIN pc ON pc.cell = rc.cell)
         SELECT r.road_id, r.class, r.geom_wkb FROM {roads} r JOIN hit ON hit.road_id = r.road_id"""

@@ -13,7 +13,7 @@ Each gate records one JSON line to the results file, so a failing gate does not 
 When the workspace has no FILE type, G1 to G3 record ``PRECONDITION MISSING`` and the zip timing still runs.
 
 Environment: ``GBX_T23_SIZES_MB`` (default ``50``: a pyramid; every other size is a plain store of random float32),
-``GBX_T23_GATES`` (default ``G0,Z,G1,G2,G3``), ``GBX_T23_KEEP`` (a schema named ``gbx_zarr_t23_...`` that is kept, so a
+``GBX_T23_GATES`` (default ``G0,Z,G1,G2,G3``; ``S`` is the read and write split of the zip export), ``GBX_T23_KEEP`` (a schema named ``gbx_zarr_t23_...`` that is kept, so a
 SQL warehouse can read it; without it the schema, its tables and its Volume are dropped).
 """
 
@@ -34,6 +34,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _helpers import copy_tree  # noqa: E402
 from _records import Recorder, runtime_tag  # noqa: E402
 
 CATALOG = os.environ.get("GBX_GPQ_TEST_CATALOG", "geospatial_docs")
@@ -43,6 +44,8 @@ SUITE = "zarr_managed_probe"
 VAR = "t2m"
 NY = NX = 1024
 STEP_BYTES = NY * NX * 4  # one float32 step
+SPLIT_STEPS = 30  # the many-small-objects pyramid of gate S: unsharded, so each 256 x 256 chunk is one object
+SPLIT_PLAIN_MB = 500
 PYRAMID_STEPS = 10  # a native pyramid of 10 steps of 1024 x 1024 is about 49 MB (measured: 9 steps gave 44 MB)
 MAX_BINARY = 2**31 - 1  # a BINARY column, and the binaryFile reader, hold at most this many bytes
 
@@ -126,6 +129,44 @@ class Sampler(threading.Thread):
         return {"driver_node_used_peak_mb": mb(self.used), "driver_python_rss_peak_mb": mb(self.rss)}
 
 
+def _ui(spark):
+    import requests
+
+    base, app = spark.sparkContext.uiWebUrl, spark.sparkContext.applicationId
+    return lambda path: requests.get(f"{base}/api/v1/applications/{app}/{path}", timeout=15).json()
+
+
+def last_stage_id(spark) -> int:
+    try:
+        return max((st["stageId"] for st in _ui(spark)("stages")), default=-1)
+    except Exception:  # noqa: BLE001
+        return -1
+
+
+def stage_peaks(spark, after: int) -> list:
+    """The peaks of each stage run since stage ``after``: its executors' JVM heap peak and the task summary's peak
+    execution memory and input bytes. A per-stage figure, unlike the executors' cumulative ones (best effort)."""
+    try:
+        get = _ui(spark)
+        out = []
+        for st in get("stages"):
+            if st["stageId"] <= after or st.get("status") != "COMPLETE":
+                continue
+            p = st.get("peakExecutorMetrics") or {}
+            row = {"stage": st["stageId"], "tasks": st.get("numCompleteTasks"), "input_mb": mb(st.get("inputBytes", 0)),
+                   "jvm_heap_peak_mb": mb(p.get("JVMHeapMemory", 0)), "jvm_offheap_peak_mb": mb(p.get("JVMOffHeapMemory", 0))}  # fmt: skip
+            try:
+                q = get(f"stages/{st['stageId']}/{st['attemptId']}/taskSummary?quantiles=1.0")
+                row["task_peak_execution_mb"] = mb(q["peakExecutionMemory"][0])
+                row["task_input_max_mb"] = mb(q["inputMetrics"]["bytesRead"][0])
+            except Exception as e:  # noqa: BLE001
+                row["task_summary_error"] = short(e, 120)
+            out.append(row)
+        return out
+    except Exception as e:  # noqa: BLE001
+        return [{"error": short(e, 300)}]
+
+
 def executor_peaks(spark) -> list:
     """Each executor's peak memory so far, from the Spark UI's REST API on the driver (best effort)."""
     try:
@@ -206,23 +247,29 @@ def probe(request, spark_with_geobrix):
     rec = Recorder(RESULTS_DIR, runtime_tag(pyspark_version=pyspark.__version__), "", info, emit)
     spark.sql(f"DROP SCHEMA IF EXISTS {where} CASCADE")  # a kept schema of an earlier run is replaced
     spark.sql(f"CREATE SCHEMA {where}")
-    spark.sql(f"CREATE VOLUME {where}.v")
     volume = f"/Volumes/{CATALOG}/{schema}/v"
     state = SimpleNamespace(
         spark=spark, where=where, schema=schema, volume=volume, fs=f"{volume}/filespace", work=f"{volume}/work",
         table=f"{where}.deliveries", rec=rec, file_ok=None, table_made=False, zips={}, kinds={}, ingested=[], paths={},
     )  # fmt: skip
-    os.makedirs(state.fs, exist_ok=True)
-    os.makedirs(state.work, exist_ok=True)
-    rec("probe", info, ok=True, suite=SUITE)
-    try:
+    try:  # from here on, a failure still drops the schema
+        spark.sql(f"CREATE VOLUME {where}.v")
+        os.makedirs(state.fs, exist_ok=True)
+        os.makedirs(state.work, exist_ok=True)
+        rec("probe", info, ok=True, suite=SUITE)
         yield state
     finally:
-        rec("done", {"kept": bool(keep)}, ok=True, suite=SUITE)
+        end = {"kept": bool(keep), "filespace_bytes_at_end": tree_bytes(state.fs)}
+        try:
+            end["volume_storage_location"] = str(spark.sql(f"DESCRIBE VOLUME {where}.v").collect()[0]["storage_location"])
+        except Exception as e:  # noqa: BLE001 - a record that cannot be taken is reported, never fatal
+            end["volume_storage_location"] = "error: " + short(e, 200)
         if keep:
             emit(f"T23-KEPT schema={where} volume={volume}")
         else:
             spark.sql(f"DROP SCHEMA IF EXISTS {where} CASCADE")  # the tables, and the Volume with its folders
+            end["volume_path_exists_after_drop"] = os.path.exists(volume)
+        rec("done", end, ok=True, suite=SUITE)
         rec.flush()
 
 
@@ -336,6 +383,7 @@ def test_g1_ingest_zip_snapshots_into_a_file_managed_column(probe):
         n = os.path.getsize(zip_path)
         view = f"t23_zip_{lab}"
         row = {"zip_bytes": n, "fs_before": tree_bytes(probe.fs)}
+        first_stage = last_stage_id(spark)
         if n > MAX_BINARY:
             probe.rec(f"G1.{lab}", row, ok=False, suite=SUITE, error=f"{n} bytes is over the {MAX_BINARY} a BINARY column holds: create_file(content => ...) cannot take it")  # fmt: skip
             break
@@ -347,7 +395,7 @@ def test_g1_ingest_zip_snapshots_into_a_file_managed_column(probe):
                 sec = time.perf_counter() - t0
             got = spark.sql(f"SELECT snapshot.size FROM {probe.table} WHERE name = 'ida_{lab}'").collect()
             row.update(seconds=round(sec, 1), mb_per_s=round(n / 1e6 / sec, 1), rows=len(got), size_in_row=got[0][0] if got else None,
-                       size_matches=bool(got) and got[0][0] == n, fs_after=tree_bytes(probe.fs), executors=executor_peaks(spark), **s.result())  # fmt: skip
+                       size_matches=bool(got) and got[0][0] == n, fs_after=tree_bytes(probe.fs), executors=executor_peaks(spark), stages=stage_peaks(spark, first_stage), **s.result())  # fmt: skip
             probe.ingested.append(lab)
             probe.rec(f"G1.{lab}", row, ok=bool(row["size_matches"]), suite=SUITE)
         except Exception as e:  # noqa: BLE001
@@ -495,3 +543,63 @@ def test_g3_delete_and_vacuum_release_the_files_bytes(probe):
         probe.rec("G3", row, ok=bool(freed), suite=SUITE)
     except Exception as e:  # noqa: BLE001
         probe.rec("G3", row, ok=False, suite=SUITE, error=short(e))
+
+
+# --- S: the zip export's read and write, split ------------------------------------------------------------------------
+
+
+def store_objects(root: str) -> dict:
+    """The objects a zip of the store at ``root`` holds (every file but the documents) and their bytes."""
+    n = size = 0
+    for base, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for f in files:
+            if f not in ("zarr.json", ".zarray", ".zgroup", ".zattrs", ".zmetadata") and not f.startswith("."):
+                n += 1
+                size += os.path.getsize(os.path.join(base, f))
+    return {"objects": n, "object_bytes": size}
+
+
+def test_s_zip_read_and_write_split(probe):
+    """Zip a many-object pyramid and a 500 MB plain store as Volume to local (the read side), local to Volume (the write
+    side) and Volume to Volume, twice each (the first read is cold). Not part of the FILE gates: it runs without FILE."""
+    skip_unless(probe, "S")
+    from databricks.labs.gbx.zarr import gbx_zarr_export, gbx_zarr_pyramid
+
+    spark = probe.spark
+    scratch = tempfile.mkdtemp(prefix="gbx_t23_s_", dir="/local_disk0" if os.path.isdir("/local_disk0") else tempfile.gettempdir())
+    try:
+        t0 = time.perf_counter()
+        src = f"{probe.work}/split_src.zarr"
+        build_store(src, SPLIT_STEPS)
+        pyr_vol = f"{probe.work}/split_pyr.zarr"
+        gbx_zarr_pyramid(spark, src, pyr_vol, tms="native", shards=False)
+        shutil.rmtree(src, ignore_errors=True)
+        big_local = build_store(f"{scratch}/plain.zarr", math.ceil(SPLIT_PLAIN_MB * 1e6 / STEP_BYTES))
+        big_vol = f"{probe.work}/split_plain.zarr"
+        copy_tree(Path(big_local), big_vol)
+        pyr_local = f"{scratch}/pyr.zarr"
+        copy_tree(Path(pyr_vol), pyr_local)
+        probe.rec("S.setup", {"seconds": round(time.perf_counter() - t0, 1), "pyramid": store_objects(pyr_vol), "plain": store_objects(big_vol)}, ok=True, suite=SUITE)  # fmt: skip
+        cases = (("V2L", "volume", "local"), ("L2V", "local", "volume"), ("V2V", "volume", "volume"))
+        for name, vol, loc in (("pyramid", pyr_vol, pyr_local), ("plain500", big_vol, big_local)):
+            facts = store_objects(vol)
+            for case, frm, to_where in cases:
+                source = vol if frm == "volume" else loc
+                for rep in (1, 2):
+                    to = f"{scratch if to_where == 'local' else probe.work}/s_{name}_{case}_{rep}.zip"
+                    try:
+                        with Sampler() as sm:
+                            t1 = time.perf_counter()
+                            got = gbx_zarr_export(spark, source, to, method="zip")
+                            sec = time.perf_counter() - t1
+                        n = os.path.getsize(to)
+                        probe.rec(f"S.{name}.{case}.{rep}", {**facts, "entries": got["entries"], "zip_bytes": n, "seconds": round(sec, 2), "mb_per_s": round(n / 1e6 / sec, 1),
+                                                           "objects_per_s": round(facts["objects"] / sec, 1), **sm.result()}, ok=True, suite=SUITE)  # fmt: skip
+                    except Exception as e:  # noqa: BLE001
+                        probe.rec(f"S.{name}.{case}.{rep}", facts, ok=False, suite=SUITE, error=short(e))
+                    finally:
+                        if os.path.exists(to):
+                            os.remove(to)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)

@@ -114,3 +114,16 @@ def test_a_vehicle_carries_the_fields_of_a_route_a_patience_and_the_lost_flag():
     for f in ("route_ptr", "route_end", "main_ptr", "main_end", "patience_s", "lost"):
         assert hasattr(ag, f), f
     assert (ag.route_ptr == -1).all() and (ag.route_end == -1).all() and not ag.lost.any()
+
+
+def test_a_demand_with_a_sample_column_keeps_the_same_local_rows_in_every_run_and_each_kept_row_spawns_its_whole_trips():
+    d = _demand([("T1", "TOD5", 3.0)] * 1000 + [("T3", "TOD5", 2.0)] * 10)
+    d["sample_u"] = np.r_[np.arange(1000) / 1000.0, np.zeros(10)]
+    ag1 = state.spawn(d, np.random.default_rng(1), 0.0, local_sample=0.2)
+    ag2 = state.spawn(d, np.random.default_rng(2), 0.0, local_sample=0.2)
+    seg = np.array(state.SEGMENTS)[ag1.segment]
+    assert (seg == "T1").sum() == 200 * 3 and (seg == "T3").sum() == 20   # the rows under 0.2, each with all its trips
+    assert (np.array(state.SEGMENTS)[ag2.segment] == "T1").sum() == 600
+    assert np.allclose(ag1.weight[seg == "T1"], 5.0) and (ag1.weight[seg == "T3"] == 1).all()
+    ag3 = state.spawn(d, np.random.default_rng(3), 0.0, local_sample=0.1)           # a smaller sample is inside the larger
+    assert (np.array(state.SEGMENTS)[ag3.segment] == "T1").sum() == 100 * 3

@@ -101,6 +101,22 @@ class Net:
         self.n_arcs = o.astype(np.int32)
         self.n_ptr = np.zeros(len(nid) + 1, np.int64)
         np.cumsum(np.bincount(self.a_from[va], minlength=len(nid)), out=self.n_ptr[1:])
+        self.max_out = int(np.diff(self.n_ptr).max()) if len(nid) else 0
+        self.arc_rank = np.zeros(A, np.int64)  # the place of each arc among the arcs that leave its node
+        self.arc_rank[self.n_arcs] = np.arange(len(self.n_arcs)) - self.n_ptr[self.a_from[self.n_arcs]]
+
+    def encode(self, arcs):
+        """The arcs of a path as choices (one byte each): the place of each arc among the arcs that leave the node it starts at.
+
+        A path of arcs is kept this way because it is a quarter of the size and a vehicle only needs the arc after the one it is on.
+        """
+        if self.max_out > 255:
+            raise ValueError(f"a node has {self.max_out} arcs leaving it; a choice is one byte")
+        return self.arc_rank[np.asarray(arcs, np.int64)].astype(np.uint8)
+
+    def decode(self, node, choice):
+        """The arc each `choice` takes from graph node index `node` (the inverse of `encode`)."""
+        return self.n_arcs[self.n_ptr[np.asarray(node, np.int64)] + np.asarray(choice, np.int64)].astype(np.int64)
 
     def node_pos(self, ids):
         """Position in `node_id` of each of `ids`, -1 for an id that is not a node of the graph."""
@@ -326,7 +342,7 @@ def advance(agents, edges, turns, dt_s, period, weather, rng, hour=0, interstate
         follow = routed & (rptr[c] < rend[c])
         if follow.any():
             cf = c[follow]
-            nxt[follow] = paths[rptr[cf]]
+            nxt[follow] = net.decode(net.a_to[e[cf]], paths[rptr[cf]])  # the path is choices at the end node of the arc the vehicle is on
             rptr[cf] += 1
         hold = routed & ~follow  # the route is driven: wait at the end of its last arc
         if hold.any():

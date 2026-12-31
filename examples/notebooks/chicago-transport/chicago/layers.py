@@ -49,3 +49,6 @@ CHICAGO_RIDEHAIL_BY_PERIOD = {
 # Columns include dms_orig, dms_dest (FAF zone codes, 171 is Chicago), dms_mode, sctg2, tons_YYYY, value_YYYY.
 FAF5_OD_URL = "https://faf.ornl.gov/faf5/Data/Download_Files/FAF5.7.1_2018-2024.zip"
 FAF5_OD_MEMBER = "FAF5.7.1_2018-2024.csv"
+
+# FHWA FAF5 highway assignment results, 2022: the daily truck trips of each link of the FAF5 network (556 MB zip, tables of single-unit, combination and all trucks).
+FAF5_HA_URL = "https://ops.fhwa.dot.gov/freight/freight_analysis/faf/faf_highway_assignment_results/FAF5_2022_HighwayAssignmentResults_04_07_2022.zip"

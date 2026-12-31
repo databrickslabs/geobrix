@@ -138,19 +138,34 @@ def test_a_vehicle_heading_for_a_target_turns_toward_it_at_a_junction():
     assert np.median(d) < 6000.0
 
 
+def test_a_path_is_a_list_of_choices_among_the_arcs_that_leave_each_node_and_decodes_back_to_its_arcs():
+    net = _net()
+    arcs = np.array([2 * 3, 2 * 4, 2 * 5, 2 * 6])
+    ch = net.encode(arcs)
+    assert ch.dtype == np.uint8 and len(ch) == 4
+    node, got = np.array([net.a_from[arcs[0]]]), []
+    for c in ch:
+        a = net.decode(node, np.array([c]))
+        got.append(int(a[0]))
+        node = net.a_to[a]
+    assert got == arcs.tolist()
+    both = net.decode(np.array([net.a_from[arcs[0]], net.a_from[arcs[2]]]), np.array([ch[0], ch[2]]))
+    assert both.tolist() == [arcs[0], arcs[2]]
+
+
 def test_a_vehicle_with_a_route_drives_its_arcs_in_order_and_holds_at_the_end_of_it():
     net = _net()
     ag = _agents(1)
-    ag.edge[:] = 0
+    ag.edge[:] = 2 * 2                                               # an arc that ends where the route starts
     ag.route_ptr[:], ag.route_end[:] = 0, 3
-    arcs = np.array([2 * 3, 2 * 4, 2 * 5], dtype=np.int32)          # the route: edge rows 3, 4, 5 forward
+    arcs = net.encode(np.array([2 * 3, 2 * 4, 2 * 5]))               # the route: edge rows 3, 4, 5 forward, as choices
     rng = np.random.default_rng(1)
     seen = []
     for _ in range(40):                                              # 20 minutes at 25 m/s is 30 km, the ring is 18.8 km
         step.advance(ag, net, None, 30.0, 0, None, rng, paths=arcs)
         seen.append(int(ag.edge[0]))
-    assert seen[0] == 0 and 6 in seen and 8 in seen and 10 in seen
-    assert [a for a in dict.fromkeys(seen)] == [0, 6, 8, 10]         # in order, no other arc
+    assert seen[0] == 4 and 6 in seen and 8 in seen and 10 in seen
+    assert [a for a in dict.fromkeys(seen)] == [4, 6, 8, 10]         # in order, no other arc
     assert ag.edge[0] == 10 and ag.offset_m[0] == pytest.approx(net.arc_len[10])    # held at the end of the last arc
     assert ag.status[0] == state.DRIVING and ag.route_ptr[0] == ag.route_end[0] == 3
 
@@ -158,7 +173,7 @@ def test_a_vehicle_with_a_route_drives_its_arcs_in_order_and_holds_at_the_end_of
 def test_a_vehicle_without_a_route_still_chooses_its_turns():
     net = _net()
     ag = _agents(5)
-    arcs = np.array([2 * 3], dtype=np.int32)
+    arcs = np.zeros(1, np.uint8)
     rng = np.random.default_rng(2)
     for _ in range(60):
         step.advance(ag, net, None, 30.0, 0, None, rng, paths=arcs)

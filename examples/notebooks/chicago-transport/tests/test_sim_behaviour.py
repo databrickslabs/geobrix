@@ -61,8 +61,11 @@ def test_a_vehicle_that_seeks_a_site_drives_the_shortest_path_to_it():
     ag = _one(sim, state.EV, 2 * 3)                   # on edge 3, soc under the trigger; charger 21 is at node 8
     sim._needs(0.0, 1)
     assert ag.status[0] == state.SEEKING and sim.prep.sites.site_id[ag.target_site[0]] == 21
-    arcs = sim.paths.arcs[ag.route_ptr[0]: ag.route_end[0]]
     net = sim.prep.net
+    arcs, node = [], np.array([net.a_to[ag.edge[0]]])
+    for c in sim.paths.arcs[ag.route_ptr[0]: ag.route_end[0]]:   # the path is choices at the end node of the arc the vehicle is on
+        arcs.append(int(net.decode(node, np.array([c]))[0]))
+        node = net.a_to[arcs[-1:]]
     assert net.a_from[arcs[0]] == net.a_to[ag.edge[0]] and net.a_to[arcs[-1]] == sim.prep.site_node_idx[ag.target_site[0]]
     assert len(arcs) == 4                              # the end of edge 3 is node 4; node 8 is four edges on
     assert all(net.a_to[arcs[k]] == net.a_from[arcs[k + 1]] for k in range(len(arcs) - 1))
@@ -74,6 +77,36 @@ def test_a_truck_on_a_route_goes_to_a_site_and_comes_back_to_finish_its_trip():
     t3 = np.array(state.SEGMENTS)[ag.segment] == "T3"
     assert ag.served[t3].all() and out.cnt["rejoin_failed"] == 0 and out.cnt["seek_route_failed"] == 0
     assert ag.arrived[t3].all() and not ag.lost[t3].any()
+
+
+def test_a_truck_on_a_route_comes_back_from_its_site_over_the_reverse_of_its_way_there_without_a_search(monkeypatch):
+    prep = _prep()                                                            # the routes are built before the searches are counted
+    searches = []
+    real = routing.tree
+    monkeypatch.setattr(routing, "tree", lambda road, root, direction, limit=np.inf: (searches.append(direction), real(road, root, direction, limit))[1])
+    out = run.Sim(prep, {**P, "hours": 20.0, "hos0": {"T3": 0.9}}).run()
+    t3 = np.array(state.SEGMENTS)[out.agents.segment] == "T3"
+    assert out.agents.arrived[t3].all() and out.cnt["rejoin_failed"] == 0
+    assert "rev" in searches and "fwd" not in searches                       # the way there is searched; the way back is its reverse
+    assert out.cnt["rejoin_reversed"] >= t3.sum()                            # the trucks, and any routed car that stopped
+
+
+def test_a_trip_whose_origin_and_destination_are_the_same_node_ends_at_once_and_is_not_lost():
+    sim = _sim()
+    net = sim.prep.net
+    ag = state.Agents(2)
+    ag.origin_node[:], ag.dest_node[:] = [5, 5], [5, 10]
+    ag.cls[:] = state.TRUCK
+    ag.segment[:] = state.SEGMENTS.index("T1")
+    ag.t_depart[:] = 0.0
+    ag.status[:] = state.PENDING
+    ag.dest_x[:], ag.dest_y[:] = net.node_x[[5, 10]], net.node_y[[5, 10]]
+    ag.vfac[:] = 1.0
+    sim.agents, sim.tt.agents = ag, ag
+    sim.order, sim.ptr, sim.active = np.arange(2), 0, np.zeros(0, np.int64)
+    sim._spawn(0.0)
+    assert ag.status[0] == state.DONE and ag.arrived[0] and not ag.lost[0] and sim.cnt["zero_length"] == 1
+    assert ag.status[1] == state.DRIVING and sim.active.tolist() == [1]
 
 
 def test_a_trip_ended_by_the_cap_is_counted_and_never_silent():

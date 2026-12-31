@@ -17,7 +17,7 @@ RUN_COLS = ["run_id", "shock", "arm", "rep", "seed", "status", "n_agents_peak", 
 
 SIM_TABLES = {
     "sim_runs": "run_id STRING, arm STRING, shock STRING, rep INT, seed BIGINT, status STRING, n_agents_peak INT, inputs_version STRING",
-    "sim_metrics": "run_id STRING, arm STRING, shock STRING, rep INT, overflow BIGINT, p95_wait_min DOUBLE, share_wait_over_30 DOUBLE, "
+    "sim_metrics": "run_id STRING, arm STRING, shock STRING, rep INT, overflow BIGINT, p95_wait_min DOUBLE, mean_wait_min DOUBLE, share_wait_over_30 DOUBLE, "
     "idle_site_share DOUBLE, absorbed_by_ring DOUBLE, n_agents INT",
     "sim_density_r9": "run_id STRING, arm STRING, shock STRING, stat STRING, t TIMESTAMP, h3_r9 BIGINT, n_trucks INT, n_evs INT, n_general INT",
     "sim_density_r10": "run_id STRING, arm STRING, shock STRING, stat STRING, t TIMESTAMP, h3_r10 BIGINT, n_trucks INT, n_evs INT, n_general INT",

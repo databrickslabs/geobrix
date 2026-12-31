@@ -217,8 +217,8 @@ class RouteTable:
         self.start = np.cumsum(length) - length
         self.length = length
         if not np.array_equal(order, np.arange(len(order))):  # the paths follow the order of the keys, moved a block of paths at a time
-            src = np.asarray(arcs, np.int32)
-            out = np.empty(int(length.sum()), np.int32)
+            src = np.asarray(arcs)
+            out = np.empty(int(length.sum()), src.dtype)
             starts = ptr[:-1][order]
             for a in range(0, len(order), 20_000):
                 b = min(a + 20_000, len(order))
@@ -226,7 +226,7 @@ class RouteTable:
                 idx = np.repeat(starts[a:b], ln) + (np.arange(int(ln.sum())) - np.repeat(self.start[a:b] - self.start[a], ln))
                 out[self.start[a]: self.start[a] + len(idx)] = src[idx]
             arcs = out
-        self.arcs = np.asarray(arcs, np.int32)
+        self.arcs = np.asarray(arcs)
         self.ptr = np.concatenate([self.start, [len(self.arcs)]])
 
     def __len__(self):
@@ -286,30 +286,32 @@ def _scratch_on_disk():
     return bool(fs) and fs not in ("tmpfs", "ramfs", "devtmpfs")
 
 
-def _scratch_array(n):
-    """An int32 array of `n` kept in a file that is removed at once (it lives while mapped)."""
+def _scratch_array(n, dtype=np.int32):
+    """An array of `n` kept in a file that is removed at once (it lives while mapped)."""
     import tempfile
 
     f = tempfile.NamedTemporaryFile(prefix="gbx-arcs-", suffix=".bin")
-    arr = np.memmap(f.name, dtype=np.int32, mode="w+", shape=(n,))
+    arr = np.memmap(f.name, dtype=dtype, mode="w+", shape=(n,))
     f.close()  # unlinks the name; the mapping keeps the file
     return arr
 
 
 class PathStore:
-    """One array of arcs: the routes first, then the detours added during a run (`reset` forgets those)."""
+    """One array of arcs (or of choices, see `step.Net.encode`): the routes first, then the detours added during a run (`reset` forgets those)."""
 
     def __init__(self, static, reserve=4_000_000, on_disk=False):
         """`on_disk` keeps the array in a file of the scratch disk, mapped: the system can take its pages back when memory is short.
 
         It is used when the routes are large (tens of millions of arcs) and the scratch directory is a disk, not memory.
         """
-        static = np.asarray(static, np.int32)
+        static = np.asarray(static)
+        self.dtype = static.dtype if static.dtype in (np.uint8, np.int32) else np.dtype(np.int32)  # the choices of a path (bytes) or arc numbers
         self.S0 = len(static)
         n = self.S0 + int(reserve)
-        self.arcs = _scratch_array(n) if on_disk and _scratch_on_disk() else np.empty(n, np.int32)
+        self.arcs = _scratch_array(n, self.dtype) if on_disk and _scratch_on_disk() else np.empty(n, self.dtype)
         self.arcs[: self.S0] = static
         self.top = self.S0
+        self.raw = np.full(int(reserve), -1, np.int32)  # the arc numbers of the detours added in a run, beside their choices: a way back is the reverse of a way there
 
     def reset(self):
         self.top = self.S0
@@ -333,19 +335,30 @@ class PathStore:
         total = int(length.sum())
         idx = np.repeat(us - new_s, length) + (np.arange(total) + self.S0)
         data = self.arcs[idx]                                      # a copy: the ranges may overlap the place they move to
+        raw = self.raw[idx - self.S0]
         self.arcs[self.S0: self.S0 + total] = data
+        self.raw[:total] = raw
         self.top = self.S0 + total
         return new_s[inv], (new_s + length)[inv]
 
-    def add(self, ptr, flat):
-        """Append the ragged paths `(ptr, flat)`: `(start, end)` of each in `arcs`."""
+    def raw_of(self, start, end):
+        """The arc numbers of the detour `[start, end)` (one that `add` was given `raw` for)."""
+        return self.raw[start - self.S0: end - self.S0]
+
+    def add(self, ptr, flat, raw=None):
+        """Append the ragged paths `(ptr, flat)`: `(start, end)` of each in `arcs`. `raw` are the same paths as arc numbers."""
         ptr = np.asarray(ptr, np.int64)
-        flat = np.asarray(flat, np.int32)
+        flat = np.asarray(flat, self.dtype)
         need = self.top + len(flat)
         if need > len(self.arcs):
-            grown = np.empty(max(need, int(len(self.arcs) * 1.5)), np.int32)
+            grown = np.empty(max(need, int(len(self.arcs) * 1.5)), self.dtype)
             grown[: self.top] = self.arcs[: self.top]
             self.arcs = grown
+        if need - self.S0 > len(self.raw):
+            g = np.full(max(need - self.S0, int(len(self.raw) * 1.5)), -1, np.int32)
+            g[: self.top - self.S0] = self.raw[: self.top - self.S0]
+            self.raw = g
+        self.raw[self.top - self.S0: need - self.S0] = -1 if raw is None else np.asarray(raw, np.int32)
         self.arcs[self.top: need] = flat
         start = self.top + ptr[:-1]
         end = self.top + ptr[1:]

@@ -77,11 +77,21 @@ def test_demand_rows_get_origin_and_destination_nodes_from_their_cells_and_a_cel
     assert out["dest_exit"].tolist() == [True, True, True]
 
 
-def test_route_pairs_are_the_distinct_node_pairs_of_the_long_trip_segments():
-    d = pd.DataFrame({"segment": ["T3", "T3", "E5", "T1", "E4"], "origin_node": [10, 10, 11, 12, -1], "dest_node": [20, 20, 21, 22, 23], "trips": [1.0] * 5})
+def test_route_pairs_are_the_distinct_node_pairs_of_every_segment_and_a_local_one_only_when_its_row_is_in_the_sample():
+    d = pd.DataFrame({"segment": ["T3", "T3", "E5", "T1", "E4", "T1", "T2"], "origin_node": [10, 10, 11, 12, -1, 12, 12], "dest_node": [20, 20, 21, 22, 23, 23, 23],
+                      "trips": [1.0] * 7, "sample_u": [0.0, 0.0, 0.0, 0.1, 0.0, 0.9, 0.9]})
     nid = np.array([10, 11, 12, 20, 21, 22, 23])
-    pairs = inputs.route_pairs(d, nid)
-    assert pairs.sort_values(["mode", "o"]).to_dict("list") == {"mode": [0, 1], "o": [0, 1], "d": [3, 4]}
+    pairs = inputs.route_pairs(d, nid, local_sample=0.2)
+    got = pairs.sort_values(["mode", "o", "d"]).to_dict("list")
+    assert got == {"mode": [0, 0, 1], "o": [0, 2, 1], "d": [3, 5, 4]}   # T3, the T1 row in the sample (the T1 and T2 rows outside it have no path), E5
+
+
+def test_a_row_of_demand_gets_a_sample_number_that_is_the_same_whenever_it_is_built():
+    d = pd.DataFrame({"segment": ["T1"] * 400, "tod": ["TOD5"] * 400, "origin_h3_r9": np.arange(400), "dest_h3_r9": np.arange(400) + 1, "trips": [1.0] * 400})
+    node = {"truck": {i: i for i in range(401)}, "ev": {}}
+    a, b = inputs.demand_nodes(d, node, entry_cells=set()), inputs.demand_nodes(d.iloc[::-1], node, entry_cells=set()).iloc[::-1]
+    assert a["sample_u"].between(0, 1, inclusive="left").all() and (a["sample_u"].to_numpy() == b["sample_u"].to_numpy()).all()
+    assert (a["sample_u"] < 0.25).mean() == pytest.approx(0.25, abs=0.08)
 
 
 def test_general_traffic_spreads_a_link_volume_over_its_cells_and_the_hours_of_the_day():
@@ -132,10 +142,20 @@ def test_hour_weights_follow_the_periods_of_the_demand_rows_and_sum_to_one():
     assert w.sum() == pytest.approx(1.0) and w[10] == pytest.approx(0.1) and w[22] == pytest.approx(60.0 / 100 / 10)
 
 
-def test_route_rows_give_one_row_for_each_pair_with_its_arcs_as_a_list():
+def test_route_rows_give_one_row_for_each_pair_with_its_path_as_a_list_of_choices_that_drive_from_o_to_d():
+    from chicago.sim import step
+
     raw = toy_inputs()
     rows = inputs.route_rows(raw["edges"], raw["nodes"], pd.DataFrame({"mode": [0], "o": [0], "d": [10]}))
     assert list(rows.columns) == ["mode", "o", "d", "arcs"] and len(rows) == 1 and len(rows["arcs"].iloc[0]) == 10
+    ch = np.frombuffer(rows["arcs"].iloc[0], np.uint8)
+    assert isinstance(rows["arcs"].iloc[0], bytes)
+    turns = pd.DataFrame({"from_edge": np.zeros(0, np.int64), "to_edge": np.zeros(0, np.int64), "p": np.zeros(0)})
+    net = step.Net(raw["edges"], raw["nodes"], turns, -87.6298, 41.8781)
+    node = np.array([0])
+    for c in ch:
+        node = net.a_to[net.decode(node, np.array([c]))]
+    assert int(node[0]) == 10
 
 
 def test_a_frame_from_spark_connect_with_unserializable_attrs_is_written_to_parquet(tmp_path):
@@ -149,3 +169,46 @@ def test_a_frame_from_spark_connect_with_unserializable_attrs_is_written_to_parq
     inputs.write_frame(d, str(tmp_path / "x.parquet"))
     assert pd.read_parquet(tmp_path / "x.parquet")["a"].tolist() == [1, 2]
     assert "metrics" in d.attrs                              # the caller's frame is left as it was
+
+
+def test_the_routes_of_a_file_read_back_as_the_same_choices(tmp_path):
+    from chicago.sim import run
+
+    raw = toy_inputs()
+    rows = inputs.route_rows(raw["edges"], raw["nodes"], pd.DataFrame({"mode": [0, 1], "o": [0, 2], "d": [10, 12]}))
+    rows.to_parquet(tmp_path / "routes.parquet", index=False)
+    mode, o, d, ptr, flat = run._read_routes(str(tmp_path / "routes.parquet"))
+    assert flat.dtype == np.uint8 and ptr.tolist() == [0, len(rows["arcs"].iloc[0]), len(rows["arcs"].iloc[0]) + len(rows["arcs"].iloc[1])]
+    assert flat[ptr[1]: ptr[2]].tobytes() == rows["arcs"].iloc[1] and mode.tolist() == [0, 1] and d.tolist() == [10, 12]
+
+
+def test_the_daily_combination_truck_trips_of_each_faf5_link_are_read_from_the_assignment_zip(tmp_path):
+    import zipfile
+
+    name = "Assignment Flow Tables/CSV Format/FAF5 Total CU Truck Flows by Commodity_2022.csv"
+    zp = tmp_path / "ha.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr(name, '"ID","AB Tons_22 CU","AB Trips_22 CU","BA Trips_22 CU","TOT Trips_22 CU"\n11,5.0,1.5,2.5,4.0\n12,0,0,0,0\n13,1,9,1,10.0\n')
+    flow = inputs.faf_cu_trips(str(zp), ids={11, 13})
+    assert flow.to_dict() == {11: 4.0, 13: 10.0}
+
+
+def test_the_faf5_flow_at_a_point_of_entry_is_the_flow_of_the_links_that_meet_at_its_tier_two_node():
+    e = pd.DataFrame({"segment_id": ["entry:point of entry 3600:t2", "entry:point of entry 3600:t1", "11.0", "12.0", "99.0", "entry:point of entry 3601:t2", "13.0"],
+                      "source": [1, 1, 200, 202, 300, 2, 400], "target": [200, 50, 201, 200, 301, 400, 401], "tier": [2, 1, 2, 2, 2, 2, 2]})
+    got = inputs.poe_faf_flows(e, pd.Series({11: 100.0, 12: 50.0, 99: 7.0, 13: 20.0}))
+    assert got.to_dict() == {3600: 150.0, 3601: 20.0}
+
+
+def test_through_trucks_make_up_what_faf5_counts_at_a_point_of_entry_beyond_the_modelled_crossings_and_go_to_distant_exits_in_proportion_to_their_flow():
+    zones = pd.DataFrame({"zone": [1, 2, 3, 4], "lon": [-88.0, -88.01, -86.0, -90.0], "lat": [42.0, 42.0, 42.0, 42.0], "h3_r9": [11, 12, 13, 14]})
+    faf = pd.Series({1: 1000.0, 2: 500.0, 3: 300.0, 4: 100.0})
+    modelled = pd.Series({1: 400.0, 2: 800.0, 3: 300.0, 4: 100.0})
+    tod = pd.Series({"TOD1": 0.25, "TOD2": 0.75})
+    t = inputs.through_trucks(zones, faf, modelled, tod, min_sep_km=50.0)
+    assert set(t["segment"]) == {"T4"} and set(t["origin_h3_r9"]) == {11}               # only POE 1 is short, by 600 crossings: 300 trips in, as many on the way out
+    assert t["trips"].sum() == pytest.approx(300.0)
+    assert 12 not in set(t["dest_h3_r9"])                                              # POE 2 is a kilometre from POE 1: the same corridor
+    by = t.groupby("dest_h3_r9")["trips"].sum()
+    assert by[13] / by[14] == pytest.approx(300.0 / 100.0)
+    assert t.groupby("tod")["trips"].sum().to_dict() == pytest.approx({"TOD1": 75.0, "TOD2": 225.0})

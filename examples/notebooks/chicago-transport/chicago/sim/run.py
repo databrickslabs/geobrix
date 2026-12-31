@@ -22,7 +22,7 @@ from . import routing
 from . import state as st
 from . import step
 
-METRIC_COLS = ("overflow", "p95_wait_min", "share_wait_over_30", "idle_site_share", "absorbed_by_ring", "n_agents")
+METRIC_COLS = ("overflow", "p95_wait_min", "mean_wait_min", "share_wait_over_30", "idle_site_share", "absorbed_by_ring", "n_agents")
 INPUT_FILES = ("edges", "nodes", "turns", "tt", "cells", "sites", "sites_single", "alias", "occupancy", "demand", "weather")
 OPTIONAL_FILES = ("routes", "general")  # the paths of long trips, and the hourly vehicles of general traffic per cell
 SINGLE_ARMS = ("A0", "A1")  # the arms that read the records of one source; the others read the resolved sites
@@ -76,13 +76,16 @@ def _read(path):
 
 
 def _read_routes(path):
-    """`(mode, o, d, ptr, arcs)` of a routes file (columns `mode`, `o`, `d`, `arcs`), the arcs as one flat int32 array."""
+    """`(mode, o, d, ptr, arcs)` of a routes file (columns `mode`, `o`, `d`, `arcs`), the choices of the paths (`step.Net.encode`) as one flat uint8 array."""
+    import pyarrow as pa
     import pyarrow.parquet as pq
 
     t = pq.read_table(path, columns=["mode", "o", "d", "arcs"])
-    arcs = t.column("arcs").combine_chunks()
-    off = arcs.offsets.to_numpy().astype(np.int64)
-    flat = arcs.values.to_numpy(zero_copy_only=False)[off[0]: off[-1]].astype(np.int32, copy=False)
+    col = t.column("arcs").combine_chunks()
+    buf = col.buffers()
+    width = np.int64 if pa.types.is_large_binary(col.type) else np.int32
+    off = np.frombuffer(buf[1], dtype=width)[col.offset: col.offset + len(col) + 1].astype(np.int64)
+    flat = np.frombuffer(buf[2], dtype=np.uint8)[off[0]: off[-1]]
     return t.column("mode").to_numpy(), t.column("o").to_numpy(), t.column("d").to_numpy(), off - off[0], flat
 
 
@@ -247,7 +250,7 @@ class Prepared:
             tt = tt.sort_values("tt_s", kind="stable").drop_duplicates(["h3_r9", "site_id", "mode", "period"])
         self.tt_table = choice.TTTable(tt, sites.tt_site)
         self.site_node_idx = np.searchsorted(self.net.node_id, sites.node)
-        self.routes, self.paths = None, routing.PathStore(np.zeros(0, np.int32), reserve=ROUTE_RESERVE)
+        self.routes, self.paths = None, routing.PathStore(np.zeros(0, np.uint8), reserve=ROUTE_RESERVE)
         if "routes" in raw:
             mode, o, d, ptr, arcs = take("routes")
             self.set_routes(routing.RouteTable(mode, o, d, ptr, arcs, len(self.net.node_id)))
@@ -264,7 +267,9 @@ class Prepared:
 
     def set_routes(self, table):
         """Use `table` (a `routing.RouteTable`) for the long trips; the path store starts from its arcs."""
-        self.paths = routing.PathStore(table.arcs, reserve=ROUTE_RESERVE, on_disk=len(table.arcs) > 5_000_000)
+        if table.arcs.dtype != np.uint8:  # a table of arc numbers is turned into choices, the form of the store
+            table.arcs = self.net.encode(table.arcs)
+        self.paths = routing.PathStore(table.arcs, reserve=ROUTE_RESERVE, on_disk=len(table.arcs) > 50_000_000)
         table.arcs = None  # the store holds the arcs; a second copy of them is 190 MB a task
         self.routes = table
 
@@ -491,7 +496,7 @@ class Sim:
                 ptr, flat, good = routing.paths_to_root(road, tr, root, other_nodes[m])
             else:
                 ptr, flat, good = routing.paths_from_root(road, tr, root, other_nodes[m])
-            s0, e0 = self.paths.add(ptr, flat)
+            s0, e0 = self.paths.add(ptr, prep.net.encode(flat), raw=flat)
             start[m], end[m], ok[m] = s0, e0, good
         return start, end, ok
 
@@ -503,6 +508,14 @@ class Sim:
         self.ptr = hi
         if new.size == 0:
             return
+        zero = (ag.dest_node[new] >= 0) & (ag.dest_node[new] == ag.origin_node[new])  # a trip within one node: there is no road to drive
+        if zero.any():
+            z = new[zero]
+            ag.status[z], ag.arrived[z], ag.t_spawn[z], ag.t_end[z] = st.DONE, True, t, t
+            self.cnt["zero_length"] += int(z.size)
+            new = new[~zero]
+            if new.size == 0:
+                return
         ag.tgt_x[new], ag.tgt_y[new] = ag.dest_x[new], ag.dest_y[new]
         routed = np.zeros(len(new), bool)
         rt = self.prep.routes
@@ -513,7 +526,7 @@ class Sim:
                 start, end = rt.find(ag.cls[a], ag.origin_node[a], ag.dest_node[a])
                 ok = (start >= 0) & (end > start)
                 r = a[ok]
-                ag.edge[r] = self.paths.arcs[start[ok]]
+                ag.edge[r] = net.decode(ag.origin_node[r], self.paths.arcs[start[ok]])  # the first choice is at the origin node
                 ag.route_ptr[r], ag.route_end[r] = start[ok] + 1, end[ok]
                 ag.offset_m[r] = 0.0
                 ag.status[r] = st.DRIVING
@@ -745,12 +758,27 @@ class Sim:
         placed = np.zeros(len(idx), bool)
         if routed.any():
             r = idx[routed]
-            start, end, ok = self._detours(r, site[routed], "fwd", ag.leave_node[r], np.maximum(ag.det_s[r], 120.0))
+            # the way back is the reverse of the way there where every arc of it can be driven backwards; a search is for the others
+            rev_arcs = [None] * len(r)
+            for j, a in enumerate(r):
+                if ag.det_ptr[a] >= self.paths.S0:
+                    back = self.paths.raw_of(ag.det_ptr[a], ag.det_end[a])[::-1] ^ 1
+                    if net.arc_ok[int(ag.cls[a]), back].all():
+                        rev_arcs[j] = back
+            need = np.array([x is None for x in rev_arcs])
+            start, end, ok = np.zeros(len(r), np.int64), np.zeros(len(r), np.int64), np.ones(len(r), bool)
+            if need.any():
+                start[need], end[need], ok[need] = self._detours(r[need], site[routed][need], "fwd", ag.leave_node[r[need]], np.maximum(ag.det_s[r[need]], 120.0))
+            ag.det_ptr[r], ag.det_end[r] = -1, -1
             for j, a in enumerate(r):
                 if not ok[j]:
                     self.cnt["rejoin_failed"] += 1
                     continue
-                back = self.paths.arcs[start[j]: end[j]]
+                if rev_arcs[j] is not None:
+                    back = net.encode(rev_arcs[j])
+                    self.cnt["rejoin_reversed"] += 1
+                else:
+                    back = self.paths.arcs[start[j]: end[j]]
                 rest = self.paths.arcs[ag.main_ptr[a]: ag.main_end[a]]
                 whole = np.concatenate([back, rest])
                 if len(whole) == 0:  # it left the route at its destination
@@ -760,7 +788,7 @@ class Sim:
                     placed[np.flatnonzero(routed)[j]] = True
                     continue
                 s0, _ = self.paths.add(np.array([0, len(whole)]), whole)
-                ag.edge[a] = self.paths.arcs[s0[0]]
+                ag.edge[a] = net.decode(node[routed][j], self.paths.arcs[s0[0]])  # the first choice is at the node of the site
                 ag.offset_m[a] = 0.0
                 ag.route_ptr[a], ag.route_end[a] = s0[0] + 1, s0[0] + len(whole)
                 ag.status[a] = st.DRIVING
@@ -838,6 +866,7 @@ class Sim:
         ag.main_end[a] = np.where(was_routed, ag.route_end[a], -1)
         start, end, ok = self._detours(a, sidx, "rev", u, tt_s)
         ag.route_ptr[a[ok]], ag.route_end[a[ok]] = start[ok], end[ok]
+        ag.det_ptr[a[ok]], ag.det_end[a[ok]] = start[ok], end[ok]  # kept for the way back
         ag.route_ptr[a[~ok]], ag.route_end[a[~ok]] = -1, -1  # no path in the search's reach: the tilted walk takes it there
         self.cnt["seek_route_failed"] += int((~ok).sum())
 
@@ -978,7 +1007,7 @@ class Sim:
             return
         ag = self.agents
         dead = np.isin(ag.status, (st.DONE, st.EXITED, st.STUCK, st.OVERFLOW))
-        pairs = (("route_ptr", "route_end"), ("main_ptr", "main_end"))
+        pairs = (("route_ptr", "route_end"), ("main_ptr", "main_end"), ("det_ptr", "det_end"))
         rows = [np.flatnonzero(getattr(ag, a) >= ps.S0) for a, _ in pairs]
         keep = [r[~dead[r]] for r in rows]
         for (a, b), r in zip(pairs, rows):
@@ -1084,6 +1113,7 @@ def _metrics(sim):
     m = {
         "overflow": over,
         "p95_wait_min": float(np.percentile(w, 95)) if n_wait else 0.0,
+        "mean_wait_min": float(w.mean()) if n_wait else 0.0,
         "share_wait_over_30": float((w > 30).mean()) if n_wait else 0.0,
         "idle_site_share": float((sim.visits[used] == 0).mean()) if used.any() else 0.0,
         "absorbed_by_ring": float(n_stretch / (n_need + n_stretch)) if (n_need + n_stretch) else 0.0,

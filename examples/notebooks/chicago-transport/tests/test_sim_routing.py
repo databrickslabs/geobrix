@@ -135,3 +135,20 @@ def test_a_path_store_kept_in_a_file_reads_and_writes_like_one_in_memory():
         assert list(st_.arcs[s[0]:e[0]]) == [40, 41, 42] and list(st_.arcs[:10]) == list(range(10))
         s2, e2 = st_.add(np.array([0, 9]), np.arange(100, 109, dtype=np.int32))   # past the reserve: the store grows
         assert list(st_.arcs[s2[0]:e2[0]]) == list(range(100, 109))
+
+
+def test_a_path_store_of_choices_stays_one_byte_a_choice_when_it_grows():
+    store = routing.PathStore(np.arange(5, dtype=np.uint8), reserve=2)
+    s, e = store.add(np.array([0, 4]), np.array([1, 2, 3, 4], dtype=np.int32).astype(np.uint8))
+    assert store.arcs.dtype == np.uint8 and store.arcs[s[0]: e[0]].tolist() == [1, 2, 3, 4] and store.arcs[:5].tolist() == [0, 1, 2, 3, 4]
+    assert store.arcs.nbytes <= 2 * (5 + 4 + 2) * 1
+
+
+def test_a_path_store_keeps_the_arcs_of_a_detour_beside_its_choices_and_through_a_compaction():
+    store = routing.PathStore(np.arange(5, dtype=np.uint8), reserve=4)
+    s, e = store.add(np.array([0, 2, 5]), np.array([1, 2, 3, 4, 5], np.uint8), raw=np.array([10, 11, 12, 13, 14], np.int32))
+    assert store.raw_of(s[1], e[1]).tolist() == [12, 13, 14]
+    ns, ne = store.compact(s[1:2], e[1:2])
+    assert store.raw_of(ns[0], ne[0]).tolist() == [12, 13, 14] and store.arcs[ns[0]: ne[0]].tolist() == [3, 4, 5]
+    store.add(np.array([0, 9]), np.zeros(9, np.uint8), raw=np.arange(9, dtype=np.int32))      # more than the reserve: both arrays grow
+    assert store.raw_of(ns[0], ne[0]).tolist() == [12, 13, 14]

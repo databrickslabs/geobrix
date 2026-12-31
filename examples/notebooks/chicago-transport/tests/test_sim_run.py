@@ -19,7 +19,7 @@ def test_a_run_is_deterministic_for_a_seed():
 
 def test_the_metrics_have_the_metric_columns_and_no_nan():
     m = run.run_one(P, toy_inputs())["metrics"]
-    assert list(run.METRIC_COLS) == ["overflow", "p95_wait_min", "share_wait_over_30", "idle_site_share", "absorbed_by_ring", "n_agents"]
+    assert list(run.METRIC_COLS) == ["overflow", "p95_wait_min", "mean_wait_min", "share_wait_over_30", "idle_site_share", "absorbed_by_ring", "n_agents"]
     for c in run.METRIC_COLS:
         assert c in m and np.isfinite(m[c]), c
     assert m["n_agents"] == 7
@@ -40,7 +40,7 @@ def test_the_run_returns_density_site_state_and_parked_tables():
 def test_every_arm_runs_on_the_toy_network():
     for arm in arms.ARMS:
         m = run.run_one(dict(P, arm=arm), toy_inputs(truck_cap=1, ev_ports=1))["metrics"]
-        assert m["n_agents"] == 7 and np.isfinite(m["p95_wait_min"]), arm
+        assert m["n_agents"] == 7 and np.isfinite(m["p95_wait_min"]) and np.isfinite(m["mean_wait_min"]), arm
 
 
 def test_agents_that_charge_or_park_leave_a_parked_record_at_their_site():

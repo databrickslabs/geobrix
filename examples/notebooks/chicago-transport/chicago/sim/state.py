@@ -36,11 +36,11 @@ _FIELDS = {
     "t_need": ("f8", np.nan), "t_first_arr": ("f8", np.nan), "t_served": ("f8", np.nan), "wait_s": ("f8", np.nan),
     "tries": ("i2", 0), "needed": ("?", False), "served": ("?", False), "arrived": ("?", False), "t_end": ("f8", np.nan),
     "trip_cap_s": ("f8", np.inf), "t_spawn": ("f8", np.nan), "tried_mask": ("i8", 0),
-    "route_ptr": ("i8", -1), "route_end": ("i8", -1), "main_ptr": ("i8", -1), "main_end": ("i8", -1),  # the arcs still to drive (a route), and the main route kept while a detour is driven
+    "route_ptr": ("i8", -1), "route_end": ("i8", -1), "main_ptr": ("i8", -1), "main_end": ("i8", -1), "det_ptr": ("i8", -1), "det_end": ("i8", -1),  # the arcs still to drive (a route), and the main route kept while a detour is driven
     "dest_node": ("i8", -1), "patience_s": ("f8", np.inf), "lost": ("?", False), "t_leave": ("f8", np.nan),
     "stretched": ("?", False), "det_s": ("f8", 0.0), "leave_node": ("i8", -1),
 }
-ROUTED = ("T3", "T4", "E4", "E5", "E6")  # long trips: each follows the shortest path of its origin and destination nodes
+ROUTED = SEGMENTS  # every trip follows the shortest path of its origin and destination nodes
 
 
 class Agents:
@@ -112,7 +112,11 @@ def spawn(demand_pdf, rng, t0=0.0, local_sample=1.0, params=None):
     local_row = np.isin(seg_row, LOCAL_SAMPLED)
     # a row holds a fractional number of trips (CMAP's flows are spread over origins, destinations and periods): it spawns
     # the whole part and one more vehicle with the probability of the rest, so the expected number is the trips of the row
-    expect = d["trips"].to_numpy(float) * np.where(local_row & (local_sample < 1.0), local_sample, 1.0)
+    if "sample_u" in d:  # the rows of the sample are fixed in the demand (the routes are built for them): a kept row spawns all its trips
+        keep = ~local_row | (d["sample_u"].to_numpy(float) < local_sample)
+        expect = d["trips"].to_numpy(float) * keep
+    else:
+        expect = d["trips"].to_numpy(float) * np.where(local_row & (local_sample < 1.0), local_sample, 1.0)
     whole = np.floor(expect + 1e-9)
     n_row = (whole + (rng.random(len(d)) < (expect - whole))).astype(np.int64)
     rows = np.repeat(np.arange(len(d)), n_row)

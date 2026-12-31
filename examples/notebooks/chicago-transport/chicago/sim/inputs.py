@@ -124,12 +124,19 @@ def demand_nodes(d, node_of, entry_cells):
     for col, cell in (("origin_node", "origin_h3_r9"), ("dest_node", "dest_h3_r9")):
         out[col] = np.array([node_of[m].get(int(c), -1) for m, c in zip(mode, d[cell])], dtype=np.int64)
     out["dest_exit"] = d["dest_h3_r9"].isin(entry_cells).to_numpy()
+    # the same row is in the sample of a run whenever it is built: a number from the row's own cells and period, not from the run's draws
+    h = pd.util.hash_pandas_object(d[["segment", "tod", "origin_h3_r9", "dest_h3_r9"]], index=False).to_numpy(np.uint64)
+    out["sample_u"] = (h >> np.uint64(11)).astype(np.float64) / float(1 << 53)
     return out
 
 
-def route_pairs(d, node_id):
-    """The distinct `(mode, o, d)` of the long-trip segments of `d` as node indices (`node_id` the sorted ids of the graph's nodes)."""
-    r = d[d["segment"].isin(st.ROUTED) & (d["origin_node"] >= 0) & (d["dest_node"] >= 0)]
+def route_pairs(d, node_id, local_sample=1.0):
+    """The distinct `(mode, o, d)` of the trips of `d` as node indices (`node_id` the sorted ids of the graph's nodes).
+
+    A row of a home-based segment (`st.LOCAL_SAMPLED`) is simulated only when its `sample_u` is under `local_sample`, so only those get paths.
+    """
+    in_sample = ~d["segment"].isin(st.LOCAL_SAMPLED) | (d["sample_u"] < local_sample if "sample_u" in d else True)
+    r = d[d["segment"].isin(st.ROUTED) & in_sample & (d["origin_node"] >= 0) & (d["dest_node"] >= 0)]
     mode = np.where(r["segment"].str.startswith("T"), 0, 1)
     o = np.searchsorted(node_id, r["origin_node"].to_numpy(np.int64))
     dn = np.searchsorted(node_id, r["dest_node"].to_numpy(np.int64))
@@ -212,7 +219,69 @@ def hour_weights(demand):
 
 
 def route_rows(edges, nodes, pairs):
-    """The paths of `pairs` as rows `mode`, `o`, `d`, `arcs` (the arcs a list of ints): the form a notebook task returns."""
-    t = routes_from_frames(edges, nodes, pairs)
-    arcs = [t.arcs[a:b] for a, b in zip(t.ptr[:-1], t.ptr[1:])]
+    """The paths of `pairs` as rows `mode`, `o`, `d`, `arcs` (the choices of the path as bytes, one a step: `step.Net.encode`): the form a notebook task returns."""
+    from . import step
+
+    turns = pd.DataFrame({"from_edge": np.zeros(0, np.int64), "to_edge": np.zeros(0, np.int64), "p": np.zeros(0)})
+    net = step.Net(edges, nodes, turns, -87.6298, 41.8781)
+    t = routing.build_routes(net, pairs)
+    ch = net.encode(t.arcs)                      # a byte a step: the notebook keeps every path of the day in a task
+    arcs = [ch[a:b].tobytes() for a, b in zip(t.ptr[:-1], t.ptr[1:])]
     return pd.DataFrame({"mode": t.mode.astype(np.int32), "o": t.o.astype(np.int32), "d": t.d.astype(np.int32), "arcs": arcs})
+
+
+def faf_cu_trips(zip_path, ids=None, member="Assignment Flow Tables/CSV Format/FAF5 Total CU Truck Flows by Commodity_2022.csv"):
+    """Daily combination-unit truck trips of each FAF5 network link (`link id -> trips`), from FHWA's FAF5 highway assignment results zip.
+
+    The table is the 2022 assignment of freight truck flows to the FAF5 network; `TOT Trips` is the daily trips of both directions.
+    `ids` keeps only those links.
+    """
+    import zipfile
+
+    with zipfile.ZipFile(zip_path) as z, z.open(member) as f:
+        t = pd.read_csv(f, usecols=["ID", "TOT Trips_22 CU"])
+    t = t.set_index("ID")["TOT Trips_22 CU"].astype(float)
+    return t[t.index.isin(list(ids))] if ids is not None else t
+
+
+def poe_faf_flows(edges, faf):
+    """`{point-of-entry zone: daily CU trips}`: the flow of the FAF5 links that meet at the tier-two node of each point of entry.
+
+    `edges` has `segment_id`, `source`, `target`, `tier` (a stitch edge's `segment_id` is `entry:point of entry <zone>:t2`; a FAF5
+    link's is its id); `faf` is `faf_cu_trips`. A link's flow is both directions, so it is what enters and leaves there together.
+    """
+    stitch = edges[edges["segment_id"].astype(str).str.startswith("entry:") & edges["segment_id"].astype(str).str.endswith(":t2")]
+    zone = stitch["segment_id"].str.extract(r"point of entry (\d+)")[0].astype(int)
+    link = edges[(edges["tier"] == 2) & ~edges["segment_id"].astype(str).str.startswith("entry:")].copy()
+    link["fid"] = link["segment_id"].astype(float).astype(np.int64)
+    link["trips"] = link["fid"].map(faf).fillna(0.0)
+    out = {}
+    for z, node in zip(zone, stitch["target"]):
+        at = link[(link["source"] == node) | (link["target"] == node)]
+        out[int(z)] = float(at["trips"].sum())
+    return pd.Series(out)
+
+
+def through_trucks(zones, faf_flow, modelled, tod_share, min_sep_km=100.0):
+    """Demand rows (segment T4) for the trucks FAF5 counts at a point of entry that the modelled demand does not carry.
+
+    `zones` (`zone`, `lon`, `lat`, `h3_r9`) are the points of entry; `faf_flow` the daily FAF5 combination-truck crossings at each
+    and `modelled` the crossings of the demand's own T3 and T4 trips. Where FAF5 counts more, the difference is the trucks of
+    trips the demand lacks: each trip crosses twice, so a shortfall of `s` crossings is `s / 2` trips that enter at that point
+    and leave at another one at least `min_sep_km` away, shared among the others in proportion to their FAF5 flow. `tod_share`
+    (`tod -> share`) spreads a trip over the periods of the day.
+    """
+    z = zones.set_index("zone")
+    short = (faf_flow.reindex(z.index).fillna(0.0) - modelled.reindex(z.index).fillna(0.0)).clip(lower=0.0)
+    rows = []
+    for i in z.index[short.to_numpy() > 0]:
+        dx = (z["lon"].to_numpy() - z.at[i, "lon"]) * np.cos(np.deg2rad(z.at[i, "lat"])) * 111.32
+        dy = (z["lat"].to_numpy() - z.at[i, "lat"]) * 110.57
+        far = (np.hypot(dx, dy) >= min_sep_km) & (z.index.to_numpy() != i)
+        w = faf_flow.reindex(z.index).fillna(0.0).to_numpy() * far
+        if w.sum() <= 0:
+            continue
+        for j, wj in zip(z.index[w > 0], w[w > 0] / w.sum()):
+            for tod, sh in tod_share.items():
+                rows.append({"segment": "T4", "tod": tod, "origin_h3_r9": int(z.at[i, "h3_r9"]), "dest_h3_r9": int(z.at[j, "h3_r9"]), "trips": float(short[i] / 2.0 * wj * sh)})
+    return pd.DataFrame(rows, columns=["segment", "tod", "origin_h3_r9", "dest_h3_r9", "trips"])

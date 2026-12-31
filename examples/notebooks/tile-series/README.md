@@ -28,12 +28,12 @@ Example notebooks for **tile series**: map-tile pyramids that differ by time. A 
 ### Capabilities
 
 - [Vector tiles, PMTiles and tile tables](https://databrickslabs.github.io/geobrix/docs/api/pmtiles-functions): 3 functions, 4 Python helpers.
-- [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](https://databrickslabs.github.io/geobrix/docs/api/vizx): 3 Python helpers.
+- [Zarr data cubes: read, write, version and maintain Zarr stores](https://databrickslabs.github.io/geobrix/docs/readers/zarr): 1 format, 4 Python helpers.
+- [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](https://databrickslabs.github.io/geobrix/docs/api/vizx): 4 Python helpers.
 - [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](https://databrickslabs.github.io/geobrix/docs/api/stac): 1 Python helper.
 - [Raster web tiles and terrain tiles (Terrain-RGB and Terrarium)](https://databrickslabs.github.io/geobrix/docs/writers/terrain-tiles): 1 function.
 - [Spectral indices and terrain analysis from rasters (NDVI, slope, hillshade, viewshed)](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 1 function.
 - [GeoBrix on SQL warehouses and Genie: Unity Catalog functions and raster in Genie](https://databrickslabs.github.io/geobrix/docs/api/uc-functions): 1 Python helper.
-- [Zarr data cubes: read, write, version and maintain Zarr stores](https://databrickslabs.github.io/geobrix/docs/readers/zarr): 1 format.
 
 ### Functions called
 
@@ -41,7 +41,7 @@ Example notebooks for **tile series**: map-tile pyramids that differ by time. A 
 
 `gbx_rst_color_relief`, `gbx_rst_xyzpyramid`, `gbx_st_asgeojson_pyramid`, `gbx_st_asmvt_pyramid`, `gbx_tiles_time_token`
 
-Python helpers: `pmtiles.pmtiles_info`, `sample.ArcoEra5Downloader`, `tiles.functions.gbx_tiles_to_folder`, `tiles.functions.gbx_tiles_to_pmtiles`, `tiles.functions.gbx_tiles_write`, `uc.install`, `vizx.plot_interactive`, `vizx.pmtiles_layer`, `vizx.pmtiles_series_layer`.
+Python helpers: `pmtiles.pmtiles_info`, `sample.ArcoEra5Downloader`, `tiles.functions.gbx_tiles_to_folder`, `tiles.functions.gbx_tiles_to_pmtiles`, `tiles.functions.gbx_tiles_write`, `uc.install`, `vizx.plot_interactive`, `vizx.pmtiles_layer`, `vizx.pmtiles_series_layer`, `vizx.zarr_cube_layer`, `zarr.gbx_zarr_pyramid`, `zarr.gbx_zarr_register`, `zarr.gbx_zarr_tag`, `zarr.gbx_zarr_write`.
 
 ### Formats
 

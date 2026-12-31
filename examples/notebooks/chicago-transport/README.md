@@ -54,8 +54,8 @@ Python helpers: `sample.ArcGisFeatureDownloader`, `sample.NaipDownloader`, `samp
 
 ### Compute and products
 
-- Compute: Serverless environment 6, with no JAR. Notebook 03 also uses a Lakebase project.
-- Products: Unity Catalog, Lakebase, Model Serving
+- Compute: Serverless environment 6, with no JAR. Notebook 03 also uses a Lakebase project and an AI Search endpoint.
+- Products: Unity Catalog, Lakebase, AI Search, Model Serving
 
 ### How to run
 
@@ -97,7 +97,8 @@ Each notebook says what it needs from the one before. `config_nb` holds the shar
 ![Notebook 03 — poi_std → poi_serve → search engines → judge → sites](https://raw.githubusercontent.com/databrickslabs/geobrix/main/resources/images/diagrams/chicago-transport/chicago-transport-03.png)
 
 - **Same job for every engine.** Each engine returns the ten best partners of a record, and the rule of notebook 02 decides. The engines run on one fixed sample of 1,650 records, and the exact search runs all 45,067.
-- **Engines measured.** Recall at 10 against the exact search is 0.82 for `APPROX NEAREST` with one join per family and provider, 0.57 for `APPROX NEAREST` on the Delta vector index, 0.89 for pgvector and 0.88 for Postgres with PostGIS, `pg_trgm` and pgvector in one query. The exact search takes 7 s for 45,067 queries. Lakebase Search and AI Search are in the notebook and run when the workspace has them on.
+- **Engines measured.** Recall at 10 against the exact search is 0.82 for `APPROX NEAREST` with one join per family and provider, 0.57 for `APPROX NEAREST` on the Delta vector index, 0.89 for pgvector and 0.88 for Postgres with PostGIS, `pg_trgm` and pgvector in one query. Lakebase Search also finds 0.88, in a p50 of 2.8 ms. AI Search finds 0.88 with a hybrid query and 0.85 with the reranker added, in a p50 of 92 ms and 144 ms. The exact search takes 7 s for 45,067 queries.
+- **AI Search.** The notebook makes the endpoint `chicago-transport-vs` and a Delta Sync index on it when they are missing. The index took 186 s to build; the first index of a new endpoint waited about 23 minutes. The endpoint bills while it exists, and the last cell of the notebook says how to delete it.
 - **What the vector index bought.** The index took 463 s to build in the background. The same global join takes 42 s with it and 106 s without it.
 - **The interactive engine.** Postgres hybrid answers one record in a p50 of 2.6 ms and a p95 of 4.9 ms, over 300 queries.
 - **The judge.** `ai_query` asked a Foundation Model endpoint about 500 pairs in 114 s (228 ms a call), with no failed calls. The 20 pairs asked again gave the same verdict. The judge lifted 9 pairs to links and rejected 148 of the rule's 6,028, which leaves 5,924 links.
@@ -198,7 +199,7 @@ Without the app, `chicago.labeller` writes a self-contained labeller page to you
 
 - Serverless environment 6. The series runs at the Python level, with no JAR.
 - A Unity Catalog catalog and schema set in `config_nb`, and a Volume named `data` that already exists under the schema.
-- A workspace with `ai_query` and an embedding endpoint (`EMBED_MODEL` in `config_nb`). Notebook 03 also uses a Lakebase project, and creates one when it is missing.
+- A workspace with `ai_query` and an embedding endpoint (`EMBED_MODEL` in `config_nb`). Notebook 03 also uses a Lakebase project, and creates one when it is missing. Its Lakebase Search engine needs that project's Lakebase Search setting on, and its AI Search engine makes an endpoint and an index.
 - Network access over HTTPS for the downloads. AFDC uses one call with the free `DEMO_KEY`, and the notebook names a fallback if the call is refused.
 
 ## Run order

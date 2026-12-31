@@ -1,0 +1,113 @@
+"""The grid of runs: the rows, one `applyInPandas` function that runs them, and the DDL of the five tables."""
+import ctypes
+import gc
+import json
+import os
+import time
+import traceback
+
+import pandas as pd
+
+from . import run as run_mod
+
+SCHEMA = "run_id string, shock string, arm string, rep int, seed bigint, status string, n_agents_peak int, out_dir string"
+RUN_COLS = ["run_id", "shock", "arm", "rep", "seed", "status", "n_agents_peak", "out_dir"]
+
+SIM_TABLES = {
+    "sim_runs": "run_id STRING, arm STRING, shock STRING, rep INT, seed BIGINT, status STRING, n_agents_peak INT, inputs_version STRING",
+    "sim_metrics": "run_id STRING, arm STRING, shock STRING, rep INT, overflow BIGINT, p95_wait_min DOUBLE, share_wait_over_30 DOUBLE, "
+    "idle_site_share DOUBLE, absorbed_by_ring DOUBLE, n_agents INT",
+    "sim_density_r9": "run_id STRING, arm STRING, shock STRING, stat STRING, t TIMESTAMP, h3_r9 BIGINT, n_trucks INT, n_evs INT",
+    "sim_density_r10": "run_id STRING, arm STRING, shock STRING, stat STRING, t TIMESTAMP, h3_r10 BIGINT, n_trucks INT, n_evs INT",
+    "sim_site_state": "run_id STRING, arm STRING, shock STRING, stat STRING, t TIMESTAMP, site_id BIGINT, class STRING, occupied INT, "
+    "queue INT, reserved INT",
+    "sim_validation": "run_id STRING, arm STRING, shock STRING, rep INT, kind STRING, metric STRING, value DOUBLE",
+}
+
+
+def grid_rows(arms, shocks, reps, base_seed):
+    """One dict per run: every arm and replicate of every shock, a distinct seed each (`base_seed` plus the row's index)."""
+    rows = []
+    for shock in shocks:
+        for arm in arms:
+            for rep in range(reps):
+                rows.append({"run_id": f"{shock}-{arm}-r{rep:02d}", "shock": shock, "arm": arm, "rep": rep, "seed": base_seed + len(rows)})
+    return rows
+
+
+_CACHE = {}
+
+
+def _rss_peak_mb():
+    """The most memory the process has held, in MB (a task of a Serverless grid has little)."""
+    import resource
+
+    return int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
+
+
+def _prepared(path):
+    """The inputs of a folder, built once for every run a process makes."""
+    if path not in _CACHE:
+        _CACHE.clear()
+        _CACHE[path] = run_mod.Prepared(run_mod.load_inputs(path), consume=True)
+        gc.collect()
+        try:  # hand the memory of the frames back to the system
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except OSError:
+            pass
+    return _CACHE[path]
+
+
+def _long(row, d, kind):
+    return pd.DataFrame({"run_id": row["run_id"], "arm": row["arm"], "shock": row["shock"], "rep": int(row["rep"]), "kind": kind,
+                         "metric": list(d), "value": [float(v) for v in d.values()]})
+
+
+def _write_run(row, out, folder):
+    os.makedirs(folder, exist_ok=True)
+    m = out["metrics"]
+    pd.DataFrame([{"run_id": row["run_id"], "arm": row["arm"], "shock": row["shock"], "rep": int(row["rep"]), **{c: m[c] for c in run_mod.METRIC_COLS}}]).to_parquet(f"{folder}/metrics.parquet", index=False)
+    for k in ("density_r9", "density_r10", "site_state", "parked", "trace"):
+        out[k].to_parquet(f"{folder}/{k}.parquet", index=False, compression="zstd")
+    extras = pd.concat([_long(row, out["summary"], "summary"), _long(row, out["validation"], "validation")], ignore_index=True)
+    extras.to_parquet(f"{folder}/extras.parquet", index=False)
+    pd.DataFrame({"idx": range(out["interstate"].shape[1]), "trucks": out["interstate"][0], "evs": out["interstate"][1]}).to_parquet(f"{folder}/interstate.parquet", index=False)
+
+
+def apply_runs(pdf):
+    """The `applyInPandas` function: run every row of `pdf` (one run each), write its tables, return the run manifest.
+
+    A row carries `inputs_dir`, `out_dir` (the folder of one inputs version) and optionally `params_json` (more run parameters).
+    The inputs are read and built once per process; a failed run is a manifest row with status `failed` and an `error.txt`.
+    """
+    out_rows = []
+    for _, r in pdf.iterrows():
+        row = r.to_dict()
+        params = {k: row[k] for k in ("arm", "shock", "seed", "hours", "start_h") if k in row and pd.notna(row[k])}
+        params.update(json.loads(row["params_json"]) if row.get("params_json") else {})
+        folder = f"{row['out_dir']}/{row['run_id']}"
+        try:
+            t0 = time.time()
+            prep = _prepared(row["inputs_dir"])
+            t_prep = time.time() - t0
+            os.makedirs(folder, exist_ok=True)
+            params["heartbeat"] = f"{folder}/heartbeat.json"
+            out = run_mod.run_one(params, prep)
+            with open(f"{folder}/timing.json", "w") as f:
+                json.dump({"inputs_s": round(t_prep, 1), "run_s": round(time.time() - t0 - t_prep, 1), "rss_peak_mb": _rss_peak_mb()}, f)
+            _write_run(row, out, folder)
+            status, peak = "ok", int(out["summary"]["n_agents_peak"])
+        except Exception:  # a run that fails is a row of the manifest, so one bad run does not hide the others
+            os.makedirs(folder, exist_ok=True)
+            with open(f"{folder}/error.txt", "w") as f:
+                f.write(traceback.format_exc())
+            status, peak = "failed", 0
+        out_rows.append({"run_id": row["run_id"], "shock": row["shock"], "arm": row["arm"], "rep": int(row["rep"]), "seed": int(row["seed"]),
+                         "status": status, "n_agents_peak": peak, "out_dir": folder})
+    return pd.DataFrame(out_rows, columns=RUN_COLS)
+
+
+def map_runs(batches):
+    """The `mapInPandas` form of `apply_runs`: it needs no grouping, so a partition holds exactly the rows it was given."""
+    for pdf in batches:
+        yield apply_runs(pdf)

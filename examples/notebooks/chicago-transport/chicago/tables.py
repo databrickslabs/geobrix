@@ -66,3 +66,21 @@ def persist(spark, df, name, *, force=False, cluster_by=None, rewrite=False, exp
         writer.saveAsTable(name)
         st.rows(spark.table(name).count())
     return spark.table(name)
+
+
+def persist_where(spark, df, name, *, where, ddl=None, twins=False):
+    """Replace the rows of the Delta table `name` that match `where` with `df`; the rows that do not match stay.
+
+    `ddl` is the column list of the table (`"run_id STRING, shock STRING, ..."`): the table is created with it when it does
+    not exist, so two notebooks can own different rows of one table. The columns of `df` are written in the table's order.
+    `twins` adds STRING twins of the BIGINT H3 ids; the simulation tables have none.
+    """
+    from pyspark.sql import functions as F
+
+    if ddl and not spark.catalog.tableExists(name):
+        spark.sql(f"CREATE TABLE IF NOT EXISTS {name} ({ddl}) USING DELTA")
+    if twins:
+        df = with_twins(df)
+    schema = spark.table(name).schema
+    df.select(*[F.col(f"`{f.name}`").cast(f.dataType).alias(f.name) for f in schema.fields]).write.format("delta").mode("overwrite").option("replaceWhere", where).saveAsTable(name)
+    return spark.table(name)

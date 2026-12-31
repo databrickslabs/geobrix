@@ -135,6 +135,24 @@ def _is_transient_miss(e: BaseException) -> bool:
     return "does not exist in the file system" in text or "No such file" in text
 
 
+def _refuse_subdatasets_only(ds, path: str) -> None:
+    """Refuse a file GDAL opens as a container: no bands, only named subdatasets (HDF5 and HDF4 files with several
+    datasets, NetCDF with several variables read as a container). A tile is one grid, so there is nothing to read until
+    one dataset is chosen; without this the first read of ``ds.dtypes[0]`` fails with a bare IndexError.
+    """
+    if ds.count:
+        return
+    subs = list(getattr(ds, "subdatasets", None) or [])
+    if not subs:
+        return
+    raise ValueError(
+        f"raster_gbx: {path} has no bands: GDAL opens it as a container of {len(subs)} subdatasets, and a tile is one "
+        "grid, so raster_gbx cannot choose among them. "
+        "Fix: read it with netcdf_gbx (set the group option for an HDF5 or NetCDF-4 group), or convert one dataset "
+        "to a GeoTIFF with gdal.Translate and read that."
+    )
+
+
 def _whole_file_header(path: str) -> tuple:
     """``(size, crs, width, height, driver, bands, dtype, compression)`` of a whole file read at a worker, with the
     transient-miss retry of every worker read of a Volume (``_listing._retry_transient``): a miss is retried, a bad file
@@ -146,6 +164,7 @@ def _whole_file_header(path: str) -> tuple:
 
             size = os.path.getsize(path)
             with open_raster(path) as ds:
+                _refuse_subdatasets_only(ds, path)
                 return (
                     size,
                     crs_to_canonical(ds.crs),
@@ -529,6 +548,7 @@ def _plan_partitions_for_file(
         # keeps its lazy, header-free fast path.
         if budget_bytes > 0:
             with open_raster(file_path) as ds:
+                _refuse_subdatasets_only(ds, file_path)
                 width, height = ds.width, ds.height
                 bands = ds.count
                 itemsize = _numpy_itemsize(ds.dtypes[0])
@@ -633,6 +653,7 @@ def _plan_partitions_for_file(
 
         tw, th = int(tile_size[0]), int(tile_size[1])
         with open_raster(file_path) as ds:
+            _refuse_subdatasets_only(ds, file_path)
             W, H = ds.width, ds.height
             bands = ds.count
             itemsize = _numpy_itemsize(ds.dtypes[0])
@@ -665,6 +686,7 @@ def _plan_partitions_for_file(
     # Normal path: read header metadata, decide whole vs split.
     # ------------------------------------------------------------------
     with open_raster(file_path) as ds:
+        _refuse_subdatasets_only(ds, file_path)
         width, height, driver = ds.width, ds.height, ds.driver
         bands = ds.count
         itemsize = _numpy_itemsize(ds.dtypes[0])

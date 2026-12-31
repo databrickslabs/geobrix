@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from databricks.labs.gbx.tiles import _contract as C
+from databricks.labs.gbx.tiles import _steps
+from databricks.labs.gbx.tiles import _time as T
 from databricks.labs.gbx.tiles._contract import _refuse
 from databricks.labs.gbx.tiles._write import (
     _check_table_name,
@@ -24,7 +26,7 @@ from databricks.labs.gbx.tiles._write import (
 
 _SUFFIX = ".pmtiles"
 #: Archive metadata keys the contract writes itself, so they never travel back into a tile table as metadata.
-_DERIVED = ("bounds", "center", "minzoom", "maxzoom")
+_DERIVED = ("bounds", "center", "minzoom", "maxzoom", "gbx:time")
 #: The archive's ``encoding`` is the client value (``mapbox`` / ``terrarium``), as in the TileJSON; the GeoBrix value
 #: ``terrain-rgb`` is read too (an archive written before the client values were used).
 _ARCHIVE_ENCODING = {
@@ -41,11 +43,16 @@ def _register_writer(spark) -> None:
     manager.register_sources(spark, only=["pmtiles_gbx"])
 
 
-def _slice_filter(info: Dict[str, Any], time: Any, tileset: Any):
-    """The filter of one slice of a tile table; refuses a missing or an unexpected ``time=`` / ``tileset=``."""
+def _slice_filter(spark, table: str, info: Dict[str, Any], time: Any, tileset: Any):
+    """The filter of one slice of a tile table, and the time selection; refuses a missing or an unexpected ``time=`` /
+    ``tileset=``. Returns ``(conds, sel)``: ``sel`` is the :class:`~databricks.labs.gbx.tiles._steps.Selection` of
+    ``time=`` (None when the table has no time column); a series form is the caller's to export (``sel.series``), its
+    filter None for ``"all"``.
+    """
     from pyspark.sql import functions as F
 
     conds = []
+    sel = None
     for arg, label, col in (
         (tileset, "tileset", info["tileset_col"]),
         (time, "time", info["time_col"]),
@@ -60,9 +67,19 @@ def _slice_filter(info: Dict[str, Any], time: Any, tileset: Any):
                 f"{label}= was given but the table has no {label} column",
                 f"leave {label} unset",
             )
-        if col is not None:
+        if col is None:
+            continue
+        if label == "time":
+            sel = _steps.selection(spark, table, info, arg, tuple(conds))
+            conds.append(sel.filter)
+        else:
+            if isinstance(arg, (list, tuple, set, frozenset)):
+                raise _refuse(
+                    f"tileset={arg!r} names several tilesets, and an export takes one",
+                    "pass one tileset value (with any time form), and export each tileset to its own path",
+                )
             conds.append(F.col(_q(col)) == F.lit(arg))
-    return conds
+    return conds, sel
 
 
 def _target(path: str, file_name: Optional[str]) -> str:
@@ -113,15 +130,296 @@ def _keep_encoding(opts: Dict[str, Any], encoding: Optional[str]) -> None:
     opts[key] = json.dumps(meta)
 
 
+def _keep_time(opts: Dict[str, Any], block: Optional[Dict[str, Any]]) -> None:
+    """Keep the step's ``gbx:time`` in the archive when the caller's ``metadata`` replaces the default one. A ``gbx:time``
+    the caller wrote that differs from the step's is refused."""
+    key = next((k for k in opts if k.lower() == "metadata"), None)
+    if block is None or key is None:
+        return
+    given = opts[key]
+    try:
+        meta = json.loads(given) if isinstance(given, str) else dict(given)
+    except (TypeError, ValueError):  # the writer reports metadata it cannot read
+        return
+    if not isinstance(meta, dict):
+        return
+    if "gbx:time" in meta and meta["gbx:time"] != block:
+        raise _refuse(
+            f"metadata gbx:time {meta['gbx:time']!r} contradicts the exported step {block!r}",
+            "leave gbx:time out of metadata (the archive gets the step's), or export the step it names",
+        )
+    meta["gbx:time"] = block
+    opts[key] = json.dumps(meta)
+
+
+_SERIES_OPTIONS = {"mode", "retain", "catalog", "timeformat", "metadata", "period"}
+_FOLDER_SERIES_OPTIONS = {"scheme", "tilecompression"}
+
+
+def _series_fan_out(spark, n_steps: int) -> int:
+    """How many partitions the frame of a series export is cut into: one for each step up to ``C.spread_cap``."""
+    return max(1, min(n_steps, C.spread_cap(spark)))
+
+
+def _declared_period(info: Dict[str, Any]) -> Optional[str]:
+    """The period the table was DECLARED with, else None: an inferred period is a fact about the values and is never
+    handed to a writer, which would hold every value to it."""
+    return (
+        info.get("time_period")
+        if info.get("time_period_source") == "declared"
+        else None
+    )
+
+
+def _user_metadata(given: Any) -> Dict[str, Any]:
+    try:
+        meta = json.loads(given) if isinstance(given, str) else dict(given)
+    except (TypeError, ValueError) as exc:
+        raise _refuse(
+            "metadata is not a JSON object or a dict", "pass a dict or a JSON object"
+        ) from exc
+    if not isinstance(meta, dict):
+        raise _refuse(
+            "metadata is not a JSON object or a dict", "pass a dict or a JSON object"
+        )
+    return meta
+
+
+def _series_frame(
+    spark, table: str, info: Dict[str, Any], sel, conds, options, *, layout: str
+):
+    """``(frame, writer options, mode)`` of a series export: every selected step in one frame (one Spark job).
+
+    The writers get the period only when the table DECLARED it (or the caller passes ``period=``). Otherwise they get the
+    table's token unit (``timeUnit``, internal), so a one-step export does not infer a unit from one value, and values
+    that sit off an inferred period's unit (month-ends, noon) are not refused.
+    """
+    from pyspark.sql import functions as F
+
+    allowed = _SERIES_OPTIONS | (
+        _FOLDER_SERIES_OPTIONS if layout == "folder" else set()
+    )
+    unknown = sorted(k for k in options if k.lower() not in allowed)
+    if unknown:
+        raise _refuse(
+            f"option {', '.join(unknown)} does not apply to a series export",
+            "pass mode, retain, catalog, timeFormat, metadata or period"
+            + (
+                " (and scheme, tileCompression for a folder)"
+                if layout == "folder"
+                else ""
+            ),
+        )
+    lowered = {k.lower(): v for k, v in options.items()}
+    mode = str(lowered.pop("mode", "overwrite" if layout == "pmtiles" else "append"))
+    meta = _default_metadata(info, None)
+    for key in ("bounds", "center", "minzoom", "maxzoom", "gbx:time"):
+        meta.pop(key, None)  # the root works these out over its steps
+    if "metadata" in lowered and lowered["metadata"] is not None:
+        given = _user_metadata(lowered.pop("metadata"))
+        if "gbx:time" in given:
+            raise _refuse(
+                "metadata has gbx:time, and every step of a series gets its own",
+                "leave gbx:time out of metadata",
+            )
+        meta.update(given)
+    period = lowered.pop("period", None) or _declared_period(info)
+    if layout == "folder" and period is None and sel.period is None:
+        raise _refuse(
+            "the selected steps are irregular (no period), and a folder series names each step's folder from its period",
+            "pass period= the step to cut to (for example PT1H), or export the series with gbx_tiles_to_pmtiles",
+        )
+    opts: Dict[str, Any] = {"timeCol": info["time_col"], "metadata": json.dumps(meta)}
+    opts["stepTotal"] = len(
+        sel.values
+    )  # internal: the status line of a long export counts toward it
+    if period is not None:
+        opts["period"] = period
+    else:
+        opts["timeUnit"] = sel.unit
+    if layout == "pmtiles":
+        if info["tile_type"] is not None:
+            opts["tileType"] = info["tile_type"]
+        if info["tile_compression"] is not None:
+            opts["tileCompression"] = info["tile_compression"]
+    _keep_encoding(opts, info["encoding"])
+    for key, out in (
+        ("retain", "retain"),
+        ("catalog", "catalog"),
+        ("timeformat", "timeFormat"),
+        ("scheme", "scheme"),
+        ("tilecompression", "tileCompression"),
+    ):
+        if lowered.get(key) is not None:
+            opts[out] = lowered[key]
+    frame = spark.table(table)
+    for cond in conds:
+        if cond is not None:
+            frame = frame.where(cond)
+    frame = frame.select(
+        "z", "x", "y", F.col("tile").alias("bytes"), F.col(_q(info["time_col"]))
+    )
+    if layout == "pmtiles" and len(sel.values) > 1:
+        # cut by step: all the tiles of a step are in one task, which folds the repeats of a tile there and writes the
+        # step's archive on its own node (stepsWhole), so the steps spread over the cluster and not over the driver's
+        # Volume writes. This shuffle is not skipped for a table of many files: the archives need whole steps.
+        frame = frame.repartition(
+            _series_fan_out(spark, len(sel.values)), F.col(_q(info["time_col"]))
+        )
+        opts["stepsWhole"] = "true"  # internal
+    return frame, opts, mode
+
+
+#: An overwrite clears the old series first. A Volume deletes about 27 files a second on one node (8 or 32 threads gave the
+#: same, and a rename costs as much as a delete), so a series of thousands of steps would clear for minutes before its first
+#: archive. From this many old steps the clear is a Spark job: each task removes a share, on its own node.
+#: A pool of 16 removes in each task did not help: 8,761 steps cleared in 2 min 14 s (128 tasks), inside the 85 s to 2.7 min
+#: of one remove at a time. A Volume answers a directory of thousands of entries at its own rate, whatever is in flight.
+_PARALLEL_CLEAR_MIN = 1000
+
+
+def _old_steps(root: str, layout: str):
+    """The step entries an overwrite of the series at ``root`` clears (``S.clear_plan``: the steps the record names and
+    old orphans), or [] when ``root`` is no series root (the writer refuses that)."""
+    from databricks.labs.gbx.tiles import _series as S
+
+    try:
+        if not os.path.isfile(os.path.join(root, S.MARKER)):
+            return []
+        return S.clear_plan(root)[0]
+    except OSError:
+        return []
+
+
+def _clear_old_steps(
+    spark, path: str, layout: str, opts: Dict[str, Any], kind: str
+) -> Optional[str]:
+    """Clear the series an overwrite replaces, on the cluster, when it has many steps (see ``_PARALLEL_CLEAR_MIN``);
+    returns the id of its clear (a file named by it is left in the root; the writer is handed the id), or None when it left the clear
+    to the writer (a small series). It removes only what the record named when it looked, plus old orphans
+    (``S.clear_root``), so a step another machine publishes meanwhile stays, and it keeps the marker until the writer
+    begins, so a kill in between leaves a root a rerun accepts. The options the writer checks first are checked here
+    first (``S.check_writer_options``, the function the writers call), so a write it would refuse leaves the old series
+    whole. A failure of the cluster job leaves the removal to this process, one file at a time.
+    """
+    from databricks.labs.gbx.ds._listing import to_local_path
+    from databricks.labs.gbx.tiles import _series as S
+
+    root = to_local_path(path).rstrip("/")
+    names = _old_steps(root, layout)
+    if len(names) < _PARALLEL_CLEAR_MIN:
+        return None
+    # the writer's own refusals, before a step is removed: a write it would refuse raises here and leaves the series whole
+    S.check_writer_options(
+        "pmtiles" if layout == "pmtiles" else "folder",
+        {k.lower(): v for k, v in opts.items()},
+        kind,
+    )
+
+    def remove(where: str, planned: List[str]) -> int:
+        from databricks.labs.gbx import progress
+
+        with progress.step(
+            f"Clearing the {len(planned):,} steps of the old series", beat=30
+        ) as st:
+            try:
+                parts = max(1, min(C.spread_cap(spark), len(planned) // 50))
+
+                def work(batches):
+                    import pyarrow as pa
+
+                    from databricks.labs.gbx.tiles import _series as WS
+
+                    # one remove after another in a task: a pool of 16 in each task gave no gain on a Volume (it answers a
+                    # directory of thousands of entries at about the same rate whatever the number of calls in flight)
+                    for batch in batches:
+                        yield pa.RecordBatch.from_pydict(
+                            {
+                                "gone": [
+                                    WS._remove_entries(
+                                        where, batch.column(0).to_pylist()
+                                    )
+                                ]
+                            }
+                        )
+
+                frame = spark.createDataFrame([(n,) for n in planned], "name string")
+                rows = frame.repartition(parts).mapInArrow(work, "gone long").collect()
+                gone = sum(r["gone"] for r in rows)
+            except Exception:  # noqa: BLE001 - this process removes them instead
+                gone = S._remove_entries(where, planned)
+            st.note(f"{gone:,} removed")
+            return gone
+
+    return S.clear_root(root, remove, hand_off=True)[1]
+
+
+def _write_series(
+    spark,
+    writer_format: str,
+    frame,
+    opts,
+    mode,
+    path: str,
+    *,
+    layout: str = "pmtiles",
+    kind: Optional[str] = None,
+) -> str:
+    """One write of every selected step; returns the series root ``path``."""
+    from databricks.labs.gbx import manager
+
+    manager.register_sources(spark, only=[writer_format])
+    import uuid
+
+    from databricks.labs.gbx import progress
+    from databricks.labs.gbx.ds._listing import to_local_path
+
+    note_id = uuid.uuid4().hex[
+        :12
+    ]  # names the notes of this write: this call reads only its own (the writer's own id is its own)
+    opts = {**opts, "noteId": note_id}
+    if mode == "overwrite" and kind is not None:
+        cleared = _clear_old_steps(spark, path, layout, opts, kind)
+        if cleared is not None:
+            opts = {
+                **opts,
+                "clearedWith": cleared,
+            }  # the root holds a file named by this id; any other id is ignored
+    writer = frame.write.format(writer_format).mode(mode)
+    for key, value in opts.items():
+        writer = writer.option(key, str(value))
+    writer.save(path)
+    progress.say_notes(
+        to_local_path(path).rstrip("/"), note_id
+    )  # what the publish left for the user (a window that lost)
+    return path
+
+
 def to_pmtiles(
     spark, table: str, path: str, *, time: Any = None, tileset: Any = None, **options
 ) -> str:
-    """Write one slice of the tile table ``table`` as a single PMTiles archive; returns the archive file path."""
+    """Write one slice of the tile table ``table`` as a single PMTiles archive; returns the archive file path.
+
+    A series form of ``time`` (a list, a range, ``"all"``, ``"latest"``) writes a PMTiles series instead, in one Spark job,
+    and returns the series root ``path``.
+    """
     from pyspark.sql import functions as F
 
     _check_table_name(table)
     info = C.read_properties(table_properties(spark, table), tileset)
-    conds = _slice_filter(info, time, tileset)
+    if info["tile_type"] == "geojson":
+        raise _refuse(
+            "PMTiles has no GeoJSON tile type, and this table holds GeoJSON tiles",
+            "encode MVT for PMTiles (gbx_st_asmvt_pyramid), or write the GeoJSON tiles as a folder (gbx_tiles_to_folder)",
+        )
+    conds, sel = _slice_filter(spark, table, info, time, tileset)
+    if sel is not None and sel.series:
+        frame, opts, mode = _series_frame(
+            spark, table, info, sel, conds, options, layout="pmtiles"
+        )
+        return _write_series(
+            spark, "pmtiles_gbx", frame, opts, mode, path, kind=sel.kind
+        )
 
     opts: Dict[str, Any] = {}
     if info["tile_type"] is not None:
@@ -142,6 +440,8 @@ def to_pmtiles(
         opts["bounds"] = json.dumps(list(override))
     extent = _extent(_per_zoom(frame)) if conds else None
     meta = _default_metadata(info, extent)
+    if sel is not None and sel.kind is not None:
+        meta["gbx:time"] = _steps.gbx_time(sel.values[0], sel.kind, info)
     if override is not None:
         meta["bounds"] = list(override)
         meta["center"] = [
@@ -162,6 +462,14 @@ def to_pmtiles(
             "leave shardZoom unset (gbx_tiles_to_pmtiles always writes one archive)",
         )
     _keep_encoding(opts, info["encoding"])
+    _keep_time(
+        opts,
+        (
+            _steps.gbx_time(sel.values[0], sel.kind, info)
+            if sel is not None and sel.kind is not None
+            else None
+        ),
+    )
     for key in [k for k in opts if k.lower() == "metadata"]:
         if isinstance(
             opts[key], dict
@@ -307,6 +615,51 @@ def from_pmtiles(
     return gbx_tiles_write(frame, table, **kwargs)
 
 
+def series_tilejson(
+    spark, table: str, tiles_url, tileset: Any = None, time: Any = None
+) -> Dict[str, Any]:
+    """The root TileJSON of a series a client reads from ``tiles_url`` (which holds ``{time}``); reads no files, writes none.
+
+    Its ``time`` block is what the series export would write for the same ``time=``.
+    """
+    if tiles_url is None:
+        raise _refuse(
+            "a series TileJSON needs tiles_url, with a {time} placeholder where the step token goes",
+            "pass tiles_url, for example https://host/msl/{time}/{z}/{x}/{y}.png",
+        )
+    urls = [tiles_url] if isinstance(tiles_url, str) else list(tiles_url)
+    if not urls or not all("{time}" in u for u in urls):
+        raise _refuse(
+            f"tiles_url {urls[0] if urls else None!r} has no {{time}} placeholder, and a series has one path per step",
+            "put {time} where the step token goes, for example https://host/msl/{time}/{z}/{x}/{y}.png",
+        )
+    props = table_properties(spark, table)
+    info = C.read_properties(props, tileset)
+    conds, sel = _slice_filter(spark, table, info, time, tileset)
+    doc = C.tilejson(props, urls[0], tileset)
+    doc["tiles"] = urls
+    frame = spark.table(table)
+    for cond in conds:
+        if cond is not None:
+            frame = frame.where(cond)
+    extent = _extent(_per_zoom(frame))
+    if extent is None:
+        raise _refuse(
+            "the selected steps have no tiles",
+            "check the tileset= value against the table's key column",
+        )
+    doc["minzoom"], doc["maxzoom"] = extent["minzoom"], extent["maxzoom"]
+    doc["bounds"] = [float(b) for b in extent["bounds"]]
+    doc["center"] = list(extent["center"])
+    block = T.time_block(sel.values, _declared_period(info))
+    block["tokens"] = T.tokens(
+        sel.values, sel.unit
+    )  # the table's unit, as the export names its steps
+    block["default"], block["unit"] = block["tokens"][-1], sel.unit
+    doc["time"] = block
+    return doc
+
+
 def slice_tilejson(
     spark, table: str, tiles_url, tileset: Any = None, time: Any = None
 ) -> Dict[str, Any]:
@@ -317,6 +670,10 @@ def slice_tilejson(
     properties (the box of every tileset together, or the ``bounds=`` the table was given).
     """
     props = table_properties(spark, table)
+    if time is not None and T.is_series(time):
+        info = C.read_properties(props, tileset)
+        if info["time_col"] is not None and _steps.column_kind(spark, table, info):
+            return series_tilejson(spark, table, tiles_url, tileset, time)
     doc = C.tilejson(props, tiles_url, tileset)
     if tileset is None and time is None:
         return doc
@@ -331,11 +688,14 @@ def slice_tilejson(
                 f"leave {label} unset",
             )
     conds = []
+    sel = None
     from pyspark.sql import functions as F
 
-    for arg, col in ((tileset, info["tileset_col"]), (time, info["time_col"])):
-        if arg is not None:
-            conds.append(F.col(_q(col)) == F.lit(arg))
+    if tileset is not None:
+        conds.append(F.col(_q(info["tileset_col"])) == F.lit(tileset))
+    if time is not None:
+        sel = _steps.selection(spark, table, info, time)
+        conds.append(sel.filter)
     frame = spark.table(table)
     for cond in conds:
         frame = frame.where(cond)
@@ -348,4 +708,6 @@ def slice_tilejson(
     doc["minzoom"], doc["maxzoom"] = extent["minzoom"], extent["maxzoom"]
     doc["bounds"] = [float(b) for b in extent["bounds"]]
     doc["center"] = list(extent["center"])
+    if sel is not None and sel.kind is not None:
+        doc["gbx:time"] = _steps.gbx_time(sel.values[0], sel.kind, info)
     return doc

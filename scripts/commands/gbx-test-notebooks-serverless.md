@@ -52,6 +52,7 @@ bash scripts/commands/gbx-test-notebooks-serverless.sh [OPTIONS]
 - `--pool NAME`, `--pool-volume VOLROOT` – Run on an idle cluster leased from the pool NAME (`gbx:bench:pool up --name NAME`) instead of Serverless. There is no cluster start, only one run per cluster at a time. An ended cluster is started, and `--jar` (or none) is made the cluster's jar. `%pip` cells are kept. Exclusive with `--new-cluster`, `--existing-cluster-id` and `--hardware-accelerator`. See `gbx-bench-pool.md`.
 - `--new-cluster [SPARK_VERSION]` – Run each notebook on a classic job cluster made for its run, which Databricks terminates when the run ends, so there is nothing to delete. An optional Databricks Runtime (e.g. `19.x-scala2.13`) sets the runtime, as `--spark-version` does. The notebook's `%pip` cells are kept and install its deps (`--extras`/`--wheel`/`--env-version`/`--hardware-accelerator` do not apply); the task has `max_retries=0`. Exclusive with `--existing-cluster-id` and `--hardware-accelerator`.
   - `--jar VOLPATH` – Install this JAR (a `/Volumes` path) as a library of the cluster, so a notebook can run the heavyweight functions. The notebook's `%pip` still installs the env wheel. Without `--jar` the task has no library. Only `--new-cluster` and `--jar-task` accept it.
+  - `--spark-conf KEY=VALUE` (repeatable) – `--new-cluster` Spark config, set on the cluster before its first session, for example `spark.sql.session.timeZone=America/New_York`. Refused without `--new-cluster`; a string with no `=` is refused.
   - `--access-mode dedicated|standard` – `dedicated` (default) is single-user for the caller; `standard` is `USER_ISOLATION`.
   - `--spark-version VER` (default `19.x-scala2.13`), `--node-type TYPE` (default `m5d.xlarge`, x86_64), `--num-workers N` (default `1`; `0` makes a single node cluster).
   - `--docker-image URL` – Start the cluster from a Databricks Container Service image, for example `mjohns797/geobrix:0.6.0-env6-x86` (match `--node-type`'s architecture). It sets `spark.databricks.unityCatalog.volumes.enabled true`. The image carries the wheel and the JAR, so the run installs no `--wheel` and refuses `--jar`.
@@ -114,14 +115,14 @@ The executed export (`databricks jobs export-run --views-to-export CODE`) is the
 
 ## Default behavior
 
-Without `--notebook` or `--dir`, runs all four Helios example notebooks
-(`examples/notebooks/helios/0*.ipynb`) on the env6 wheel with `extras=stac,vizx`
-and `--extra-deps rich,overturemaps>=2,<3` (the Overture CLI fast path the notebooks use).
+Without `--notebook` or `--dir`, the command runs all five Helios example notebooks
+(`examples/notebooks/helios/0*.ipynb`). It uses the env6 wheel with `extras=stac,vizx`.
+It adds `--extra-deps rich,overturemaps>=2,<3`, the Overture CLI fast path the notebooks use.
 
 ## Examples
 
 ```bash
-# Run all four Helios notebooks on Serverless (default)
+# Run all five Helios notebooks on Serverless (default)
 bash scripts/commands/gbx-test-notebooks-serverless.sh --profile oauth-fe
 
 # Run a single notebook with only the vizx extra

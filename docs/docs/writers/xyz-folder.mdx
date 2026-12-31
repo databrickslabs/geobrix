@@ -32,7 +32,7 @@ A folder holds one file for each tile, so a deep pyramid is many small files. Wr
 
 ## Input
 
-**The input has exactly four columns: `z`, `x`, `y` and `bytes`.** This is the same shape as [`pmtiles_gbx`](./pmtiles#schema). [`gbx_rst_xyzpyramid`](../api/raster-functions#rst_xyzpyramid) returns it.
+**The input has exactly four columns: `z`, `x`, `y` and `bytes`.** A [series](#series) adds one time column. This is the same shape as [`pmtiles_gbx`](./pmtiles#schema). [`gbx_rst_xyzpyramid`](../api/raster-functions#rst_xyzpyramid) returns it.
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -70,18 +70,19 @@ The listing is schematic: it names a few of the files, and the dots stand for th
 | WebP | `.webp` |
 | AVIF | `.avif` |
 | MVT | `.pbf` |
+| GeoJSON | `.geojson` |
 
 ## Options
 
 | Option | Default | Description |
 |---|---|---|
 | `scheme` | `xyz` | `xyz` counts rows from the north. `tms` counts rows from the south: the row in each file name is `2^z - 1 - y`. |
-| `tileCompression` | `none` | `gzip` compresses MVT tiles. A tile that is already gzipped is written as it is. Raster tiles are never compressed. |
+| `tileCompression` | `none` | `gzip` compresses MVT and GeoJSON tiles. A tile that is already gzipped is written as it is. Raster tiles are never compressed. |
 | `catalog` | `none` | `tilejson` writes `tilejson.json` next to the tiles. `metadata` writes the same document as `metadata.json`. |
 
 The catalog is a small TileJSON document. It holds the scheme, the zoom range and a `{z}/{x}/{y}.{ext}` template. Put your own host in front of that template. Each write refreshes every catalog file in the folder, so a later `append` keeps the zoom range right.
 
-Serve gzipped `.pbf` files with the `Content-Encoding: gzip` header. This example writes MVT tiles gzipped:
+GeoJSON tiles (from [`gbx_st_asgeojson_pyramid`](../api/vectorx-functions#st_asgeojson_pyramid)) are written as `.geojson` files. Serve gzipped `.pbf` and `.geojson` files with the `Content-Encoding: gzip` header. This example writes MVT tiles gzipped:
 
 <CodeFromTest code={xyzEx} language="python" functionName="mvt_folder"
   source="docs/tests/python/writers/xyz_gbx_examples.py"
@@ -92,6 +93,24 @@ For a TMS client, write the folder with `scheme` set to `tms`:
 <CodeFromTest code={xyzEx} language="python" functionName="write_tms"
   source="docs/tests/python/writers/xyz_gbx_examples.py"
   testFile="docs/tests/python/writers/test_xyz_gbx_examples.py" />
+
+## A series of folders {#series}
+
+_Since:_ `timeCol` **v0.6.2**
+
+Add the option `timeCol` to make a [tile series](./tile-series): one `{token}/{z}/{x}/{y}.{ext}` folder for each time step, and a root `tilejson.json` with a `time` block. The input then has five columns: `z`, `x`, `y`, `bytes` and the time column, a DATE, TIMESTAMP or TIMESTAMP_NTZ.
+
+| Option | Description |
+|---|---|
+| `timeCol` | The time column. It makes the write a series |
+| `period` | **Required.** The ISO 8601 step, such as `PT1H`. Each executor names its step folder before the driver sees every value |
+| `timeFormat` | A `strftime` pattern for the folder name, in place of the token |
+| `retain` | A duration such as `P3D`, or a count such as `72`. The write drops the older steps |
+| `catalog` | `none` (default) or `stac`. A series takes no `tilejson` or `metadata` value, because each step folder has its own `tilejson.json` |
+
+Each step folder is a folder of this writer, with its own marker, and its own `tilejson.json`. The root lists only the steps that are complete. `scheme` and `tileCompression` work as above. A repeated `(time, z, x, y)` of a raster tile is refused. A repeated vector tile keeps the last one written, so merge the rows of a tile first. A tile table does it for you.
+
+`retain` deletes a step folder file by file, and that is slow on a Volume. Use a [PMTiles series](./pmtiles#series) for a rolling window.
 
 ## Speed {#speed}
 
@@ -106,9 +125,9 @@ We wrote tiles of about 6 KB to a Volume from one Serverless job:
 | 10,000 | 32 | about 3 minutes | about 50 |
 | 100,000 | 64 | about 13 minutes | about 125 |
 
-Repartition the frame before the write to use more tasks, for example `tiles.repartition(64)`. A rerun that skips every tile took a quarter to a half of the time of the first write.
+Repartition the frame before the write to use more tasks, for example `tiles.repartition(64)`. `gbx_tiles_to_folder` does this for you: it writes through 64 partitions. A rerun that skips every tile took a quarter to a half of the time of the first write.
 
-**Deleting is slow on a Volume too.** `overwrite` deletes the old tree file by file on the driver, before any task runs. Deleting 100,000 tiles took about 45 minutes, against 13 minutes for their write. For a large tree, write to a new folder instead of using `overwrite`.
+**Deleting is slow on a Volume too.** `overwrite` deletes the old tree file by file on the driver, before any task runs. Deleting 100,000 tiles took about 45 minutes, against 13 minutes for their write. A pool of 16 threads deleted 10,800 files at 30 a second, no faster than one thread at 38. A county is the same order. The 17,825 files of San Francisco County (z10 to z18) take 8 to 10 minutes to delete at those rates. The 57,203 files of the three-box `large` area take about 30. The tile table holds the same tiles, so keep it as the copy to rebuild from. Write each folder to a new path and delete the old one when it suits you, rather than using `overwrite`.
 
 ## Save modes
 
@@ -160,7 +179,7 @@ An `append` into a finished folder also sets the `writing` marker first, so a ki
 
 **A failed write removes the files it made.** A task that fails removes its own files. A job that stops removes the files of the tasks that finished. Files from an earlier write stay.
 
-**Repeated MVT rows of one tile keep the last one written.** The writer does not merge their layers. Merge the layers of each tile before you write. A [tile table](./tile-tables) merges the MVT rows of a tile for you. Write the table with `gbx_tiles_to_folder`.
+**Repeated MVT or GeoJSON rows of one tile keep the last one written.** The writer does not merge their layers or features. Merge the rows of each tile before you write. A [tile table](./tile-tables) merges the MVT and GeoJSON rows of a tile for you. Write the table with `gbx_tiles_to_folder`.
 
 ## From a tile table {#from-a-tile-table}
 
@@ -170,7 +189,7 @@ An `append` into a finished folder also sets the `writing` marker first, so a ki
   source="docs/tests/python/writers/xyz_gbx_examples.py"
   testFile="docs/tests/python/writers/test_xyz_gbx_examples.py" />
 
-A table with a time or tileset column needs `time=` or `tileset=` to pick the slice. A folder holds one slice. Other keywords are `mode` (`append` by default, or `overwrite`) and the writer options above. A table of gzipped MVT tiles writes each tile gzipped once.
+A table with a time or tileset column needs `time=` or `tileset=` to pick the slice. A folder holds one slice. A series form of `time=` (a list, a range, `"all"` or `"latest"`) writes a [tile series](./tile-series). Other keywords are `mode` (`append` by default, or `overwrite`) and the writer options above. A table of gzipped MVT tiles writes each tile gzipped once.
 
 ## Paths
 
@@ -197,3 +216,6 @@ Each refusal raises an error with a `Fix:` sentence. The one exception is a writ
 | A `scheme` that differs from the folder's | Pass the folder's scheme, or use `overwrite` |
 | A marker file that cannot be read | Delete the marker, or the folder |
 | A `scheme`, `tileCompression` or `catalog` value outside the lists above | Use one of the listed values |
+| A series write with no `period` | Pass `period`. `gbx_tiles_to_folder` passes the table's |
+| `period`, `timeFormat` or `retain` with no `timeCol` | Pass `timeCol` |
+| A series `catalog` other than `none` or `stac` | Pass one of the two |

@@ -1209,6 +1209,11 @@ EXAMPLES = {
         "xyzpyramid_z8_9",
         "SELECT gbx_out.* FROM gbx_example, LATERAL gbx_rst_xyzpyramid(c0, 8, 9) AS gbx_out",
     ),
+    "gbx_st_asgeojson_pyramid": (
+        "VECTOR_GENERATOR",
+        "geojson_pyramid_point_z0_1",
+        "SELECT gbx_out.* FROM gbx_example, LATERAL gbx_st_asgeojson_pyramid('POINT (100 45)', c1, 0, 1) AS gbx_out",
+    ),
     "gbx_st_asmvt": (
         "VECTOR_AGGREGATE",
         "asmvt_two_features",
@@ -1343,5 +1348,10 @@ EXAMPLES = {
         "TILE_SCALAR",
         "tile_zxy_z14",
         "SELECT gbx_tile_zxy(129743575) AS out",
+    ),
+    "gbx_tiles_time_token": (
+        "TILE_SCALAR",
+        "time_token_hour_utc",
+        "SELECT gbx_tiles_time_token(c0, 'PT1H') AS out FROM gbx_example",
     ),
 }

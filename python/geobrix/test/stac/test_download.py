@@ -709,12 +709,23 @@ def test_local_source_copy_publishes_only_a_full_copy(
 @pytest.fixture
 def stream_server(monkeypatch):
     """``make(total, length=True, etag=None)`` -> (url, state): a server that streams ``total`` bytes in 64 KiB
-    pieces (state.sent counts what left it), with a Content-Length only when ``length``.
+    pieces (state.sent counts what left it), with a Content-Length only when ``length``. ``state.wait_served(n)``
+    waits until ``n`` requests have ended on the server side: the handler counts a piece after the client may already
+    have returned, so a test that reads ``state.sent`` after a whole body waits for it first.
     """
     servers = []
 
     def make(total, length=True, etag=None):
-        state = types.SimpleNamespace(sent=0)
+        done = threading.Condition()
+        state = types.SimpleNamespace(sent=0, served=0)
+
+        def wait_served(n, timeout=30.0):
+            with done:
+                assert done.wait_for(
+                    lambda: state.served >= n, timeout
+                ), f"the server ended {state.served} requests, not {n}"
+
+        state.wait_served = wait_served
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
@@ -732,6 +743,10 @@ def stream_server(monkeypatch):
                         state.sent += n
                 except (BrokenPipeError, ConnectionResetError):
                     pass
+                finally:
+                    with done:
+                        state.served += 1
+                        done.notify_all()
 
             def log_message(self, *args):
                 pass
@@ -859,11 +874,13 @@ def test_cached_copy_is_redownloaded_when_the_etag_differs(stream_server, tmp_pa
     kw = {"allowed_hosts": [".public.test"]}
     path = local_source_copy(url, cache, _http.RangeProbe(False, 1000, '"v1"'), **kw)
     assert open(path + ".etag").read() == '"v1"'
+    state.wait_served(1)  # the handler counts its last piece after the client has it
     state.sent = 0
     # same size, a weak form of the same ETag: reused, nothing sent
     local_source_copy(url, cache, _http.RangeProbe(False, 1000, 'W/"v1"'), **kw)
-    assert state.sent == 0
+    assert state.sent == 0 and state.served == 1
     # same size, a new ETag: the file changed, so it comes down again
     local_source_copy(url, cache, _http.RangeProbe(False, 1000, '"v2"'), **kw)
+    state.wait_served(2)
     assert state.sent == 1000
     assert open(path + ".etag").read() == '"v2"'

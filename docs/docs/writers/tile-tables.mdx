@@ -12,7 +12,7 @@ import xyzEx from '!!raw-loader!../../tests/python/writers/xyz_gbx_examples.py';
 
 _Since:_ `gbx_tiles_write` **v0.6.1**
 
-A tile table is a Delta table with one row per map tile, keyed by the tile's [PMTiles](https://docs.protomaps.com/pmtiles/) id. Raster tiles (PNG, JPEG, WebP) and vector tiles (MVT) both fit. So do [terrain tiles](./terrain-tiles), which carry heights.
+A tile table is a Delta table with one row per map tile, keyed by the tile's [PMTiles](https://docs.protomaps.com/pmtiles/) id. Raster tiles (PNG, JPEG, WebP) and vector tiles (MVT or GeoJSON) both fit. So do [terrain tiles](./terrain-tiles), which carry heights. PMTiles has no GeoJSON type, so an export of a GeoJSON table to PMTiles is refused. Write it as an XYZ folder.
 
 Use a tile table to serve tiles from a governed table. It also refreshes a tileset in small steps and holds many tilesets or dates in one place. Export it to a PMTiles archive for clients that read a file.
 
@@ -21,10 +21,10 @@ Use a tile table to serve tiles from a governed table. It also refreshes a tiles
 | [`gbx_tiles_write`](../api/tiles-functions#gbx_tiles_write) | Write a frame of `z`, `x`, `y` and tile bytes to a tile table |
 | [`gbx_tiles_tilejson`](../api/tiles-functions#gbx_tiles_tilejson) | Read the TileJSON document of a tile table |
 | [`gbx_tiles_set_metadata`](../api/tiles-functions#gbx_tiles_set_metadata) | Replace the metadata of a tile table or of one tileset, with no tile written |
-| [`gbx_tiles_to_pmtiles`](../api/tiles-functions#gbx_tiles_to_pmtiles) | Export one slice of a tile table as a PMTiles archive |
+| [`gbx_tiles_to_pmtiles`](../api/tiles-functions#gbx_tiles_to_pmtiles) | Export one slice of a tile table as a PMTiles archive, or every step as a [tile series](./tile-series) |
 | [`gbx_tiles_from_pmtiles`](../api/tiles-functions#gbx_tiles_from_pmtiles) | Load a PMTiles archive into a tile table |
 | [`gbx_tiles_build_overviews`](../api/tiles-functions#gbx_tiles_build_overviews) | Build the coarser zoom levels of a raster tile table from its finest zoom |
-| [`gbx_tiles_to_folder`](../api/tiles-functions#gbx_tiles_to_folder) | Export one slice of a tile table as a `{z}/{x}/{y}` folder |
+| [`gbx_tiles_to_folder`](../api/tiles-functions#gbx_tiles_to_folder) | Export one slice of a tile table as a `{z}/{x}/{y}` folder, or every step as a [tile series](./tile-series) |
 | [`gbx_tile_id`](../api/tiles-functions#tile_id), [`gbx_tile_zxy`](../api/tiles-functions#tile_zxy) | Convert between `z`, `x`, `y` and the tile id (SQL and Python) |
 
 The seven `gbx_tiles_*` functions are in the Python API, with no SQL binding. All of them run at the Python level, so there is no JAR to install.
@@ -52,13 +52,17 @@ Each write sets table properties that describe the tiles. A server reads them to
 | Property | Value |
 |---|---|
 | `gbx.tiles.version` | The table format version, `1` |
-| `gbx.tiles.tile_type` | `mvt`, `png`, `jpeg`, `webp` or `avif` |
+| `gbx.tiles.tile_type` | `mvt`, `png`, `jpeg`, `webp`, `avif` or `geojson` |
 | `gbx.tiles.tile_compression` | `none`, `gzip`, `brotli` or `zstd`. A server sets `Content-Encoding` from it |
 | `gbx.tiles.minzoom`, `gbx.tiles.maxzoom` | The zoom range. Every write recomputes it |
 | `gbx.tiles.bounds` | `[west, south, east, north]` in degrees. It frames every tile that no finer tile covers, or is the `bounds=` you passed. Every write recomputes it, and keeps a `bounds=` the table was given |
 | `gbx.tiles.bounds_override` | `[west, south, east, north]` in degrees, present only when you passed `bounds=` to `gbx_tiles_write`. An `append` or a `merge` that gives no `bounds` keeps it, and an `overwrite` drops it. It is not a metadata key |
 | `gbx.tiles.center` | `[longitude, latitude, zoom]` |
 | `gbx.tiles.time_col`, `gbx.tiles.tileset_col` | The names of the key columns, when the table has them |
+| `gbx.tiles.time_kind` | `utc`, `local` or `date`, for a time column of type TIMESTAMP, TIMESTAMP_NTZ or DATE. Absent for another key type |
+| `gbx.tiles.time_period`, `gbx.tiles.time_period_source` | The ISO 8601 step, such as `PT1H`, and `declared` or `inferred`. The period is absent for irregular steps |
+| `gbx.tiles.time_unit` | The unit of the step tokens: `year`, `month`, `day`, `hour` and finer |
+| `gbx.tiles.time_min`, `gbx.tiles.time_max`, `gbx.tiles.time_steps` | The first step, the last step and the number of steps. Every write refreshes them |
 | `gbx.tiles.encoding` | `terrain-rgb` or `terrarium`, for a table of [terrain tiles](./terrain-tiles). Absent for imagery and vector tiles |
 | `gbx.tiles.<key>` | Each key of `metadata`, for example `name`, `description`, `attribution` or `vector_layers`, for a table with no tileset column. The keys above are reserved |
 | `gbx.tiles.ts.<tileset>.<key>` | Each key of `metadata`, for each tileset the write holds, in a table with a tileset column. A character of the tileset name other than a letter, a digit, `-` or `_` is written as `~`, its code point in hex, and `~` |
@@ -128,6 +132,8 @@ Pass `tileset_col` to keep many tilesets in one table. The key becomes `(tileset
   testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
 
 The time or tileset column can be a `DATE`, `TIMESTAMP`, `STRING` or integral type. A later `append` or `merge` must use the same key columns and types as the table.
+
+A time column of type `DATE`, `TIMESTAMP` or `TIMESTAMP_NTZ` makes the table a [tile series](./tile-series) source. The write records the steps in the `gbx.tiles.time_*` properties. Pass `period=` to declare the step, such as `"PT1H"` or `"P1D"`. Every value must sit on it. Without `period`, the write infers it again each time. Other key types keep working for a single slice. A series call on them is refused with a `Fix:`.
 
 In a table with a tileset column, each tileset keeps its own `metadata`: its name, description, attribution or legend. A write puts its `metadata` under the prefix of each tileset in its frame, `gbx.tiles.ts.<tileset>.`, and leaves the other tilesets' metadata as it is. `gbx_tiles_tilejson` with `tileset=`, and the archive of that tileset, read that tileset's keys. A tileset with no key of its own reads the table-wide `gbx.tiles.<key>`. Without `tileset=`, `gbx_tiles_tilejson` gives the table's document, with the table-wide keys alone. To correct the metadata of a tileset without rendering it again, call [`gbx_tiles_set_metadata`](../api/tiles-functions#gbx_tiles_set_metadata) with `tileset=`.
 
@@ -214,6 +220,8 @@ The table records its build settings in the `gbx.tiles.overviews` property. A se
 <CodeFromTest code={overviewEx} language="python" functionName="extend_overviews" outputConstant="extend_overviews_output"
   source="docs/tests/python/writers/tile_overviews_examples.py"
   testFile="docs/tests/python/writers/test_tile_overviews_examples.py" />
+
+A table with a DATE, TIMESTAMP or TIMESTAMP_NTZ time column keeps one record for each step, in the table `<table>__gbx_state`. Pass `time=` to build some steps: a value, a list, a `(start, end)` range, `"latest"` or `"all"` (the default). A step that is built and unchanged is skipped. See [Overviews for each step](./tile-series#overviews).
 
 A call with other settings is refused with a `Fix:`. So is a table that holds levels the build did not write. Pass `replace=True` to delete every level below the finest zoom and build them again:
 
@@ -354,7 +362,7 @@ The TileJSON document that a client needs comes from the table properties:
   source="docs/tests-dbr/python/formats/tile_tables_examples.py"
   testFile="docs/tests-dbr/python/formats/test_tile_tables_examples.py" />
 
-An archive holds one slice. For a table with a time column or a tileset column, pass `time=` or `tileset=` to pick the slice.
+An archive holds one slice. For a table with a time column or a tileset column, pass `time=` or `tileset=` to pick the slice. A table with a DATE or timestamp column also takes the series forms of `time=`: a list, a `(start, end)` range, `"all"` or `"latest"`. They write one archive for each step and a `series.json`. See [Tile series](./tile-series).
 
 <CodeFromTest code={tileExamples} language="python" functionName="to_pmtiles_one_slice"
   source="docs/tests-dbr/python/formats/tile_tables_examples.py"
@@ -390,6 +398,10 @@ _Since:_ `gbx_tiles_to_folder` **v0.6.2**
 
 A folder holds one slice, so pass `time=` or `tileset=` for a table that has those columns. The default `mode` is `append`: a rerun skips the raster tiles that are already there. See [Rerun, repair and overwrite](./xyz-folder#rerun-repair-and-overwrite).
 
+The series forms of `time=` write one folder for each step and a root `tilejson.json`. See [Tile series](./tile-series). A GeoJSON table writes `.geojson` files.
+
+**A table and its exports can differ.** An export is a set of files outside the table. A `DELETE` on the table does not remove them. Rerun the export to refresh them. A `FILE MANAGED` column would tie files to rows. A tile table keeps its tiles in a bytes column for fast lookups, and a static host needs plain paths. See [Tile tables and managed files](./tile-series#managed-file).
+
 ## Refusals
 
 Every refusal raises `TileTableError` with a `Fix:` sentence.
@@ -416,4 +428,6 @@ Every refusal raises `TileTableError` with a `Fix:` sentence.
 | `gbx_tiles_to_pmtiles` of a table with a time or tileset column, without `time=` or `tileset=` | Pass the value of the slice to export |
 | `gbx_tiles_from_pmtiles` of a folder or of a file that is not a PMTiles archive | Pass one `.pmtiles` file |
 | `gbx_tiles_from_pmtiles` with `time_col` but no `time=`, or `time=` but no `time_col`; the same for `tileset` | Pass both the column name and the value |
+| `period=` that is not an ISO 8601 duration, or a value that does not sit on it | Pass a period such as `PT1H`, or cut the time with `date_trunc` |
+| `period=` on a time column that is not a DATE or a timestamp | Cast the column. For an integer year, use `make_date(year, 1, 1)` |
 | A table property that is malformed (a zoom, bounds or center that is not a number or a JSON list) | Rewrite the table with `gbx_tiles_write` |

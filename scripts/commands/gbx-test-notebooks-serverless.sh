@@ -5,7 +5,7 @@
 # submits each as a one-time Serverless notebook job via jobs.submit, polls to terminal,
 # and stops on the first failure.
 #
-# Default run (no --notebook or --dir): runs all four Helios notebooks
+# Default run (no --notebook or --dir): runs all five Helios notebooks
 # (examples/notebooks/helios/0*.ipynb) on the env6 wheel with --extras stac,vizx and
 # --extra-deps rich and the overturemaps CLI.
 
@@ -84,6 +84,7 @@ show_help() {
     echo -e "                        terminated when it ends (%%pip cells kept; prints its id)."
     echo -e "  ${GREEN}--jar VOLPATH${NC}         --new-cluster library: the JAR, for heavyweight notebooks (also the --jar-task JAR)."
     echo -e "  ${GREEN}--access-mode MODE${NC}    --new-cluster access: dedicated (default) or standard."
+    echo -e "  ${GREEN}--spark-conf K=V${NC}      --new-cluster Spark config, set before the first session (repeatable)."
     echo -e "  ${GREEN}--spark-version VER${NC}   --new-cluster runtime (default: 19.x-scala2.13)."
     echo -e "  ${GREEN}--node-type TYPE${NC}      --new-cluster node type (default: m5d.xlarge)."
     echo -e "  ${GREEN}--num-workers N${NC}       --new-cluster workers (default: 1)."
@@ -117,7 +118,7 @@ show_help() {
     echo -e "                      databricks-sdk is added on top when the venv lacks it)"
     echo ""
     echo -e "${CYAN}Default behavior (no --notebook or --dir):${NC}"
-    echo -e "  Runs all four Helios notebooks (examples/notebooks/helios/0*.ipynb) on the env6 wheel"
+    echo -e "  Runs all five Helios notebooks (examples/notebooks/helios/0*.ipynb) on the env6 wheel"
     echo -e "  with extras=stac,vizx and --extra-deps rich,overturemaps (the Overture CLI fast path)."
     echo ""
     echo -e "${CYAN}Examples:${NC}"
@@ -178,7 +179,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 # ---------------------------------------------------------------------------
-# If no --notebook or --dir supplied, default to the four Helios notebooks.
+# If no --notebook or --dir supplied, default to the five Helios notebooks.
 # ---------------------------------------------------------------------------
 if [[ "$HAS_NOTEBOOK_OR_DIR" == false ]]; then
     HELIOS_DIR="$PROJECT_ROOT/examples/notebooks/helios"

@@ -163,9 +163,9 @@ A warehouse reads rasters and vector files through the session readers. Ingest t
 | H3 cells | `gbx_h3_geomkring`, `gbx_h3_geomkloop`, `gbx_h3_cell_bbox`, `gbx_h3_cellfill_array` |
 | Custom grid cells | `gbx_custom_grid`, `gbx_custom_pointascell`, `gbx_custom_polyfill`, `gbx_custom_kring`, `gbx_custom_kloop`, `gbx_custom_geomkring`, `gbx_custom_geomkloop`, `gbx_custom_cellaswkb`, `gbx_custom_cellaswkt`, `gbx_custom_centroid`, `gbx_custom_distance`, `gbx_custom_cellfill_array` |
 | Vector | `gbx_st_explainvalidity`, `gbx_st_makevalid`, `gbx_st_wrapx`, `gbx_st_legacyaswkb`, `gbx_st_node`, `gbx_st_snap`, `gbx_st_split`, `gbx_st_simplifypreservetopology`, `gbx_st_reduceprecision`, `gbx_st_removerepeatedpoints`, `gbx_st_shiftlongitude`, `gbx_st_asmvt_array`, `gbx_st_coverageisvalid_array`, `gbx_st_coverageinvalidedges_array` |
-| Tiles | `gbx_tile_id`, `gbx_tile_zxy` |
+| Tiles | `gbx_tile_id`, `gbx_tile_zxy`, `gbx_tiles_time_token` |
 | Raster | See [Raster functions](#raster-functions) |
-| Table functions | `gbx_bng_kringexplode`, `gbx_bng_kloopexplode`, `gbx_bng_geomkringexplode`, `gbx_bng_geomkloopexplode`, `gbx_bng_tessellateexplode`, `gbx_h3_geomkringexplode`, `gbx_h3_geomkloopexplode`, `gbx_quadbin_geomkringexplode`, `gbx_quadbin_geomkloopexplode`, `gbx_custom_geomkringexplode`, `gbx_custom_geomkloopexplode`, `gbx_st_asmvt_pyramid`, `gbx_st_triangulate`, `gbx_st_interpolateelevationbbox`, `gbx_st_interpolateelevationgeom`, `gbx_st_subdivide` |
+| Table functions | `gbx_bng_kringexplode`, `gbx_bng_kloopexplode`, `gbx_bng_geomkringexplode`, `gbx_bng_geomkloopexplode`, `gbx_bng_tessellateexplode`, `gbx_h3_geomkringexplode`, `gbx_h3_geomkloopexplode`, `gbx_quadbin_geomkringexplode`, `gbx_quadbin_geomkloopexplode`, `gbx_custom_geomkringexplode`, `gbx_custom_geomkloopexplode`, `gbx_st_asmvt_pyramid`, `gbx_st_asgeojson_pyramid`, `gbx_st_triangulate`, `gbx_st_interpolateelevationbbox`, `gbx_st_interpolateelevationgeom`, `gbx_st_subdivide` |
 
 A function with default arguments installs as a SQL wrapper over a private function named `gbx__<name>`. Call the public name.
 
@@ -217,7 +217,15 @@ A custom grid is a struct. Build it once with `gbx_custom_grid` and pass it to t
 - `gbx_bng_eastnorthasbng` trims every white-space character from a resolution text.
 - `gbx_bng_eastnorthasbng` reads coordinates from 100 km west or south of the grid origin up to 10 000 km. Beyond that range, use the session function.
 
+`gbx_tiles_time_token` runs as a SQL function too, so a warehouse can name the file of a [tile series](../writers/tile-series#tokens) step, and so can a Serverless session. Install it with `gbx.uc.install`, then call `<catalog>.<schema>.gbx_tiles_time_token(t, 'PT1H')`. A TIMESTAMP is read as its UTC wall clock. For a local wall clock, pass `CAST(t AS TIMESTAMP_NTZ)`.
+
 `gbx_quadbin_distance`, `gbx_quadbin_kring` and `gbx_quadbin_kloop` run as SQL functions too. They give `NULL` for an id that is no cell and refuse a bad `k` or an oversize ring with the same `Fix:` text as the session functions. Near the edge of the world the session ring functions fail. The SQL functions return the cells that exist.
+
+### A SQL function inside `transform`
+
+On a SQL warehouse, `transform(collect_list(t), x -> fn(x))` in one SELECT fails for any SQL function. The error is `MISSING_ATTRIBUTES`. Collect in a subquery and call `transform` in the outer SELECT.
+
+<CodeFromTest code={ucExamples} language="sql" functionName="UC_TRANSFORM_SUBQUERY_SQL" source="docs/tests/python/api/uc_functions_examples.py" testFile="docs/tests/python/api/test_uc_functions_examples.py" />
 
 ### CRS arguments
 
@@ -298,7 +306,7 @@ A tile function takes a tile column. An array function takes an `ARRAY` of tiles
 | From file bytes | `gbx_rst_fromcontent` |
 | From a FILE value, by window | `gbx_rst_fromfile` |
 | Tessellation (table functions) | `gbx_rst_h3_tessellate`, `gbx_rst_quadbin_tessellate`, `gbx_rst_bng_tessellate`, `gbx_rst_custom_tessellate` |
-| Web tiles | `gbx_rst_tilexyz`, `gbx_rst_xyzpyramid` (table function), `gbx_rst_terrainxyz`, `gbx_rst_terrainpyramid` (table function), `gbx_rst_terraindecode` |
+| Web tiles | `gbx_rst_tileparent`, `gbx_rst_tilexyz`, `gbx_rst_xyzpyramid` (table function), `gbx_rst_terrainxyz`, `gbx_rst_terrainpyramid` (table function), `gbx_rst_terraindecode` |
 
 ### Points as geometries
 

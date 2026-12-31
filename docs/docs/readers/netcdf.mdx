@@ -5,6 +5,7 @@ sidebar_label: NetCDF
 
 import CodeFromTest from '@site/src/components/CodeFromTest';
 import netcdfExamples from '!!raw-loader!../../tests/python/readers/netcdf_gbx_read_examples.py';
+import seriesEx from '!!raw-loader!../../tests/python/formats/tile_series_examples.py';
 
 # NetCDF Reader
 
@@ -80,6 +81,7 @@ readers is not part of this release.
 | `dimIndex` | — | Raster mode: pin one or more leading (non-spatial) dimensions to a specific integer index. Format: `"dim=index"` or `"dim1=i1,dim2=i2"`. Example: `"time=2,level=1"`. Absent dims fall back to index 0 (with a warning when the dim has more than one slice). An out-of-range index raises `ValueError`. |
 | `fanout` | — | Raster mode: expand one or more leading dimensions across all their indices. Format: `"dim"` or `"dim1,dim2"`. Each index combination becomes a separate `(source, tile)` row. A variable that lacks any of the named dims emits a single row (no expansion). Dims not listed are pinned by `dimIndex` or default to index 0. A dim that appears in both `dimIndex` and `fanout` raises `ValueError`. |
 | `bandDim` | — | Raster mode: stack one leading dimension's slices as bands in a single multi-band tile. Format: `"dim"` (one dim only). `bandDim="time"` on a variable with `(time=3, lat, lon)` produces one 3-band tile. Composes with `dimIndex` (pins other dims) and `fanout` (one multi-band tile per fanout combination). A dim named in `bandDim` cannot also appear in `dimIndex` or `fanout` — this raises `ValueError`. Estimated decoded bytes > ~256 MiB emits a `UserWarning` and suggests `fanout` instead. |
+| `timeDim` | — | Raster mode: the name of the time dimension. Adds a `time` TIMESTAMP column, one value per tile, and makes one tile per step unless `dimIndex` pins the dimension. The coordinate must hold dates. A numeric coordinate, a `noleap`, `all_leap` or `360_day` calendar, a variable without the dimension, or the same name as `bandDim` is refused with a `Fix:`. Raster mode only. |
 | `bbox` | — | Raster mode: cut each grid to this area on read, `"minx,miny,maxx,maxy"`. The cut snaps outward to whole pixels. A variable whose grid misses the area gives no row. Vector mode refuses it. |
 | `bboxCrs` | the grid's CRS | The CRS of `bbox`, for example `"EPSG:4326"`. |
 | `filterRegex` | `".*"` | When loading a directory, keep files whose full path matches. |
@@ -99,8 +101,11 @@ Register the `*_gbx` DataSources once per session:
 
 The output is the standard `(source, tile)` schema — see
 [Tile Structure](../api/tile-structure). Only regular lat/lon or projected
-(CF `grid_mapping`) grids are accepted in raster mode; a curvilinear/swath
-variable raises an error steering you to `mode=vector`.
+(CF `grid_mapping`) grids are accepted in raster mode. A grid with no CRS raises an error that says how to add one.
+
+A file, group or variable with no regular grid gives no rows in raster mode, and the reader logs nothing about it. This covers a curvilinear/swath variable: read it with `mode=vector`. A variable is a grid when it sits on 1-D latitude and longitude (or projected x and y) coordinates.
+A folder of mixed files therefore reads without error: the files with no grid are skipped.
+For an HDF5 file, set `group` to the group that holds the dataset. A plain HDF5 file with no coordinates gives no rows until you add them, for example with xarray (see the [HDF5 driver row](../gdal-drivers/raster#raster-hdf5)).
 
 The tile is the standard tile, so every `gbx_rst_*` function takes it directly. Its `raster` holds the GeoTIFF bytes; `path` and `window` are `NULL`.
 
@@ -127,71 +132,66 @@ Climate reanalysis, forecast, and model-output files commonly have a
 variable and takes the first (index 0) slice of every non-spatial leading
 dimension. It logs a warning for any dimension with more than one slice.
 
-**`dimIndex`** selects a specific slice without expanding the result set:
+The examples below read a small real forecast from the sample data bundle, `global/ecmwf-forecast/forecast_cut.nc`. It holds nine time steps, three hours apart, over 0 to 10 degrees east and 45 to 55 degrees north. With your own file, pass its path in place of `path`. `t2m` has the dimensions `(time, latitude, longitude)`.
 
-```python
-# Read the slice at time index 2 and level index 1 (one row).
-df = (
-    spark.read.format("netcdf_gbx")
-    .option("variable", "temp")
-    .option("dimIndex", "time=2,level=1")
-    .load("/Volumes/main/geobrix_samples/netcdf/era5_sample.nc")
-)
-df.show()
-```
+Source: ECMWF open data, licensed under CC BY 4.0. The file carries this licence in its `license` attribute.
+
+<CodeFromTest code={netcdfExamples} language="python" functionName="MULTI_DIM_SETUP"
+  source="docs/tests/python/readers/netcdf_gbx_read_examples.py"
+  testFile="docs/tests/python/readers/test_netcdf_gbx_read_examples.py" />
+
+**`dimIndex`** selects a specific slice without expanding the result set. Pin several dimensions with `"time=2,level=1"`:
+
+<CodeFromTest code={netcdfExamples} language="python" functionName="READ_DIM_INDEX"
+  source="docs/tests/python/readers/netcdf_gbx_read_examples.py"
+  testFile="docs/tests/python/readers/test_netcdf_gbx_read_examples.py" />
 
 **`fanout`** expands one or more dimensions across all their indices, emitting
-one `(source, tile)` row per combination:
+one `(source, tile)` row per combination. Name several dimensions with `"time,level"`: a file with 3 times and 4 levels gives 12 rows.
 
-```python
-# Emit one row per (time, level) combination — 3 times × 4 levels = 12 rows.
-df = (
-    spark.read.format("netcdf_gbx")
-    .option("variable", "temp")
-    .option("fanout", "time,level")
-    .load("/Volumes/main/geobrix_samples/netcdf/era5_sample.nc")
-)
-df.show()
-```
+<CodeFromTest code={netcdfExamples} language="python" functionName="READ_FANOUT"
+  source="docs/tests/python/readers/netcdf_gbx_read_examples.py"
+  testFile="docs/tests/python/readers/test_netcdf_gbx_read_examples.py" />
 
 Both options can be combined: `fanout` expands the listed dims while `dimIndex`
 pins any remaining leading dims. A dim in both options raises a `ValueError`.
 
 The `source` column for a specific slice includes a bracketed suffix,
 `NETCDF:"path":var[level=1,time=2]`, so each row is uniquely identifiable. The
-tile `metadata` map carries a `sliceDims` key (e.g. `"level=1,time=2"`) and, for
-dims that have coordinate values, a `sliceCoord_<dim>` key with the coordinate
-value as a string.
+tile `metadata` map carries a `sliceDims` key (e.g. `"level=1,time=2"`). A dim that has
+coordinate values also gets a `sliceCoord_<dim>` key with the coordinate
+value as a string. A date coordinate is ISO 8601 UTC text, such as
+`2026-06-01T12:00:00Z`, with `.ffffff` before the `Z` when there is a fraction of a second.
+
+### Time as a column (`timeDim`) {#time-dim}
+
+_Since:_ `timeDim` **v0.6.2**
+
+`timeDim` names the time dimension and adds a `time` TIMESTAMP column. Each tile holds one step, so its `time` is that step's instant in UTC.
+The column is the same in any session time zone. The time coordinate must hold dates, so it needs CF units such as `hours since 2026-06-01`.
+The example reads the forecast file above. Its time steps are the nine rows:
+
+<CodeFromTest code={seriesEx} language="python" functionName="netcdf_time_dim" outputConstant="netcdf_time_dim_output"
+  source="docs/tests/python/formats/tile_series_examples.py"
+  testFile="docs/tests/python/formats/test_tile_series_examples.py" />
+
+`dimIndex` pins `timeDim` to one step (one row). The `standard`, `gregorian`, `proleptic_gregorian` and `julian` calendars convert to the UTC instant, and `sliceCoord_<dim>` holds that instant.
+A model calendar with no real instant (`noleap`, `all_leap`, `360_day`) cannot give a TIMESTAMP.
+Read it without `timeDim`: `sliceCoord_<dim>` keeps the model date as text with no `Z`, because it is not an instant.
+
+The `time` column feeds `time_col` of a [tile table](../writers/tile-tables) directly. Render each step, write the frame, and export a [tile series](../writers/tile-series#cubes).
 
 ### Multi-band stacking (`bandDim`)
 
 `bandDim` stacks a leading dimension's slices as bands in one tile. Use it for
 per-pixel cross-slice math (e.g. anomaly detection, temporal differencing)
-that needs all time steps in a single raster.
+that needs all time steps in a single raster. The example stacks the nine steps over an area:
 
-```python
-# Stack all 3 time slices as bands in one tile.
-df = (
-    spark.read.format("netcdf_gbx")
-    .option("variable", "temp")
-    .option("bandDim", "time")
-    .load("/Volumes/main/geobrix_samples/netcdf/era5_sample.nc")
-)
-df.show()
-```
+<CodeFromTest code={netcdfExamples} language="python" functionName="READ_BAND_DIM"
+  source="docs/tests/python/readers/netcdf_gbx_read_examples.py"
+  testFile="docs/tests/python/readers/test_netcdf_gbx_read_examples.py" />
 
-`bandDim` composes with `dimIndex` and `fanout` on **distinct** dimensions:
-
-```python
-# One 3-band tile per level (time stacked as bands, level fanned out).
-df = (
-    spark.read.format("netcdf_gbx")
-    .option("variable", "temp")
-    .option("bandDim", "time")
-    .option("fanout", "level")
-    .load("/Volumes/main/geobrix_samples/netcdf/era5_sample.nc")
-)
-```
+`bandDim` composes with `dimIndex` and `fanout` on **distinct** dimensions. For a file with `time` and `level`, `bandDim="time"` with `fanout="level"` gives one multi-band tile per level.
 
 **Band provenance** is recorded in the tile metadata: `bandDim` (the stacked
 dimension name), `bandCoords` (comma-separated coordinate values for each

@@ -137,7 +137,7 @@ def test_the_geometry_inputs_of_the_manifest_are_found():
         assert twin in names, twin
         assert any(p.geometry for p in MAN.functions[twin].params), twin
     assert (
-        len(names) == 59
+        len(names) == 60
     )  # the survey's count: a function that takes a geometry and is missed here is missed everywhere
 
 

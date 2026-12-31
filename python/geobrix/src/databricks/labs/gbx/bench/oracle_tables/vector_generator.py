@@ -19,12 +19,13 @@ from shapely.geometry import LineString, Point, Polygon
 from databricks.labs.gbx.bench.oracle_tables import _tin_rows as R
 from databricks.labs.gbx.bench.oracles import Case
 
-TRI, EBB, EGM, PYR, SUB = (
+TRI, EBB, EGM, PYR, SUB, GJP = (
     "gbx_st_triangulate",
     "gbx_st_interpolateelevationbbox",
     "gbx_st_interpolateelevationgeom",
     "gbx_st_asmvt_pyramid",
     "gbx_st_subdivide",
+    "gbx_st_asgeojson_pyramid",
 )
 
 
@@ -741,4 +742,28 @@ VECTOR_GENERATOR = (
     Case("pyramid_null_zoom", PYR, (PYR_POINT, ATTRS, None, 1), "no_rows"),
     Case("pyramid_zoom_order", PYR, (PYR_POINT, ATTRS, 2, 1), "raises", "max_z"),
     Case("pyramid_zoom_over_max", PYR, (PYR_POINT, ATTRS, 0, 21), "raises", "21"),
+    # ------------------------------------------------------------------------------------------ GeoJSON pyramid
+    Case(
+        "geojson_pyramid_point_z0_1",
+        GJP,
+        (PYR_POINT, ATTRS, 0, 1),
+        "geojson_tiles",
+        {
+            "tiles": PYR_TILES,
+            "props": {"name": "a", "id": 7},
+            "coords": {0: [100.0, 45.0], 1: [100.0, 45.0]},
+        },
+    ),
+    Case(
+        "geojson_pyramid_zoom_cap", GJP, (PYR_POINT, ATTRS, 0, 21), "raises", "MAX_ZOOM"
+    ),
+    Case("geojson_pyramid_null_geom", GJP, (None, ATTRS, 0, 1), "no_rows"),
+    Case("geojson_pyramid_null_zoom", GJP, (PYR_POINT, ATTRS, None, 1), "no_rows"),
+    Case(
+        "geojson_pyramid_zoom_order",
+        GJP,
+        (PYR_POINT, ATTRS, 2, 1),
+        "raises",
+        "max_z",
+    ),
 )

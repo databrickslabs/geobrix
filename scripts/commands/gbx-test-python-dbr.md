@@ -50,6 +50,9 @@ gbx:test:python-dbr --serverless --wheel <env6 wheel> --profile oauth-fe --path 
 | `--serverless` | Run on Serverless (environment `--env-version`, default 6) with `--wheel`. |
 | `--env-version N` | Serverless environment version (default 6). |
 | `--jar VOLPATH` | With `--new-cluster`: the GeoBrix JAR on a Volume, installed as a cluster library. Without it a classic run has no JVM level, and the forced JVM forms skip. Refused with `--cluster-id` or `--serverless`. |
+| `--extras CSV` | With `--serverless`: the geobrix extras to install. Default: the runner's `stac,vizx`. Pass `zarr,vizx` for a test that needs obstore. Refused without `--serverless`. |
+| `--extra-deps CSV` | With `--serverless`: more pip requirements, added after `pytest`, which is always installed. Refused without `--serverless`. |
+| `--spark-conf KEY=VALUE` | With `--new-cluster`: a Spark config set on the cluster before its first session. Repeatable. Refused without `--new-cluster`. |
 | `--wheel VOLPATH` | The geobrix env wheel on a Volume (for `--new-cluster` and `--serverless`). |
 | `--ws-dir WSPATH` | Workspace folder of the generated notebook (one per run when runs overlap). |
 | `--run-name LABEL` | Label added to the job run's name (`gbx-nb:gbx_dbr_docs_tests [LABEL]`), so overlapping runs can be told apart in the Jobs UI. |

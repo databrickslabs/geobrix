@@ -509,7 +509,7 @@ PG_SEQUENCES = ["saved_aoi_id_seq", "annotation_id_seq"]
 # tables; a test keeps this equal to it). Synced name -> (the Delta table, its primary key). A table the workspace does not have is not synced.
 LAKEBASE_TILE_KEYS = ("tileset", "tile_id")
 LAKEBASE_TILE_SOURCES = {
-    f"{t}_sync": {"source": t, "keys": ["tileset", "year", "tile_id"] if t == "scale_tiles_timelapse" else list(LAKEBASE_TILE_KEYS)}
+    f"{t}_sync": {"source": t, "keys": ["tileset", "vintage", "tile_id"] if t == "scale_tiles_timelapse" else list(LAKEBASE_TILE_KEYS)}
     for t in ("tiles_mvt", "tiles_png", "tiles_webp", "tiles_terrain", "scale_tiles_mvt", "scale_tiles_png", "scale_tiles_terrain", "scale_tiles_naip", "scale_tiles_timelapse")
 }
 PG_READ_IF_PRESENT = ["scale_screening_sync", *LAKEBASE_TILE_SOURCES]

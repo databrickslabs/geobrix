@@ -68,6 +68,28 @@ def l4_source(fn) -> Optional[Tuple[str, tuple]]:
     return body, in_dependency_order(l4.get("sql_helpers", ()))
 
 
+# The pair a function created under a fixed time zone is wrapped in: ``SET TIME ZONE '<zone>'``, the CREATE, then the restore.
+# The restore text is what a dry run shows (the default zone); the installer replaces it with the zone the session held before.
+SET_ZONE_PREFIX = "SET TIME ZONE "
+ZONE_RESTORE = "SET TIME ZONE LOCAL"
+
+
+def set_zone_statement(zone: str) -> str:
+    """``SET TIME ZONE '<zone>'``. A zone is a region id or an offset: a quote or backslash in it is refused."""
+    if re.search(r"['\\\x00-\x1f]", zone):
+        raise ValueError(
+            f"time zone {zone!r} has a quote, backslash or control character. Fix: use a region id such as UTC or an offset such as +01:00."
+        )
+    return f"{SET_ZONE_PREFIX}'{zone}'"
+
+
+def creation_zone(fn) -> Optional[str]:
+    """The time zone the UC function of ``fn`` is created under: its L0 ``session_zone``, where its SQL body is the L0 body."""
+    if fn.levels.get("L4", {}).get("sql") != SQL_FROM_L0:
+        return None
+    return (fn.levels.get("L0") or {}).get("session_zone")
+
+
 def l0_source(fn) -> Optional[Tuple[str, tuple]]:
     """``(body, helpers)`` of the session's SQL kernel, or None when the row has no L0."""
     l0 = fn.levels.get("L0")

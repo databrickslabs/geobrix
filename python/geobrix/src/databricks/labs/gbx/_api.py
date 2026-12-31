@@ -196,7 +196,7 @@ def _arg(value: Any, param):
             return F.lit(None)
         return F.lit(None).cast(sql_type(param.session[0]))
     if isinstance(value, str):
-        return F.lit(value) if param.py == "lit" else F.col(value)
+        return F.lit(value) if param.py in ("lit", "attrs_json") else F.col(value)
     return F.lit(value)
 
 
@@ -210,6 +210,40 @@ def _check_str_only(sql_name: str, param, value: Any) -> None:
             f"{sql_name}: {param.name} must be a Python str, not a Column. "
             f"Fix: pass the function's source as a Python string, not a column."
         )
+
+
+# ``to_json`` options that pin the time formats: microseconds kept, the offset (or none) written out. The offset form
+# ``XXXXX`` also writes the seconds of an old zone offset, which ``XXX`` would drop.
+_JSON_TIME_FORMATS = {
+    "timestampFormat": "yyyy-MM-dd'T'HH:mm:ss.SSSSSSXXXXX",
+    "timestampNTZFormat": "yyyy-MM-dd'T'HH:mm:ss.SSSSSS",
+}
+
+
+def _attrs_json(attrs):
+    """``to_json(attrs)`` with the time formats pinned (what an ``attrs_json`` argument carries)."""
+    from pyspark.sql import functions as F
+
+    return F.to_json(attrs, _JSON_TIME_FORMATS)
+
+
+def _wall_clock(col):
+    """``col`` as the TIMESTAMP_NTZ a ``wall`` parameter reads: a TIMESTAMP as the UTC wall clock of its instant (the
+    same in every session time zone, the two instants of a repeated hour apart), anything else (TIMESTAMP_NTZ, DATE,
+    text) cast to a TIMESTAMP_NTZ as it stands. The type of ``col`` picks, so the call needs no knowledge of it. The
+    TIMESTAMP branch uses ``try_cast`` (the identity on a TIMESTAMP), so for any other type it can never raise, even
+    under ANSI on a constant text the optimizer folds; the TIMESTAMP_NTZ cast gives the refusal of a bad text.
+    """
+    from pyspark.sql import functions as F
+
+    utc_wall = F.timestamp_add(
+        "MICROSECOND",
+        F.unix_micros(col.try_cast("timestamp")),
+        F.expr("TIMESTAMP_NTZ'1970-01-01 00:00:00'"),
+    )
+    return F.when(
+        F.call_function("typeof", col) == F.lit("timestamp"), utc_wall
+    ).otherwise(col.cast("timestamp_ntz"))
 
 
 def _columns(fn, values, fill_all: bool):
@@ -226,15 +260,20 @@ def _columns(fn, values, fill_all: bool):
         )
     vals = list(values) + [None] * (fn.max_args - len(values))
     set_at = [i for i, v in enumerate(vals) if v is not None]
-    last = fn.max_args - 1 if fill_all else max(set_at + [fn.min_args - 1])
+    typed = [i for i, p in enumerate(fn.params) if p.py == "attrs_json"]
+    last = fn.max_args - 1 if fill_all else max(set_at + typed + [fn.min_args - 1])
     cols = []
     for i in range(last + 1):
         p, v = fn.params[i], vals[i]
-        if v is None and i >= fn.min_args:
+        if v is None and p.py == "attrs_json":
+            # the Python API knows the column, so it sends the JSON text that makes a TIMESTAMP exact
+            cols.append(_attrs_json(cols[[q.name for q in fn.params].index("attrs")]))
+        elif v is None and i >= fn.min_args:
             cols.append(F.expr(f"CAST({p.default} AS {sql_type(p.session[0])})"))
         else:
             _check_str_only(fn.sql_name, p, v)
-            cols.append(_arg(v, p))
+            col = _arg(v, p)
+            cols.append(_wall_clock(col) if p.py == "wall" else col)
     return cols
 
 
@@ -242,9 +281,30 @@ def call(sql_name: str, *values):
     """The Column for ``sql_name(values...)``, the name registered in the active session first."""
     from pyspark.sql import functions as F
 
-    cols = _columns(_fn(sql_name), values, fill_all=False)
-    ensure(_active(), sql_name)
+    fn = _fn(sql_name)
+    spark = _active()
+    direct = _direct_udf(spark, fn)
+    if direct is not None:
+        return direct(*_columns(fn, values, fill_all=True))
+    cols = _columns(fn, values, fill_all=False)
+    ensure(spark, sql_name)
     return F.call_function(sql_name, *cols)
+
+
+def _direct_udf(spark, fn):
+    """The UDF a row names as ``direct`` (an L3 key) when ``spark`` cannot create SQL functions, else None.
+
+    A session with no SQL functions (Spark Connect on Serverless) has no name to call, so such a row's Python API calls
+    its UDF itself, every argument passed. The row's ``wall`` parameters are normalised before the call, so the UDF
+    sees a TIMESTAMP_NTZ whatever the column was and the result does not depend on the UDF's own reading of a TIMESTAMP.
+    """
+    ref = (fn.levels.get("L3") or {}).get("direct")
+    if ref is None:
+        return None
+    from databricks.labs.gbx import manifest
+    from databricks.labs.gbx.manager import capabilities
+
+    return None if capabilities._sql_functions(spark) else manifest.resolve_ref(ref)
 
 
 def forced(virtualize_dir, virtualize_prefix, materialize) -> bool:

@@ -45,3 +45,8 @@ pyspark>=4.0.0
 # pillow and certifi in place.
 pillow>=13.0.0
 certifi>=2026.10.19
+
+# pyarrow comes through pyspark and the vizx / zarr extras. This pin keeps a regenerated lock at the security-patched
+# release (GHSA-9v8h-qqgm-4m35, pyarrow < 26.0.1). CI-only: the declared floor in pyproject.toml is unchanged, and pip leaves
+# the runtime's own pyarrow in place.
+pyarrow==26.0.1

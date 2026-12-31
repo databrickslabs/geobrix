@@ -264,6 +264,7 @@ Python names are relative to the `databricks.labs.gbx` package. For example,
 | `gbx_rst_worldtorastercoordx` | 0.6.0 or earlier | ✓ | ✓ | `rasterx.functions.rst_worldtorastercoordx` |  |
 | `gbx_rst_worldtorastercoordy` | 0.6.0 or earlier | ✓ | ✓ | `rasterx.functions.rst_worldtorastercoordy` | ✓ |
 | `gbx_rst_xyzpyramid` | 0.6.0 or earlier | ✓ | ✓ | `rasterx.functions.rst_xyzpyramid` |  |
+| `gbx_st_asgeojson_pyramid` | 0.6.2 | ✓ | ✓ | `vectorx.functions.st_asgeojson_pyramid` |  |
 | `gbx_st_asmvt` | 0.6.0 or earlier | ✓ |  | `vectorx.functions.st_asmvt` |  |
 | `gbx_st_asmvt_array` | 0.6.0 or earlier | ✓ | ✓ | `vectorx.functions.st_asmvt_array` |  |
 | `gbx_st_asmvt_pyramid` | 0.6.0 or earlier | ✓ | ✓ | `vectorx.functions.st_asmvt_pyramid` |  |
@@ -291,9 +292,20 @@ Python names are relative to the `databricks.labs.gbx` package. For example,
 | `gbx_st_wrapx` | 0.6.0 or earlier | ✓ | ✓ | `vectorx.functions.st_wrapx` |  |
 | `gbx_tile_id` | 0.6.1 | ✓ | ✓ | `tiles.functions.tile_id` |  |
 | `gbx_tile_zxy` | 0.6.1 | ✓ | ✓ | `tiles.functions.tile_zxy` |  |
+| `gbx_tiles_time_token` | 0.6.2 | ✓ | ✓ | `tiles.functions.tiles_time_token` |  |
 
 † On Databricks SQL 2026.49 and later, the Unity Catalog function is refused for a FILE column, managed or external, with `FILE_ACCESS_IN_CATALOG_OBJECT`. Use a SQL warehouse pinned to Databricks SQL 2026.48, or read the pixels in a notebook or a job. See [Limitations](../limitations#file-contents-in-unity-catalog-functions).
 {/* END GENERATED functions */}
+
+### Serverless exceptions
+
+Serverless cannot create SQL functions, so a function whose Python level needs one has fewer surfaces there. `gbx_tiles_time_token` is the one such function.
+
+- `tiles.functions.tiles_time_token` runs on Serverless.
+- The Unity Catalog function serves SQL on Serverless once `gbx.uc.install` has created it.
+- On Serverless the session name `gbx_tiles_time_token` is registered where the runtime has Arrow UDFs (Spark 4.1 and later).
+- Elsewhere on Serverless the session name is not registered, and `register` says why.
+- On classic compute the session name registers through the SQL kernel, as any SQL function does.
 
 ## Readers and writers
 

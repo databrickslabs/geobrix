@@ -21,6 +21,8 @@ Each statement runs `--repeat` times and every wall time is recorded; the value 
 - `--log <path>` — tee output to `test-logs/<path>`
 - `--help, -h` — show help
 
+**Session time zone:** a statement that opens with `/* gbx:session-zone <zone> */` runs in a session of that time zone. The Statement API has no session zone, so the runner uses the SQL connector (`databricks-sql-connector`, added by `gbx_python_with_sdk`) for that statement alone. Such a statement is never batched.
+
 **Interpreter:** the workspace launcher needs `databricks-sdk` and Python 3.11+, chosen by `gbx_python_with_sdk` in `common.sh` (see `gbx:data:stage-jar`). `GBX_PYRX_VENV=<dir>` moves the venv.
 
 **Example:**

@@ -9,7 +9,7 @@ import re
 import threading
 import warnings
 import weakref
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from databricks.labs.gbx import __version__
@@ -41,6 +41,9 @@ class Capabilities:
     jvm_gdal: str = (
         ""  # the GDAL release the JVM loaded ("" when not probed or not loadable)
     )
+    # `has(spark, "arrow_scalar_udf")`: the session runs an Arrow scalar UDF, which sees a TIMESTAMP with its zone, so a
+    # row whose light UDF needs that can stand without a SQL wrapper (`levels.needs_sql_function`)
+    arrow_scalar_udf: bool = False
 
 
 def is_connect(spark) -> bool:
@@ -261,6 +264,12 @@ def forget(spark) -> None:
 
 
 def _detect_uncached(spark, need_jvm: bool) -> Capabilities:
+    caps = _detect_levels(spark, need_jvm)
+    # the server decides (a 4.1+ client on an older server has no Arrow UDF there); one decision per session
+    return replace(caps, arrow_scalar_udf=has(spark, "arrow_scalar_udf"))
+
+
+def _detect_levels(spark, need_jvm: bool) -> Capabilities:
     _runtime_guard()
     connect = is_connect(spark)  # no JVM access before this line
     serverless = connect and is_serverless()

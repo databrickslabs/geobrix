@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Generate the four Helios notebook conceptual diagrams.
+"""Generate the five Helios notebook conceptual diagrams.
 
-One SVG per notebook (01–04). Each is a four-stage data→tile→PMTiles→view
+One SVG per notebook (01–05). Each is a four-stage data→tile→PMTiles→view
 pipeline diagram with a custom hero glyph per stage and a footer of GeoBrix /
 Databricks function chips that the notebook actually uses.
 
 Re-render after editing this script:
 
     python3 resources/images/generators/helios.py
-    for n in 01 02 03 04; do
+    for n in 01 02 03 04 05; do
       # window-size is wider/taller than the SVG to absorb Chrome's default
       # body margin; the bbox-trim step below crops it back to SVG bounds.
       "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \\
@@ -21,7 +21,7 @@ Re-render after editing this script:
       [Image.open(p).convert('RGB').crop(ImageChops.difference( \\
         Image.open(p).convert('RGB'), \\
         Image.new('RGB', Image.open(p).size, (255,255,255))).getbbox()).save(p) \\
-       for p in [f'resources/images/diagrams/helios/helios-{n}.png' for n in ('01','02','03','04')]]"
+       for p in [f'resources/images/diagrams/helios/helios-{n}.png' for n in ('01','02','03','04','05')]]"
 """
 import math
 import os
@@ -44,6 +44,7 @@ THEMES = {
     2: {"accent": "#E04E2A", "tint": "#FCE9E2"},   # orange — raster basemap
     3: {"accent": "#0F8E8B", "tint": "#D5ECEC"},   # teal   — analytical core
     4: {"accent": "#6B4FA0", "tint": "#EDE8F5"},   # violet — distributed sharding
+    5: {"accent": "#B5651D", "tint": "#F7E9DA"},   # copper — tile tables at county scale
 }
 
 # --- Layout -------------------------------------------------------------------
@@ -730,6 +731,125 @@ def g_hillshade_relief(cx, cy, color, tint):
     return "".join(out)
 
 
+def g_tile_table(cx, cy, color, tint):
+    """A table of tile rows with an aerial thumbnail in each row — a tile table glyph."""
+    out = []
+    w, h = 150, 128
+    x0, y0 = cx - w / 2, cy - h / 2
+    out.append(
+        f'<rect x="{x0}" y="{y0}" rx="8" ry="8" width="{w}" height="{h}" '
+        f'fill="#FFFFFF" stroke="{color}" stroke-width="2.2"/>'
+        f'<rect x="{x0}" y="{y0}" rx="8" ry="8" width="{w}" height="24" fill="{color}"/>'
+        f'<rect x="{x0}" y="{y0 + 14}" width="{w}" height="10" fill="{color}"/>'
+    )
+    for label, lx in (("z", 14), ("x", 38), ("y", 68), ("tile", 114)):
+        out.append(
+            f'<text x="{x0 + lx}" y="{y0 + 16}" text-anchor="middle" '
+            f'font-family="ui-monospace, Menlo, monospace" font-size="10" '
+            f'font-weight="800" fill="#FFFFFF">{label}</text>'
+        )
+    swatch = ["#7DB87D", "#BFAA8E", "#B0B8C4", "#7BA8D4", "#8DC48D", "#A89068"]
+    for i in range(4):
+        ry = y0 + 32 + i * 23
+        out.append(
+            f'<line x1="{x0 + 6}" y1="{ry + 21}" x2="{x0 + w - 6}" y2="{ry + 21}" '
+            f'stroke="{color}" stroke-opacity="0.2" stroke-width="1"/>'
+        )
+        for lx, txt in ((14, "18"), (38, f"{5230 + i}"), (68, f"{12660 + i}")):
+            out.append(
+                f'<text x="{x0 + lx}" y="{ry + 14}" text-anchor="middle" '
+                f'font-family="ui-monospace, Menlo, monospace" font-size="9" '
+                f'fill="{color}">{txt}</text>'
+            )
+        for j in range(3):
+            out.append(
+                f'<rect x="{x0 + 96 + j * 15}" y="{ry + 4}" width="14" height="14" '
+                f'fill="{swatch[(i + j * 2) % 6]}" fill-opacity="0.9"/>'
+            )
+    return "".join(out)
+
+
+def g_overview_pyramid(cx, cy, color, tint):
+    """Zoom levels narrowing from z18 at the base to z10 at the top — overviews glyph."""
+    out = []
+    levels = [("z10", 40), ("z13", 76), ("z16", 112), ("z18", 148)]
+    h_each = 26
+    top = cy - len(levels) * h_each / 2 - 4
+    for i, (label, w) in enumerate(levels):
+        y = top + i * (h_each + 4)
+        out.append(
+            f'<rect x="{cx - w / 2}" y="{y}" rx="4" ry="4" width="{w}" height="{h_each}" '
+            f'fill="{tint}" fill-opacity="{0.55 + i * 0.15:.2f}" stroke="{color}" stroke-width="1.8"/>'
+            f'<text x="{cx}" y="{y + h_each / 2 + 4}" text-anchor="middle" '
+            f'font-family="ui-monospace, Menlo, monospace" font-size="11" '
+            f'font-weight="700" fill="{color}">{label}</text>'
+        )
+    out.append(
+        f'<text x="{cx}" y="{top + len(levels) * (h_each + 4) + 12}" text-anchor="middle" '
+        f'font-family="ui-monospace, Menlo, monospace" font-size="10" '
+        f'font-weight="700" fill="{color}">4 children → 1 parent</text>'
+    )
+    return "".join(out)
+
+
+def g_folder_and_archive(cx, cy, color, tint):
+    """A folder of tile files beside one archive file — the two exports."""
+    out = []
+    fx, fy, fw, fh = cx - 78, cy - 36, 74, 62
+    out.append(
+        f'<path d="M {fx} {fy} H {fx + 26} L {fx + 32} {fy - 10} H {fx + fw} V {fy + fh} '
+        f'H {fx} Z" fill="{tint}" stroke="{color}" stroke-width="2" stroke-linejoin="round"/>'
+    )
+    for i, name in enumerate(("18/", "17/", "...")):
+        out.append(
+            f'<text x="{fx + 10}" y="{fy + 20 + i * 14}" '
+            f'font-family="ui-monospace, Menlo, monospace" font-size="10" '
+            f'font-weight="700" fill="{color}">{name}</text>'
+        )
+    ax, ay, aw, ah = cx + 6, cy - 44, 70, 84
+    out.append(
+        f'<rect x="{ax}" y="{ay}" rx="6" ry="6" width="{aw}" height="{ah}" '
+        f'fill="#FFFFFF" stroke="{color}" stroke-width="2"/>'
+        f'<rect x="{ax}" y="{ay}" rx="6" ry="6" width="{aw}" height="20" fill="{color}"/>'
+        f'<rect x="{ax}" y="{ay + 10}" width="{aw}" height="10" fill="{color}"/>'
+        f'<text x="{ax + aw / 2}" y="{ay + 14}" text-anchor="middle" '
+        f'font-family="Inter, sans-serif" font-size="10" font-weight="800" fill="#FFFFFF">.pmtiles</text>'
+    )
+    for i in range(4):
+        out.append(
+            f'<line x1="{ax + 8}" y1="{ay + 34 + i * 11}" x2="{ax + aw - 8}" y2="{ay + 34 + i * 11}" '
+            f'stroke="{color}" stroke-opacity="0.4" stroke-width="1.4"/>'
+        )
+    return "".join(out)
+
+
+def g_parent_tile(cx, cy, color, tint):
+    """Four child tiles merging into one parent tile — the warehouse check glyph."""
+    out = []
+    s, gap = 40, 4
+    x0, y0 = cx - s - gap / 2, cy - s - gap / 2 - 22
+    shades = ["#7DB87D", "#BFAA8E", "#B0B8C4", "#8DC48D"]
+    for i in range(4):
+        out.append(
+            f'<rect x="{x0 + (i % 2) * (s + gap)}" y="{y0 + (i // 2) * (s + gap)}" '
+            f'width="{s}" height="{s}" fill="{shades[i]}" fill-opacity="0.9" '
+            f'stroke="{color}" stroke-width="1.6"/>'
+        )
+    ay = y0 + 2 * s + gap + 6
+    out.append(
+        f'<line x1="{cx}" y1="{ay}" x2="{cx}" y2="{ay + 16}" stroke="{color}" stroke-width="2.5" stroke-linecap="round"/>'
+        f'<polygon points="{cx},{ay + 24} {cx - 7},{ay + 14} {cx + 7},{ay + 14}" fill="{color}"/>'
+    )
+    py = ay + 28
+    out.append(
+        f'<rect x="{cx - 28}" y="{py}" width="56" height="40" rx="3" fill="{tint}" '
+        f'stroke="{color}" stroke-width="2"/>'
+        f'<text x="{cx}" y="{py + 25}" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" '
+        f'font-size="11" font-weight="800" fill="{color}">parent</text>'
+    )
+    return "".join(out)
+
+
 # --- Stage container ----------------------------------------------------------
 
 @dataclass
@@ -815,7 +935,7 @@ def render_header(num, title, subtitle, accent):
     out.append(text(tx, by + 28, title, size=28, weight=800, fill=C_INK))
     out.append(text(tx, by + 54, subtitle, size=14, fill=C_MUTED))
     # Series pill (top-right)
-    pill_text = f"Helios Series  ·  Notebook {num} of 4"
+    pill_text = f"Helios Series  ·  Notebook {num} of {len(NOTEBOOKS)}"
     pw = int(len(pill_text) * 6.6) + 24
     out.append(
         f'<rect x="{CANVAS_W - PAD - pw}" y="{PAD + 12}" rx="13" ry="13" '
@@ -952,6 +1072,32 @@ NOTEBOOKS = {
             "pmtiles_info", "plot_pmtiles",
         ],
     },
+    5: {
+        "title": "Tile Tables at County Scale",
+        "subtitle": "NAIP z18 tiles → tile table → overviews → XYZ folder + PMTiles → parent tile on a SQL warehouse",
+        "stages": [
+            Stage(title="z18 tile table",
+                  subtitle="The pmtiles_gbx raster reader renders NAIP imagery into WebP tiles; gbx_tiles_write keeps them as table rows",
+                  glyph=g_tile_table,
+                  chip_text="gbx_tiles_write"),
+            Stage(title="Overviews z17 to z10",
+                  subtitle="Each coarser zoom averages four children, so the imagery is read once; a second call skips",
+                  glyph=g_overview_pyramid,
+                  chip_text="gbx_tiles_build_overviews"),
+            Stage(title="Folder and PMTiles",
+                  subtitle="One table writes an XYZ folder for static hosts and one PMTiles archive for range reads",
+                  glyph=g_folder_and_archive,
+                  chip_text="gbx_tiles_to_folder"),
+            Stage(title="Parent on a warehouse",
+                  subtitle="The Unity Catalog function builds a parent tile that equals the one stored in the table",
+                  glyph=g_parent_tile,
+                  chip_text="gbx_rst_tileparent"),
+        ],
+        "footer_chips": [
+            "gbx_tiles_write", "gbx_tiles_build_overviews",
+            "gbx_tiles_to_folder", "gbx_tiles_to_pmtiles", "gbx_rst_tileparent",
+        ],
+    },
 }
 
 # --- Main render --------------------------------------------------------------
@@ -1009,7 +1155,7 @@ def render_notebook(num):
 
 if __name__ == "__main__":
     here = os.path.dirname(os.path.abspath(__file__))
-    for num in (1, 2, 3, 4):
+    for num in sorted(NOTEBOOKS):
         out = os.path.join(here, "..", "diagrams", "helios", f"helios-{num:02d}.svg")
         with open(out, "w") as f:
             f.write(render_notebook(num))

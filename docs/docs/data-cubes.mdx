@@ -1,0 +1,43 @@
+---
+sidebar_position: 3
+title: Data Cubes
+---
+
+# Data Cubes
+
+GeoBrix makes Zarr a governed data cube on Databricks: transactional, versioned, queryable from SQL, and ready for web maps.
+
+A data cube is an array with more than two dimensions, such as `time` by `latitude` by `longitude` for a weather variable. Weather, climate and ocean data arrive as cubes. A GeoBrix cube is a [Zarr](https://zarr.dev) store, or a NetCDF file you read into tiles. Zarr is the lens: the way a cube is stored, versioned and read.
+
+## What a cube is in GeoBrix
+
+- **A Zarr store** holds the cube as chunks. GeoBrix registers a store in place, writes it all-or-nothing, and keeps every version readable. A store is a table of versions, so SQL can query it. See [Zarr Stores](./api/zarr-stores).
+- **Tiles** are how a cube meets the rest of GeoBrix. Each position along the non-spatial dimensions makes a tile, so every `rst_*` function applies to a cube without converting it to GeoTIFF.
+- **Time is a column.** The reader labels each tile with its instant in UTC. A table of those tiles keys on that column, and a query selects a step like any other row.
+
+## Read a cube
+
+| Reader | Reads | Time as a column |
+|---|---|---|
+| [`zarr_gbx`](./readers/zarr) | A Zarr store, a cut of one, or the manifest table of a managed store | `sliceCoord_<dim>` holds the label as ISO 8601 UTC text. [Cast it to a TIMESTAMP](./readers/zarr#time-as-a-column) |
+| [`netcdf_gbx`](./readers/netcdf) | A NetCDF file, one tile for each variable and step | `timeDim` adds a TIMESTAMP column. See [time as a column](./readers/netcdf#time-dim) |
+
+To get a real weather store to try, cut a time and area of public ERA5 data with the [ERA5 downloader](./sample-data/arco-era5-downloader).
+
+## Show a cube on a web map
+
+A tile series is the map view of a cube. Render each step of the cube as web tiles, write one tile table keyed by time, and export every step in one job. The result is one PMTiles archive or one folder for each step, and a root file that lists them. A web map swaps the step as a slider moves.
+
+- [Tile series](./writers/tile-series) shows the layout, the write, the rolling window and the clients.
+- [Tile tables](./writers/tile-tables) explains the Delta table that holds the tiles, with its versions and its per-step overviews.
+- [`pmtiles_series_layer`](./api/vizx-pmtiles#pmtiles_series_layer) draws a series with a slider in a notebook.
+
+## Where to go next
+
+| You want to | Go to |
+|---|---|
+| Learn the Zarr model, from stores to versions | [Zarr Stores](./api/zarr-stores) |
+| Look up a Zarr function | [Zarr Function Reference](./api/zarr-functions) |
+| Write a derived variable back as a new version | [Zarr Writer](./writers/zarr) |
+| See the whole path on a weather cube | [Weather Features with Zarr](./notebooks/zarr-weather-features) |
+| See how it holds up as the cube grows | [Zarr at scale](./notebooks/zarr-size-ladder) |

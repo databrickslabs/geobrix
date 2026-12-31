@@ -125,6 +125,18 @@ def test_without_a_container_name_it_stops_instead_of_using_the_main_container(
     assert module.docker_calls == []
 
 
+def test_the_build_validates_before_it_cleans(stage, capsys):
+    """`mvn clean` wipes target/. A failing enforcer must stop the build before it, so the old JAR survives."""
+    module, root = stage
+    _jar(root, ["com/databricks/labs/gbx/A.class"])
+
+    assert module.main() == 0
+
+    script = module.docker_calls[0][-1]
+    assert "mvn -q validate && mvn clean package" in script
+    assert script.index("mvn -q validate") < script.index("mvn clean")
+
+
 # --- --from-wheel: the JAR bundled in an env wheel, checked and staged with a sha256 sidecar -----------------------
 
 import base64

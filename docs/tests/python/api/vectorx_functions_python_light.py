@@ -221,6 +221,37 @@ st_asmvt_pyramid_python_example_output = """
 """
 
 
+def st_asgeojson_pyramid_python_example(spark):
+    """Explode a WGS-84 feature into per-tile GeoJSON rows via SQL LATERAL (Python level).
+
+    The pyramid is a Python UDTF with no Python DataFrame Column form: call it with
+    SQL ``LATERAL``. POINT(0, 0) at zoom 0-2 intersects 3 tiles and emits one
+    ``(z, x, y, bytes)`` row per tile. Returns the first tile's GeoJSON bytes.
+    """
+    result = spark.sql(f"""
+        WITH feats AS (
+            SELECT unhex('{_WKB_POINT_0_0}') AS geom_wkb,
+                   named_struct('name', 'origin', 'id', 1L) AS attrs
+        )
+        SELECT t.*
+        FROM feats, LATERAL gbx_st_asgeojson_pyramid(geom_wkb, attrs, 0, 2) t
+        """)
+    rows = result.collect()
+    return rows[0]["bytes"] if rows else None
+
+
+st_asgeojson_pyramid_python_example_output = """
++---+---+---+-----------+
+|  z|  x|  y|      bytes|
++---+---+---+-----------+
+|  0|  0|  0|  [binary] |
+|  1|  1|  1|  [binary] |
+|  2|  2|  2|  [binary] |
++---+---+---+-----------+
+... (GeoJSON text — one FeatureCollection per intersecting tile across zoom levels 0-2)
+"""
+
+
 # ---------------------------------------------------------------------------
 # TIN family — st_triangulate, st_interpolateelevationbbox,
 #              st_interpolateelevationgeom

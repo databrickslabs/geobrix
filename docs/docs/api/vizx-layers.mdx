@@ -26,6 +26,7 @@ Each constructor returns a `Layer` object. Pass a list of them to `plot_static` 
 | `raster_layer(data)` | COG/raster file path, `numpy.ndarray`, or tile struct | Path → rasterio; ndarray → unit-square corners. |
 | `grid_layer(data, grid_system=)` | DataFrame of H3 / BNG / Quadbin cell ids | Requires `grid_system='h3'`, `'bng'`, `'quadbin'`, or `'custom'`. |
 | `pmtiles_layer(data, column=, cmap=, vmin=, vmax=)` | `.pmtiles` bytes, local path, or `https://` URL | URL mode streams from the remote server with zero embed cost. `column` colours a vector archive by a tile property; see [PMTiles Viewers](./vizx-pmtiles). |
+| `pmtiles_series_layer(root, steps=, max_steps=, column=)` | A tile series folder (`series.json` or `tilejson.json`) | One map with a time slider and a play button. The slider needs `plot_interactive`; a static render shows the newest step. See [PMTiles Viewers](./vizx-pmtiles#pmtiles_series_layer). |
 | `point_cloud_layer(data)` | LAS/LAZ file path, GeoDataFrame of Points, or DataFrame with `x`/`y`/`z` | Decimated 2D scatter, colored by elevation (or a `column`). `plot_static` only. |
 
 ```python

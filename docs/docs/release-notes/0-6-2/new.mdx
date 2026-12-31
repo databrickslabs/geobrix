@@ -1,12 +1,12 @@
 ---
 title: New in 0.6.2
 sidebar_label: New
-description: What GeoBrix 0.6.2 adds — overviews built from child tiles, the tile-parent functions, the XYZ folder writer and the tile table export to a folder.
+description: What GeoBrix 0.6.2 adds — time series of tiles, overviews built from child tiles, the XYZ folder writer, GeoJSON tiles and a time column for cubes.
 ---
 
 # New in 0.6.2
 
-GeoBrix 0.6.2 builds the coarser zoom levels of a tile pyramid from the finest one. It also writes a pyramid as a folder of `{z}/{x}/{y}` files. This page lists what is new.
+GeoBrix 0.6.2 writes a time series of tiles for a web map. It builds the coarser zoom levels of a tile pyramid from the finest one, and writes a pyramid as a folder of `{z}/{x}/{y}` files. This page lists what is new.
 
 ## Overviews from children {#overviews}
 
@@ -22,11 +22,62 @@ GeoBrix 0.6.2 builds the coarser zoom levels of a tile pyramid from the finest o
   - The aggregate groups children by `z - 1`, `shiftright(x, 1)` and `shiftright(y, 1)`. The array form takes `collect_list(struct(x, y, bytes))` and also runs on Unity Catalog.
   - [One SQL statement builds a zoom level](../../writers/tile-tables.mdx#overviews-in-sql), on a session or on a SQL warehouse.
 
+## Tile series {#tile-series}
+
+- **A tile table keyed by a time column exports one archive or one folder for each step, in one write job.**
+  - `gbx_tiles_to_pmtiles` and `gbx_tiles_to_folder` take a series form of `time`: a list, a `(start, end)` range, `"all"` or `"latest"`. The result is `{token}.pmtiles` files and a `series.json`, or `{token}/{z}/{x}/{y}` folders and a root `tilejson.json`. Both carry a `time` block that lists the steps.
+  - `pmtiles_gbx` and `xyz_gbx` write a series from a frame with the `timeCol` option.
+  - `gbx_tiles_write` takes `period=` for the step of the time column. A step token is ISO 8601 text cut to the period, such as `20260601T12Z`.
+  - A scheduled job appends the latest step with `mode="append"`. `retain` keeps a count of steps or a duration, and deletes the rest. A PMTiles series is the one to use for a rolling window.
+  - `catalog="stac"` adds a STAC collection and one item for each step.
+  - See [Tile series](../../writers/tile-series.mdx).
+- **`gbx_tiles_build_overviews` builds the levels of each step with `time=`.** A scheduled job builds only the steps with no record. After a RESTORE or a hand DELETE, rebuild with `time="all", replace=True`. See [Overviews of each step](../../writers/tile-series.mdx#overviews).
+- **A series export writes its archives in parallel, in the tasks.** The tasks of the export each hold whole steps and write their archives on their own nodes. A small step is built on the local disk and put on the Volume in one write. A larger step is built on the Volume. The driver writes the root. A year of 8,760 hourly steps exports in 2.5 minutes after the pyramids are written. From a pool that has not grown it takes 4 minutes. A failed export removes the archives it made. A later write publishes only its own steps and the steps the root names. The leftovers of a killed write are not published. They go once nothing that write left has changed for a day. Two writes that publish at once, on one cluster or on two, keep each other's steps in the record. A write returns only when the root names every step it wrote. One step at a time through a rename was still running after 71 minutes. An overwrite of a series of 1,000 steps or more removes the old steps on the cluster, not one by one on the driver.
+- **A long export shows how far it has got.** The `still running` line of [`progress.step`](../../api/progress.mdx) adds the Spark stage and tasks. `series_status` adds the steps written, the bytes and the time to the last step. It also says when the export waits on another write's publish. The line says when a step runs past the time you expected.
+- **[`pmtiles_series_layer`](../../api/vizx-pmtiles.mdx#pmtiles_series_layer) draws a series on one notebook map with a slider and a play button.** The embed budget keeps the newest steps and the audit line says how many are shown.
+- **[Data cubes](../../data-cubes.mdx) is a new landing page.** It ties Zarr and NetCDF cubes to time as a column and to the series on a web map.
+
 ## XYZ folder writer {#xyz-folder}
 
 - **[`xyz_gbx`](../../writers/xyz-folder.mdx) writes a tile pyramid as `{z}/{x}/{y}.{ext}` files on a Volume.**
   - Any static file host or XYZ client can serve the folder.
-  - `scheme` writes `xyz` or `tms` rows. `tileCompression` gzips MVT tiles. `catalog` adds a `tilejson.json` or `metadata.json`.
+  - `scheme` writes `xyz` or `tms` rows. `tileCompression` gzips MVT and GeoJSON tiles. `catalog` adds a `tilejson.json` or `metadata.json`.
   - A marker file, `.gbx-xyz.json`, marks the folder before the first tile and is completed after the last. `append` works in a new, empty or GeoBrix folder, and `overwrite` clears only a GeoBrix folder.
   - A rerun skips the raster tiles that are already there. [Rerun, repair and overwrite](../../writers/xyz-folder.mdx#rerun-repair-and-overwrite) covers a stopped run and a failed `overwrite`.
 - **[`gbx_tiles_to_folder`](../../api/tiles-functions.mdx#gbx_tiles_to_folder) writes one slice of a tile table as a folder.** See [Export to an XYZ folder](../../writers/tile-tables.mdx#to-folder).
+
+## GeoJSON tiles {#geojson-tiles}
+
+- **[`gbx_st_asgeojson_pyramid`](../../api/vectorx-functions.mdx#st_asgeojson_pyramid) encodes a feature as GeoJSON tiles, and tile tables, `gbx_tiles_to_folder` and `xyz_gbx` write them as a static `{z}/{x}/{y}.geojson` tree.**
+  - Any web map library reads GeoJSON, and a static host serves the tree with no tile server.
+  - A tile table merges the rows of one tile, and `tileCompression` gzips GeoJSON tiles like MVT tiles.
+  - Each tile is a `FeatureCollection` of one feature, rounded to the pixel of its zoom. `buffer` sets the pixels kept beyond a tile edge.
+  - DATE and TIMESTAMP properties are epoch milliseconds, and both passes of the hour a clock goes back keep their own instant.
+  - PMTiles has no GeoJSON tile type, so `gbx_tiles_to_pmtiles` and `pmtiles_gbx` refuse GeoJSON tiles with a `Fix:`.
+
+## NetCDF time column {#netcdf-time}
+
+- **[`netcdf_gbx`](../../readers/netcdf.mdx#time-dim) takes a `timeDim` option that adds a `time` TIMESTAMP column, one UTC instant per tile.** It makes one tile per step. [Changes](./changes.mdx#netcdf) lists the new `sliceCoord_<dim>` text.
+- **A Zarr tile's time label casts to a TIMESTAMP.** The label is ISO 8601 UTC text, so the cast is the same instant in any session time zone. See [Time as a column](../../readers/zarr.mdx#time-as-a-column).
+
+## ERA5 cut on a Volume {#arco-era5}
+
+- **`ArcoEra5Downloader` stages a time and area cut of the public ARCO-ERA5 weather store on a Volume.**
+  - It reads the store anonymously and copies only the variables, hours and box you ask for, as a consolidated Zarr store that `zarr_gbx` reads. The cut's longitude is -180 to 180.
+  - `start` and `end` are UTC, inclusive at both ends and at the resolution of the text, so `end="2024-10-08"` takes the whole day. Text with a zone, such as `...Z`, is converted to UTC.
+  - The cut streams a batch of hours at a time, so a season-long cut stays small in memory. A rerun of the same request copies nothing. A folder of the same name that the helper did not write is refused.
+  - It needs the `zarr` extra, which is on DBR 19 and Serverless environment 6 only.
+  - See [ERA5 Downloader](../../sample-data/arco-era5-downloader.mdx).
+
+## Time step tokens in SQL {#time-token}
+
+- **[`gbx_tiles_time_token`](../../api/tiles-functions.mdx#tiles_time_token) returns the path token of a time step in SQL, as the tile series writers name its archive or folder.**
+  - A TIMESTAMP is read as its UTC wall clock in any session time zone. A TIMESTAMP_NTZ or DATE is taken as it stands.
+  - The Python call and the Unity Catalog function run on every compute, Serverless included. The session SQL name works on every compute that can create SQL functions. On Serverless it needs Spark 4.1 or later (environment 6).
+
+## Vector tile attributes {#vector-tiles}
+
+- **[`gbx_st_asmvt`](../../api/vectorx-functions.mdx#st_asmvt) takes a new optional fourth argument, `attrs_json`: pass `to_json(attrs)`.**
+  - It makes a TIMESTAMP exact in any session time zone. The Python API passes it for you.
+  - [`gbx_st_asmvt_pyramid`](../../api/vectorx-functions.mdx#st_asmvt_pyramid) needs no extra argument.
+  - DATE and TIMESTAMP properties are now epoch milliseconds. [Changes](./changes.mdx#vector) has the detail, and [Breaking](./breaking.mdx#epoch-millis) says what to do.

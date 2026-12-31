@@ -38,8 +38,11 @@ STAY_PICKLED = {
 }
 # Row UDTFs over tiles that stay pickled: TABLE(...) PARTITION BY table functions, whose Serverless failure (an
 # IndexError once a task holds two rows) every UDTF form shares; their form stays as it is. A table function that
-# takes a geometry (not a tile) stays pickled too: its manifest row carries no `arrow`.
+# takes a geometry (not a tile) stays pickled too: its manifest row carries no `arrow`. The MVT pyramid is one: Spark's
+# Arrow UDTF loses which pass of the hour a clock goes back a TIMESTAMP in its attrs is. So is the GeoJSON pyramid.
 STAY_PICKLED_UDTF = {
+    (pvx, "_AsMvtPyramidUDTF"),
+    (pvx, "_AsGeojsonPyramidUDTF"),
     (prx, "_RstMergeTvf"),
     (prx, "_RstBngRasterizeTvf"),
     (pvx, "_SubdivideUDTF"),
@@ -153,8 +156,8 @@ def test_every_table_function_over_tiles_takes_the_session_transport():
         if isinstance(o, _transport.SessionTileUdtf)
     ]
     assert (
-        len(moved) >= 45
-    )  # nine raster generators, 32 raster-to-grid reducers, four vector table functions
+        len(moved) >= 44
+    )  # nine raster generators, 32 raster-to-grid reducers, three vector table functions
 
 
 def test_the_manifest_arrow_flag_marks_every_tile_table_function():
@@ -169,11 +172,7 @@ def test_the_manifest_arrow_flag_marks_every_tile_table_function():
         if "udtf" not in spec:
             continue
         types = {t.upper() for p in fn.params for t in p.session}
-        takes_tiles = (
-            "TILE" in types
-            or "ARRAY<BINARY>" in types
-            or fn.sql_name == "gbx_st_asmvt_pyramid"
-        )
+        takes_tiles = "TILE" in types or "ARRAY<BINARY>" in types
         obj = _unwrap(resolve_ref(spec["udtf"]))
         if takes_tiles:
             if not spec.get("arrow") or not isinstance(obj, _transport.SessionTileUdtf):
@@ -182,9 +181,7 @@ def test_the_manifest_arrow_flag_marks_every_tile_table_function():
         else:
             assert not spec.get("arrow"), fn.sql_name
     assert missing == []
-    assert (
-        flagged >= 44
-    )  # 41 raster generators and raster-to-grid rows, three TIN rows, the MVT pyramid
+    assert flagged >= 43  # 41 raster generators and raster-to-grid rows, three TIN rows
 
 
 @pytest.mark.parametrize(
@@ -354,7 +351,6 @@ def test_a_registration_takes_the_session_form_of_a_table_function(
     for name in (
         "gbx_rst_retile",
         "gbx_rst_h3_rastertogridavg",
-        "gbx_st_asmvt_pyramid",
     ):
         l3.register_l3(object(), manifest.load().functions[name], "-")
         assert registered[name].evalType == eval_type

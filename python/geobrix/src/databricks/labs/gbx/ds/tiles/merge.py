@@ -9,6 +9,8 @@ re-encode. Raster payloads cannot be combined; the first one is kept.
 from __future__ import annotations
 
 import gzip
+import json
+import zlib
 from typing import List
 
 _GZIP_MAGIC = b"\x1f\x8b"
@@ -25,9 +27,55 @@ def is_mvt(blob: bytes) -> bool:
 
     try:
         raw = gzip.decompress(blob) if is_gzip(blob) else blob
-    except (OSError, EOFError):  # a corrupt gzip is not an image: the merge names it
+    except (
+        OSError,
+        EOFError,
+        zlib.error,
+    ):  # a corrupt gzip is not an image: the merge names it
         return True
     return sniff_tile_type(raw).name == "MVT"
+
+
+def is_geojson(blob: bytes) -> bool:
+    """A GeoJSON payload: the first byte that is not white space is ``{`` (0x7B), which never starts an MVT tile."""
+    return blob.lstrip()[:1] == b"{"
+
+
+_GJ_HEAD = b'{"type":"FeatureCollection","features":['
+
+
+def merge_geojson_blobs(blobs) -> bytes:
+    """The features of several FeatureCollections of one tile, in order, as one FeatureCollection.
+
+    A payload in the form this package writes is joined as text: it opens with the compact head, closes with a feature, and
+    has no member after the ``features`` array (a structural ``],"`` is the start of one). Any other FeatureCollection,
+    a foreign member such as ``bbox`` included, is parsed.
+    Gzip-wrapped payloads are inflated for the merge, and the result is gzipped again when the first payload was.
+    """
+    blobs = [bytes(b) for b in blobs]
+    gzipped = bool(blobs) and is_gzip(blobs[0])
+    inner = []
+    for b in blobs:
+        if is_gzip(b):
+            try:
+                b = gzip.decompress(b)
+            except (OSError, EOFError, zlib.error) as exc:
+                raise ValueError(
+                    f"a GeoJSON tile payload is not a valid gzip ({type(exc).__name__}). "
+                    "Fix: give every row of a tile a valid GeoJSON payload, as gbx_st_asgeojson_pyramid writes"
+                ) from exc
+        if b.startswith(_GJ_HEAD) and b.endswith(b"}]}") and b'],"' not in b:
+            body = b[len(_GJ_HEAD) : -2]
+            if body:
+                inner.append(body)
+        else:
+            feats = json.loads(b).get("features", [])
+            inner.extend(
+                json.dumps(f, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+                for f in feats
+            )
+    merged = _GJ_HEAD + b",".join(inner) + b"]}"
+    return gzip.compress(merged) if gzipped else merged
 
 
 def merge_mvt_blobs(

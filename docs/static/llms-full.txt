@@ -1,6 +1,6 @@
 # GeoBrix function index
 
-> Every GeoBrix SQL function and every reader and writer, for GeoBrix 0.6.x. 268 functions. The index of the docs is https://databrickslabs.github.io/geobrix/llms.txt.
+> Every GeoBrix SQL function and every reader and writer, for GeoBrix 0.6.x. 270 functions. The index of the docs is https://databrickslabs.github.io/geobrix/llms.txt.
 
 Each line gives the SQL name, a summary, the kind, the release that added the function and its Python call. The link opens the function's section on its package page.
 
@@ -251,6 +251,7 @@ Each line gives the SQL name, a summary, the kind, the release that added the fu
 
 ## VectorX
 
+- [gbx_st_asgeojson_pyramid](https://databrickslabs.github.io/geobrix/docs/api/vectorx-functions#st_asgeojson_pyramid): Encode one feature as a GeoJSON FeatureCollection for every web-mercator tile it touches, across a range of zoom levels. (generator; since 0.6.2; Python `vectorx.functions.st_asgeojson_pyramid`)
 - [gbx_st_asmvt](https://databrickslabs.github.io/geobrix/docs/api/vectorx-functions#st_asmvt): Encode a group of features into one Mapbox Vector Tile layer. (aggregate; since 0.4.0; Python `vectorx.functions.st_asmvt`)
 - [gbx_st_asmvt_array](https://databrickslabs.github.io/geobrix/docs/api/vectorx-functions#st_asmvt_array): Encode an array of features into one Mapbox Vector Tile layer. (scalar; since 0.6.0; Python `vectorx.functions.st_asmvt_array`)
 - [gbx_st_asmvt_pyramid](https://databrickslabs.github.io/geobrix/docs/api/vectorx-functions#st_asmvt_pyramid): Encode one feature into a Mapbox Vector Tile for every web-mercator tile it touches, across a range of zoom levels. (generator; since 0.4.0; Python `vectorx.functions.st_asmvt_pyramid`)
@@ -285,6 +286,7 @@ Each line gives the SQL name, a summary, the kind, the release that added the fu
 
 - [gbx_tile_id](https://databrickslabs.github.io/geobrix/docs/api/tiles-functions#tile_id): Return the PMTiles tile id of an XYZ tile. (scalar; since 0.6.1; Python `tiles.functions.tile_id`)
 - [gbx_tile_zxy](https://databrickslabs.github.io/geobrix/docs/api/tiles-functions#tile_zxy): Return the zoom, column and row of a PMTiles tile id. (scalar; since 0.6.1; Python `tiles.functions.tile_zxy`)
+- [gbx_tiles_time_token](https://databrickslabs.github.io/geobrix/docs/api/tiles-functions#tiles_time_token): Return the path token of a time step, as the tile series writers name its archive or folder. (scalar; since 0.6.2; Python `tiles.functions.tiles_time_token`)
 
 ## General
 

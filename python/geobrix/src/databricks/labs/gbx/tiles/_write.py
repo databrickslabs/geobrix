@@ -20,6 +20,8 @@ import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 from databricks.labs.gbx.tiles import _contract as C
+from databricks.labs.gbx.tiles import _steps
+from databricks.labs.gbx.tiles import _time as T
 from databricks.labs.gbx.tiles._contract import (
     PROP,
     Columns,
@@ -54,7 +56,7 @@ def _lit(value: str) -> str:
 def _sniff(blob: bytes) -> Tuple[str, bool]:
     """(tile type name, gzip-wrapped) of one payload."""
     from databricks.labs.gbx.ds.tiles._header import sniff_tile_type
-    from databricks.labs.gbx.ds.tiles.merge import is_gzip
+    from databricks.labs.gbx.ds.tiles.merge import is_geojson, is_gzip
 
     gz = is_gzip(blob)
     raw = blob
@@ -63,6 +65,8 @@ def _sniff(blob: bytes) -> Tuple[str, bool]:
             raw = gzip.decompress(blob)
         except (OSError, EOFError):  # a corrupt gzip is not an image
             raw = b""
+    if is_geojson(raw):
+        return "geojson", gz
     return sniff_tile_type(raw).name.lower(), gz
 
 
@@ -106,7 +110,7 @@ def _detect(sample: List[bytes], opts: WriteOptions) -> Tuple[str, str]:
 
 #: Payload classes by magic prefix: the whole-frame check of the tile type and the gzip wrapping. ``mvt`` is whatever has
 #: no magic of its own (a protobuf), as in the sample sniff.
-_CLASSES = ("png", "jpeg", "webp", "avif", "gzip", "mvt")
+_CLASSES = ("png", "jpeg", "webp", "avif", "gzip", "geojson", "mvt")
 
 
 def _sample_class(sample: List[bytes]) -> str:
@@ -118,7 +122,7 @@ def _sample_class(sample: List[bytes]) -> str:
 def _class_column():
     """A Spark expression: the class of each tile payload by its first 20 bytes, with the rules of ``sniff_tile_type``
     (``ds/tiles/_header.py``): PNG signature; JPEG ``FF D8 FF``; ``RIFF`` at byte 0 and ``WEBP`` at byte 8; ``ftyp`` at
-    byte 4 and ``avif`` anywhere in bytes 8 to 20 (a compatible brand counts); else MVT. gzip (``1F 8B``) comes first,
+    byte 4 and ``avif`` anywhere in bytes 8 to 20 (a compatible brand counts); ``{`` (0x7B) after any white space is GeoJSON; else MVT. gzip (``1F 8B``) comes first,
     as ``_sniff`` unwraps it before it looks at the type."""
     from pyspark.sql import functions as F
 
@@ -132,6 +136,7 @@ def _class_column():
             "webp",
         )
         .when(head.rlike("^(..){4}66747970(..){0,8}61766966"), "avif")
+        .when(head.rlike("^(09|0A|0B|0C|0D|20)*7B"), "geojson")
         .otherwise("mvt")
     )
 
@@ -155,6 +160,65 @@ def _check_uniform(rows, sample_class: str) -> None:
         "write one tile type per table, all gzip-wrapped or none: filter the frame by type or compress every tile "
         "the same way",
     )
+
+
+def _inner_class(blob) -> Optional[str]:
+    """The tile type of a gzip payload by its first 32 inflated bytes; None for a payload that is not gzip.
+
+    A gzip that cannot be inflated counts as MVT, as :func:`_sniff` reads it.
+    """
+    import zlib
+
+    from databricks.labs.gbx.ds.tiles._header import sniff_tile_type
+    from databricks.labs.gbx.ds.tiles.merge import is_geojson, is_gzip
+
+    if blob is None:
+        return None
+    raw = bytes(blob)
+    if not is_gzip(raw):
+        return None
+    try:
+        head = zlib.decompressobj(31).decompress(raw, 32)
+    except zlib.error:
+        head = b""
+    return "geojson" if is_geojson(head) else sniff_tile_type(head).name.lower()
+
+
+def _check_gzip_inner(staged, rows) -> None:
+    """Refuse a frame whose gzip payloads are of more than one tile type.
+
+    The class column calls every gzip payload ``gzip``, and the sample inflates only its first payloads, so gzip MVT and
+    gzip GeoJSON in one frame would pass as one type. This inflates at most the first 32 bytes of each gzip row, in an
+    Arrow UDF, and runs only when the frame is gzip throughout.
+    """
+    import pandas as pd
+    from pyspark.sql import functions as F
+
+    if not sum(r["cls_gzip"] for r in rows):
+        return
+
+    def classes(tiles):
+        return tiles.map(_inner_class)
+
+    # type hints as objects, not the strings this module's `from __future__ import annotations` would make: the pandas
+    # UDF reads them to pick the Series -> Series form
+    classes.__annotations__ = {"tiles": pd.Series, "return": pd.Series}
+    inner = F.pandas_udf(classes, "string")
+
+    found = (
+        staged.where(F.hex(F.substring(F.col("tile"), 1, 2)) == "1F8B")
+        .select(inner(F.col("tile")).alias("k"), F.col(_ORIG))
+        .groupBy("k")
+        .agg(F.first(_ORIG).alias("ex"))
+        .collect()
+    )
+    if len(found) > 1:
+        kinds = sorted(r["k"] for r in found)
+        ex = next(r["ex"] for r in found if r["k"] == kinds[-1])
+        raise _refuse(
+            f"the gzip payloads hold more than one tile type ({', '.join(kinds)}), for example z/x/y {ex} ({kinds[-1]})",
+            "write one tile type per table: filter the frame by type",
+        )
 
 
 _INT_MIN, _INT_MAX = -(2**31), 2**31 - 1
@@ -297,6 +361,52 @@ def _per_zoom(frame, checks: Optional[List[str]] = None):
     return frame.groupBy("z").agg(*aggs).collect()
 
 
+def _scan_table(frame, cols: Columns):
+    """One job over the whole table for ``_refresh``: the per-zoom extent rows and the distinct time values (None when
+    the table has no series time column). The job groups by zoom and step, so the extent and the steps need one scan.
+    """
+    from pyspark.sql import functions as F
+
+    kind = C.series_kind(frame.schema[cols.time].dataType) if cols.time else None
+    if kind is None:
+        return _per_zoom(frame), None
+    c = F.col(_q(cols.time))
+    valid = F.col("tile_id").isNotNull()
+    rows = (
+        frame.groupBy("z", (F.unix_micros(c) if kind == "utc" else c).alias("__k"))
+        .agg(
+            F.count(F.when(valid, 1)).alias("ok"),
+            F.min(F.when(valid, F.col("x"))).alias("xmin"),
+            F.max(F.when(valid, F.col("x"))).alias("xmax"),
+            F.min(F.when(valid, F.col("y"))).alias("ymin"),
+            F.max(F.when(valid, F.col("y"))).alias("ymax"),
+        )
+        .collect()
+    )
+    by_zoom: Dict[Any, Dict[str, Any]] = {}
+    for r in rows:
+        z = by_zoom.setdefault(
+            r["z"],
+            {
+                "z": r["z"],
+                "ok": 0,
+                "xmin": None,
+                "xmax": None,
+                "ymin": None,
+                "ymax": None,
+            },
+        )
+        z["ok"] += r["ok"]
+        for k, pick in (("xmin", min), ("xmax", max), ("ymin", min), ("ymax", max)):
+            if r[k] is not None:
+                z[k] = r[k] if z[k] is None else pick(z[k], r[k])
+    keys = {r["__k"] for r in rows if r["__k"] is not None}
+    values = (
+        sorted(T.from_micros(k, "utc") for k in keys) if kind == "utc" else sorted(keys)
+    )
+    return list(by_zoom.values()), values
+
+
 def _check_frame(rows, keys: List[str]) -> Dict[str, Any]:
     """Refuse a frame with NULL, out-of-range, empty or NULL-keyed tiles; returns the extent and the duplicate count."""
     if not rows:
@@ -340,28 +450,56 @@ def _check_frame(rows, keys: List[str]) -> Dict[str, Any]:
     return ext
 
 
-def _merge_group(pdf):
-    """applyInPandas body: the MVT payloads of one tile key merged into one row."""
-    from databricks.labs.gbx.ds.tiles.merge import merge_mvt_blobs
+def _merge_group_of(tile_type: str):
+    """The applyInPandas body that merges the payloads of one tile key (MVT or GeoJSON) into one row."""
 
-    blobs = sorted(bytes(b) for b in pdf["tile"])
-    out = pdf.iloc[:1].copy()
-    try:
-        merged = merge_mvt_blobs(blobs, strict=True)
-    except ValueError as exc:
-        r = out.iloc[0]
-        raise ValueError(
-            f"{_UNDECODABLE} z/x/y {r['z']}/{r['x']}/{r['y']}: {exc}"
-        ) from exc
-    out["tile"] = [merged]
-    return out
+    def _merge_group(pdf):
+        from databricks.labs.gbx.ds.tiles.merge import (
+            merge_geojson_blobs,
+            merge_mvt_blobs,
+        )
+
+        blobs = sorted(bytes(b) for b in pdf["tile"])
+        out = pdf.iloc[:1].copy()
+        try:
+            if tile_type == "geojson":
+                merged = merge_geojson_blobs(blobs)
+            else:
+                merged = merge_mvt_blobs(blobs, strict=True)
+        except ValueError as exc:
+            r = out.iloc[0]
+            raise ValueError(
+                f"{_UNDECODABLE} z/x/y {r['z']}/{r['x']}/{r['y']}: {exc}"
+            ) from exc
+        out["tile"] = [merged]
+        return out
+
+    return _merge_group
 
 
-def _dedupe(spark, frame, keys: List[str], tile_type: str, merged_stage: str):
-    """The frame with one row per key: refuses duplicate raster tiles, merges duplicate MVT tiles.
+# Merging the MVT of one key costs about 2 ms for each repeated row of it (measured: 193 s for the 92,000 repeats of notebook
+# 02's default size in one task), so a task is given about this many repeats, and no more tasks than the cluster spreads over.
+_MERGE_ROWS_PER_TASK = 2000
+
+
+def _merge_partitions(spark, duplicates: int) -> int:
+    """The tasks that merge ``duplicates`` repeated rows: enough to spread them, and at least one."""
+    return max(1, min(C.spread_cap(spark), -(-int(duplicates) // _MERGE_ROWS_PER_TASK)))
+
+
+def _dedupe(
+    spark,
+    frame,
+    keys: List[str],
+    tile_type: str,
+    merged_stage: str,
+    duplicates: int = 0,
+):
+    """The frame with one row per key: refuses duplicate raster tiles, merges duplicate MVT and GeoJSON tiles.
 
     The merged rows are written to ``merged_stage`` here, so an undecodable payload refuses the write BEFORE the target
-    table is touched.
+    table is touched. ``duplicates`` is the count of repeated rows: the merge runs in as many tasks as it needs, cut by
+    key (a few small files would otherwise be merged in one task).
     """
     from pyspark.sql import functions as F
 
@@ -376,7 +514,7 @@ def _dedupe(spark, frame, keys: List[str], tile_type: str, merged_stage: str):
         )
         .filter("n > 1")
     )
-    if tile_type != "mvt":
+    if tile_type not in ("mvt", "geojson"):
         n = dups.count()
         ex = dups.first()
         raise _refuse(
@@ -388,8 +526,9 @@ def _dedupe(spark, frame, keys: List[str], tile_type: str, merged_stage: str):
     singles = frame.join(dupkeys, keys, "left_anti")
     merged = (
         frame.join(dupkeys, keys, "left_semi")
+        .repartition(_merge_partitions(spark, duplicates), *kc)
         .groupBy(*kc)
-        .applyInPandas(_merge_group, frame.schema)
+        .applyInPandas(_merge_group_of(tile_type), frame.schema)
     )
     merged.writeTo(merged_stage).using("delta").create()
     return singles.unionByName(spark.table(merged_stage))
@@ -530,6 +669,157 @@ def _same_shape(
     return all(
         not f.nullable and f.dataType == schema[f.name].dataType for f in have.fields
     )
+
+
+#: The sidecar table that holds the per-step overview records of a tile table keyed by a time series.
+STATE_SUFFIX = "__gbx_state"
+
+
+def state_table(table: str) -> str:
+    """The sidecar table of ``table`` (the last name part gets the suffix; a backticked one keeps its quotes)."""
+    if table.endswith("`"):
+        return f"{table[:-1]}{STATE_SUFFIX}`"
+    return f"{table}{STATE_SUFFIX}"
+
+
+def clear_state(spark, table: str) -> None:
+    """Forget the overview records of ``table`` before its rows are replaced, as the overwrite unsets the
+    ``gbx.tiles.overviews`` property: a record kept over new rows would skip a step whose levels are gone. The sidecar
+    stays (it is created by the first series build and dropped with the table by the user); a table with none has
+    nothing to clear."""
+    name = state_table(table)
+    if spark.catalog.tableExists(name):
+        spark.sql(f"DELETE FROM {name}")
+
+
+#: The columns of the sidecar: one record per (kind, tileset, step).
+STATE_SCHEMA = (
+    "kind STRING, tileset STRING, time_us BIGINT, time_text STRING, record STRING"
+)
+_STATE_ON = "t.tileset <=> s.tileset AND t.time_us = s.time_us"
+
+
+def _state_merge(spark, table: str, rows: List[tuple], on: str, then: str) -> None:
+    """ONE MERGE into the sidecar from a frame of ``rows`` (as a temporary view), whatever their number."""
+    name = state_table(table)
+    view = f"__gbx_state_{uuid.uuid4().hex}"
+    spark.createDataFrame(rows, STATE_SCHEMA).createOrReplaceTempView(view)
+    try:
+        retry_conflict(
+            lambda: spark.sql(f"MERGE INTO {name} t USING {view} s ON {on} {then}"),
+            "the overview state",
+        )
+    finally:
+        spark.catalog.dropTempView(view)
+
+
+def merge_records(spark, table: str, rows: List[tuple], insert_only=False) -> None:
+    """ONE MERGE of the records ``rows`` (kind, tileset, time_us, time_text, record) into the sidecar: an upsert, or
+    with ``insert_only`` an insert of the ones it does not hold (a newer record of the same key wins).
+    """
+    if not rows:
+        return
+    then = "WHEN NOT MATCHED THEN INSERT (kind, tileset, time_us, time_text, record) "
+    then += "VALUES (s.kind, s.tileset, s.time_us, s.time_text, s.record)"
+    if not insert_only:
+        then = (
+            "WHEN MATCHED THEN UPDATE SET t.time_text = s.time_text, t.record = s.record "
+            + then
+        )
+    _state_merge(spark, table, rows, f"t.kind = s.kind AND {_STATE_ON}", then)
+
+
+def forget_records(spark, table: str, pairs, kind: Optional[str] = None) -> None:
+    """ONE MERGE that deletes the records of ``pairs`` ((tileset text or None, step micros)) from the sidecar: those of
+    ``kind``, or of every kind."""
+    if not pairs or not spark.catalog.tableExists(state_table(table)):
+        return
+    rows = [(kind or "", p[0], p[1], "", "") for p in pairs]
+    on = _STATE_ON if kind is None else f"t.kind = s.kind AND {_STATE_ON}"
+    _state_merge(spark, table, rows, on, "WHEN MATCHED THEN DELETE")
+
+
+def _restore_records(spark, table: str, rows: List[tuple]) -> None:
+    """Put back the records a failed write forgot (its rows did not change); a failure here never hides the write's."""
+    try:
+        merge_records(spark, table, rows, insert_only=True)
+    except Exception as exc:  # noqa: BLE001 - housekeeping never hides the real outcome
+        _LOG.warning(
+            "gbx_tiles_write: could not restore %d overview record(s): %s",
+            len(rows),
+            exc,
+        )
+
+
+def _record_from_z(text: str) -> Optional[int]:
+    """The ``from_z`` of a sidecar record, or None when the record does not say (it is then forgotten, to be safe)."""
+    try:
+        return int(json.loads(text)["from_z"])
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
+def forget_steps(spark, table: str, frame, cols: Columns) -> List[tuple]:
+    """Forget the sidecar records of the (tileset, step) pairs ``frame`` writes BELOW the zoom their record was built
+    from, before an append or a merge changes their rows, and return them (so a write that fails can put them back).
+
+    A record says ``gbx_tiles_build_overviews`` built the levels of a step below its ``from_z``; a tile written there
+    since is a source the record does not know of, and a later build could take it for one of those levels. A write at
+    or above ``from_z`` keeps the record: the leaf fingerprint then decides (the same bytes are skipped, other bytes
+    refused as changed, naming the step). One grouped distinct over the frame and one MERGE, whatever the number of
+    steps."""
+    from pyspark.sql import functions as F
+
+    name = state_table(table)
+    if cols.time is None or not spark.catalog.tableExists(name):
+        return []
+    kind = C.series_kind(frame.schema[cols.time].dataType)
+    if kind is None:
+        return []
+    c = F.col(_q(cols.time))
+    by = [(F.unix_micros(c) if kind == "utc" else c).alias("__k")]
+    if cols.tileset:
+        by.append(F.col(_q(cols.tileset)).alias("__ts"))
+    low: Dict[Tuple[Optional[str], int], int] = (
+        {}
+    )  # the coarsest zoom the write touches per pair
+    for r in frame.groupBy(*by).agg(F.min("z").alias("__z")).collect():
+        if r["__k"] is None:
+            continue
+        us = int(r["__k"]) if kind == "utc" else T.micros(r["__k"])
+        # the tileset as the build keys it (its text: ``_overviews._text``)
+        low[(str(r["__ts"]) if cols.tileset else None, us)] = int(r["__z"])
+    if not low:
+        return []
+    keys = spark.createDataFrame(
+        [(p[0], p[1]) for p in low], "tileset STRING, time_us BIGINT"
+    )
+    state = spark.table(name)
+    held = [
+        tuple(r)
+        for r in state.join(
+            keys,
+            state["tileset"].eqNullSafe(keys["tileset"])
+            & (state["time_us"] == keys["time_us"]),
+            "left_semi",
+        )
+        .select("kind", "tileset", "time_us", "time_text", "record")
+        .collect()
+    ]
+    gone = []
+    for r in held:
+        top = _record_from_z(r[4])
+        if top is None or low[(r[1], int(r[2]))] < top:
+            gone.append(r)
+    if gone:
+        _state_merge(
+            spark,
+            table,
+            gone,
+            f"t.kind = s.kind AND {_STATE_ON}",
+            "WHEN MATCHED THEN DELETE",
+        )
+    return gone
 
 
 def _overwrite_sql(table: str, names: List[str], view: str) -> str:
@@ -724,8 +1014,99 @@ def _materialise(df, cols: Columns, stage: str) -> None:
     _normalise(df, cols).writeTo(stage).using("delta").create()
 
 
-def write(df, table: str, opts: WriteOptions) -> str:
-    """Write ``df`` to the tile table ``table``; see :func:`databricks.labs.gbx.tiles.functions.gbx_tiles_write`."""
+def _period_needs_series(name: str, dtype) -> TileTableError:
+    return _refuse(
+        f"period applies to a DATE, TIMESTAMP or TIMESTAMP_NTZ time column; '{name}' is {dtype.simpleString()}",
+        "cast it first; an integer year: make_date(year, 1, 1) (with P1Y its token is still the year)",
+    )
+
+
+def _check_period_before_commit(
+    spark,
+    table: str,
+    staged,
+    cols: Columns,
+    opts: WriteOptions,
+    existing: Dict[str, Any],
+) -> None:
+    """Refuse, before an append or a merge commits, a value that does not sit on the period the table will hold: a
+    ``period=`` this write declares is held against the table's rows AND the stage's (one distinct over both), the
+    table's own declared period against the stage's. An inferred period is never checked.
+    """
+    if cols.time is None:
+        return
+    dtype = staged.schema[cols.time].dataType
+    kind = C.series_kind(dtype)
+    if kind is None:
+        if opts.period is not None:
+            raise _period_needs_series(cols.time, dtype)
+        return
+    declared = opts.period
+    frame = staged
+    if declared is not None:
+        frame = (
+            spark.table(table)
+            .select(_q(cols.time))
+            .unionByName(staged.select(_q(cols.time)))
+        )
+    elif existing.get("time_period_source") == "declared":
+        declared = existing["time_period"]
+    if declared is not None:
+        T.check_on_period(_steps.distinct(frame, cols.time, kind), declared)
+
+
+def _time_props(
+    frame,
+    cols: Columns,
+    opts: WriteOptions,
+    existing: Optional[Dict[str, Any]],
+    values: Optional[List[Any]] = None,
+) -> Optional[Dict[str, str]]:
+    """The ``gbx.tiles.time_*`` properties of ``frame`` (one distinct over the time column), or None for no time column
+    or a key type with no series. A DECLARED period (this write's, else the table's declared one) is checked on every
+    value, on the stage before the target is touched; an inferred period is recorded as data and never checked.
+    """
+    if cols.time is None:
+        return None
+    dtype = frame.schema[cols.time].dataType
+    kind = C.series_kind(dtype)
+    if kind is None:
+        if opts.period is not None:
+            raise _period_needs_series(cols.time, dtype)
+        return None
+    if values is None:
+        values = _steps.distinct(frame, cols.time, kind)
+    declared = opts.period
+    if (
+        declared is None
+        and existing is not None
+        and existing.get("time_period_source") == "declared"
+    ):
+        declared = existing["time_period"]
+    if declared is not None:
+        block = T.time_block(values, declared)  # checks every value sits on it
+        source = "declared"
+    else:
+        block = T.time_block(values)  # the period is inferred: recorded, not checked
+        source = "inferred"
+    out = {
+        "time_kind": kind,
+        "time_period_source": source,
+        "time_unit": block["unit"],
+        "time_min": block["values"][0],
+        "time_max": block["values"][-1],
+        "time_steps": str(len(values)),
+    }
+    if block["period"] is not None:
+        out["time_period"] = block["period"]
+    return out
+
+
+def write(df, table: str, opts: WriteOptions, keep_state: bool = False) -> str:
+    """Write ``df`` to the tile table ``table``; see :func:`databricks.labs.gbx.tiles.functions.gbx_tiles_write`.
+
+    An append or a merge forgets the overview records of the steps it writes (``forget_steps``); ``keep_state`` is for
+    ``gbx_tiles_build_overviews``'s own writes of the levels its records name."""
     opts.validate()
     cols = C.resolve_columns(df.schema, opts)
     parts = _check_table_name(table)
@@ -742,11 +1123,17 @@ def write(df, table: str, opts: WriteOptions) -> str:
     stage = _stage_name(parts)
     merged_stage = stage + "_m"
     view = f"__gbx_tiles_{uuid.uuid4().hex}"
+    merged_made = False
     try:
         _materialise(df, cols, stage)
         staged = spark.table(stage)
         rows = _per_zoom(staged, keys)
         ext = _check_frame(rows, keys)
+        if existing is None:
+            time_props = _time_props(staged, cols, opts, None)
+        else:  # an append or a merge: its properties come from the whole table in _refresh
+            _check_period_before_commit(spark, table, staged, cols, opts, existing)
+            time_props = None
         sample = [
             bytes(r["tile"]) for r in staged.select("tile").limit(_SAMPLE).collect()
         ]
@@ -757,22 +1144,29 @@ def write(df, table: str, opts: WriteOptions) -> str:
             else None
         )
         C.check_encoding_type(opts.encoding, tile_type)
-        _check_uniform(rows, _sample_class(sample))
+        sample_class = _sample_class(sample)
+        _check_uniform(rows, sample_class)
+        if sample_class == "gzip":
+            _check_gzip_inner(staged, rows)
         if existing is not None:
             _check_same_kind(existing, tile_type, compression)
         try:
-            final = (
-                _dedupe(spark, staged, keys, tile_type, merged_stage)
-                if ext["duplicates"]
-                else staged
-            )
+            if ext["duplicates"]:
+                merged_made = True  # the stage the next finally drops exists from here
+                final = _dedupe(
+                    spark, staged, keys, tile_type, merged_stage, ext["duplicates"]
+                )
+            else:
+                final = staged
             final.select(*[_q(n) for n in out_columns(cols)]).createOrReplaceTempView(
                 view
             )
             if existing is None and existing_props is None and opts.mode != "overwrite":
                 # an append or a merge that creates the table: another writer may create it first, and then this write
                 # joins that table as the append or merge it asked for
-                props = _props(opts, cols, tile_type, compression, ext, tilesets)
+                props = _props(
+                    opts, cols, tile_type, compression, ext, tilesets, time_props
+                )
                 if not _create(
                     spark, table, view, cols, props, staged.schema, replace=False
                 ):
@@ -781,7 +1175,10 @@ def write(df, table: str, opts: WriteOptions) -> str:
                     _check_same_encoding(existing, opts.encoding)
                     _check_same_kind(existing, tile_type, compression)
             elif existing is None:
-                props = _props(opts, cols, tile_type, compression, ext, tilesets)
+                props = _props(
+                    opts, cols, tile_type, compression, ext, tilesets, time_props
+                )
+                clear_state(spark, table)  # before the rows change: see clear_state
                 if existing_props is not None and _same_shape(
                     spark, table, existing_props, cols, staged.schema
                 ):
@@ -789,14 +1186,24 @@ def write(df, table: str, opts: WriteOptions) -> str:
                 else:
                     _create(spark, table, view, cols, props, staged.schema)
             if existing is not None:
-                if opts.mode == "append":
-                    retry_conflict(
-                        lambda: _append(spark, table, view, final, keys), "the append"
-                    )
-                else:
-                    retry_conflict(
-                        lambda: _merge(spark, table, view, keys), "the merge"
-                    )
+                # after every check and before the rows change, as clear_state: a write that stops after it leaves a
+                # step with no record (a later build refuses its levels as foreign), never a record over changed rows
+                held = [] if keep_state else forget_steps(spark, table, staged, cols)
+                try:
+                    if opts.mode == "append":
+                        retry_conflict(
+                            lambda: _append(spark, table, view, final, keys),
+                            "the append",
+                        )
+                    else:
+                        retry_conflict(
+                            lambda: _merge(spark, table, view, keys), "the merge"
+                        )
+                except (
+                    Exception
+                ):  # noqa: BLE001 - the rows did not change: their records hold again
+                    _restore_records(spark, table, held)
+                    raise
                 # the extent is worked out again until no other commit came between, so a concurrent writer's tiles are in it
                 _refresh_settled(
                     spark, table, opts, cols, tile_type, compression, tilesets
@@ -813,12 +1220,15 @@ def write(df, table: str, opts: WriteOptions) -> str:
             raise
     finally:
         _drop(spark, view, view=True)
-        _drop(spark, merged_stage)
+        if merged_made:  # only a write with repeated keys makes this stage
+            _drop(spark, merged_stage)
         _drop(spark, stage)
     return table
 
 
-def _props(opts, cols, tile_type, compression, ext, tilesets=None) -> Dict[str, str]:
+def _props(
+    opts, cols, tile_type, compression, ext, tilesets=None, time=None
+) -> Dict[str, str]:
     override = None
     if (
         opts.bounds is not None
@@ -846,6 +1256,7 @@ def _props(opts, cols, tile_type, compression, ext, tilesets=None) -> Dict[str, 
         encoding=opts.encoding,
         bounds_override=override,
         metadata_tilesets=tilesets,
+        time=time,
     )
 
 
@@ -855,17 +1266,30 @@ def _refresh(spark, table, opts, cols, tile_type, compression, tilesets=None) ->
     This is a second commit: a failure between the write and this ALTER leaves the zoom range and bounds stale until
     the next write to the table.
     """
-    ext = _extent(_per_zoom(spark.table(table)))
+    zoom_rows, steps = _scan_table(spark.table(table), cols)
+    ext = _extent(zoom_rows)
     assert ext is not None
+    current = table_properties(spark, table)
     if (
         opts.bounds is None
     ):  # an append or a merge that gives no box keeps the one the table was given
-        kept = table_properties(spark, table).get(C.PROP + "bounds_override")
+        kept = current.get(C.PROP + "bounds_override")
         if kept:
             opts = dataclasses.replace(opts, bounds=tuple(json.loads(kept)))
-    props = _props(opts, cols, tile_type, compression, ext, tilesets)
+    time_props = _time_props(
+        spark.table(table), cols, opts, C.read_properties(current), steps
+    )
+    props = _props(opts, cols, tile_type, compression, ext, tilesets, time_props)
     kv = _kv({k: v for k, v in props.items() if not k.startswith("delta.")})
     spark.sql(f"ALTER TABLE {table} SET TBLPROPERTIES ({kv})")
+    # a time key this table no longer has (a series that turned irregular has no period) must not keep its old value
+    stale = [
+        PROP + k for k in C._TIME_KEYS if PROP + k in current and PROP + k not in props
+    ]
+    if stale:
+        spark.sql(
+            f"ALTER TABLE {table} UNSET TBLPROPERTIES IF EXISTS ({', '.join(_lit(k) for k in stale)})"
+        )
 
 
 def _created_by_another(

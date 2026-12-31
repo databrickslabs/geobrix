@@ -1,5 +1,5 @@
 {
-  "read": "2026-12-16",
+  "read": "2026-12-31",
   "schema": "geospatial_docs.strata",
   "volume": "/Volumes/geospatial_docs/strata/data/tiles",
   "tables": [
@@ -65,7 +65,7 @@
       "engines": [
         "rt"
       ],
-      "definition": "CREATE VIEW strata.tiles (\n  tileset COMMENT 'vector_basin',\n  tile_id COMMENT 'PMTiles tile id',\n  z COMMENT 'Zoom level',\n  x COMMENT 'Tile column from the west',\n  y COMMENT 'Tile row from the north',\n  tile COMMENT 'Gzip-compressed Mapbox vector tile',\n  tile_type COMMENT 'mvt, png or webp',\n  encoding COMMENT 'terrain-rgb for the terrain tiles (heights packed in the colour bytes, the mapbox encoding); NULL for every other tile')\nCOMMENT 'Every web tile of Strata in one view: the vector tiles (tiles_mvt), and the PNG and WebP raster tiles. Look a tile up by tile_id and tileset.'\nWITH SCHEMA COMPENSATION\nAS SELECT tileset, tile_id, z, x, y, tile, 'mvt' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.tiles_mvt\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'png' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.tiles_png\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'webp' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.tiles_webp\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'png' AS tile_type, 'terrain-rgb' AS encoding FROM `geospatial_docs`.`strata`.tiles_terrain\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'mvt' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.scale_tiles_mvt\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'png' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.scale_tiles_png\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'png' AS tile_type, 'terrain-rgb' AS encoding FROM `geospatial_docs`.`strata`.scale_tiles_terrain\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'webp' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.scale_tiles_naip\nUNION ALL\nSELECT concat(tileset, '_', CAST(year AS STRING)) AS tileset, tile_id, z, x, y, tile, 'webp' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.scale_tiles_timelapse\n"
+      "definition": "CREATE VIEW strata.tiles (\n  tileset COMMENT 'vector_basin',\n  tile_id COMMENT 'PMTiles tile id',\n  z COMMENT 'Zoom level',\n  x COMMENT 'Tile column from the west',\n  y COMMENT 'Tile row from the north',\n  tile COMMENT 'Gzip-compressed Mapbox vector tile',\n  tile_type COMMENT 'mvt, png or webp',\n  encoding COMMENT 'terrain-rgb for the terrain tiles (heights packed in the colour bytes, the mapbox encoding); NULL for every other tile')\nCOMMENT 'Every web tile of Strata in one view: the vector tiles (tiles_mvt), and the PNG and WebP raster tiles. Look a tile up by tile_id and tileset.'\nWITH SCHEMA COMPENSATION\nAS SELECT tileset, tile_id, z, x, y, tile, 'mvt' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.tiles_mvt\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'png' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.tiles_png\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'webp' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.tiles_webp\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'png' AS tile_type, 'terrain-rgb' AS encoding FROM `geospatial_docs`.`strata`.tiles_terrain\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'mvt' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.scale_tiles_mvt\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'png' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.scale_tiles_png\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'png' AS tile_type, 'terrain-rgb' AS encoding FROM `geospatial_docs`.`strata`.scale_tiles_terrain\nUNION ALL\nSELECT tileset, tile_id, z, x, y, tile, 'webp' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.scale_tiles_naip\nUNION ALL\nSELECT concat(tileset, '_', CAST(year(vintage) AS STRING)) AS tileset, tile_id, z, x, y, tile, 'webp' AS tile_type, CAST(NULL AS STRING) AS encoding FROM `geospatial_docs`.`strata`.scale_tiles_timelapse\n"
     },
     {
       "name": "tiles_mvt",
@@ -1863,32 +1863,32 @@
       "bytes": 2595828731
     },
     {
-      "name": "naip_lease_a_2012.pmtiles",
-      "bytes": 7502125
+      "name": "naip_lease_a/2012.pmtiles",
+      "bytes": 8422196
     },
     {
-      "name": "naip_lease_a_2014.pmtiles",
-      "bytes": 6371541
+      "name": "naip_lease_a/2014.pmtiles",
+      "bytes": 7226249
     },
     {
-      "name": "naip_lease_a_2016.pmtiles",
-      "bytes": 5145890
+      "name": "naip_lease_a/2016.pmtiles",
+      "bytes": 5832489
     },
     {
-      "name": "naip_lease_a_2018.pmtiles",
-      "bytes": 7492231
+      "name": "naip_lease_a/2018.pmtiles",
+      "bytes": 8572673
     },
     {
-      "name": "naip_lease_a_2020.pmtiles",
-      "bytes": 5958931
+      "name": "naip_lease_a/2020.pmtiles",
+      "bytes": 6970226
     },
     {
-      "name": "naip_lease_a_2022.pmtiles",
-      "bytes": 5959340
+      "name": "naip_lease_a/2022.pmtiles",
+      "bytes": 6837521
     },
     {
-      "name": "naip_lease_a_2024.pmtiles",
-      "bytes": 4839578
+      "name": "naip_lease_a/2024.pmtiles",
+      "bytes": 5766867
     },
     {
       "name": "ndvi_2012.pmtiles",

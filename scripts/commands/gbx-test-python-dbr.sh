@@ -35,6 +35,9 @@ SERVERLESS=false
 ENV_VERSION=6
 WHEEL=""
 JAR=""
+SPARK_CONFS=()
+EXTRAS=""
+EXTRA_DEPS=""
 WS_DIR=""
 RUN_NAME=""
 DRY_RUN=false
@@ -65,6 +68,10 @@ ${BOLD}OPTIONS:${NC}
     --env-version N      Serverless environment version (default 6).
     --wheel VOLPATH      The geobrix env wheel on a Volume (for --new-cluster and --serverless).
     --jar VOLPATH        With --new-cluster: the GeoBrix JAR on a Volume, installed as a cluster library (the JVM level).
+    --spark-conf K=V     With --new-cluster: a Spark config set on the cluster before its first session (repeatable),
+                         for example spark.sql.session.timeZone=America/New_York.
+    --extras CSV         With --serverless: geobrix extras to install (the runner's default is stac,vizx), for example zarr,vizx.
+    --extra-deps CSV     With --serverless: more pip requirements, added after pytest (which is always installed).
     --ws-dir WSPATH      Workspace folder of the generated notebook (one per run when runs overlap).
     --run-name LABEL     Label added to the job run's name (gbx-nb:gbx_dbr_docs_tests [LABEL]), to tell runs apart.
     --profile NAME       Databricks CLI profile for a Databricks run (required with it; never chosen for you)
@@ -159,6 +166,18 @@ while [[ $# -gt 0 ]]; do
             JAR="$2"
             shift 2
             ;;
+        --spark-conf)
+            SPARK_CONFS+=("$2")
+            shift 2
+            ;;
+        --extras)
+            EXTRAS="$2"
+            shift 2
+            ;;
+        --extra-deps)
+            EXTRA_DEPS="$2"
+            shift 2
+            ;;
         --ws-dir)
             WS_DIR="$2"
             shift 2
@@ -204,8 +223,16 @@ if [ "$TARGETS" -gt 1 ]; then
     echo -e "${RED}❌ Pass one of --cluster-id, --new-cluster, --serverless${NC}"
     exit 1
 fi
+if { [ -n "$EXTRAS" ] || [ -n "$EXTRA_DEPS" ]; } && [ "$SERVERLESS" != true ]; then
+    echo -e "${RED}❌ --extras and --extra-deps go with --serverless (a classic cluster installs from the notebook's %pip cells)${NC}"
+    exit 1
+fi
 if [ -n "$JAR" ] && [ -z "$NEW_CLUSTER" ]; then
     echo -e "${RED}❌ --jar goes with --new-cluster (a running cluster has its libraries; Serverless takes no JAR)${NC}"
+    exit 1
+fi
+if [ "${#SPARK_CONFS[@]}" -gt 0 ] && [ -z "$NEW_CLUSTER" ]; then
+    echo -e "${RED}❌ --spark-conf goes with --new-cluster (a running cluster and Serverless have their own config)${NC}"
     exit 1
 fi
 if [ "$TARGETS" -eq 0 ] && [ "$DRY_RUN" = true ]; then
@@ -281,10 +308,12 @@ PY
     elif [ -n "$NEW_CLUSTER" ]; then
         RUN_ARGS=(--new-cluster "$NEW_CLUSTER")
     else
-        RUN_ARGS=(--env-version "$ENV_VERSION" --extra-deps pytest)
+        RUN_ARGS=(--env-version "$ENV_VERSION" --extra-deps "pytest${EXTRA_DEPS:+,$EXTRA_DEPS}")
+        [ -n "$EXTRAS" ] && RUN_ARGS+=(--extras "$EXTRAS")
     fi
     [ -n "$WHEEL" ] && RUN_ARGS+=(--wheel "$WHEEL")
     [ -n "$JAR" ] && RUN_ARGS+=(--jar "$JAR")
+    for kv in ${SPARK_CONFS[@]+"${SPARK_CONFS[@]}"}; do RUN_ARGS+=(--spark-conf "$kv"); done
     [ -n "$WS_DIR" ] && RUN_ARGS+=(--ws-dir "$WS_DIR")
     [ -n "$RUN_NAME" ] && RUN_ARGS+=(--run-name "$RUN_NAME")
     RUN_ARGS+=(--notebook "$NOTEBOOK" --profile "$PROFILE" --timeout-min "$TIMEOUT_MIN")

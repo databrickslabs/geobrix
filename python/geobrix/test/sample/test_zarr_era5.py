@@ -280,3 +280,47 @@ def test_a_streamed_store_is_consolidated_after_its_last_shard(tmp_path):
         workers=2,
     )
     _assert_consolidated(out["c.zarr"])
+
+
+def test_minimal_bundle_script_cuts_a_real_forecast_into_the_bundle_layout(tmp_path):
+    netCDF4 = pytest.importorskip("netCDF4")
+    mod = _bundle_script()
+    if not mod.FORECAST_SRC.is_file():
+        pytest.skip("the ECMWF forecast test file is not in this checkout")
+
+    assert mod.main(["--forecast-only", "--out", str(tmp_path)]) == 0
+
+    out = tmp_path / mod.FORECAST_SUBDIR / mod.FORECAST_CUT
+    assert out.stat().st_size < 1_000_000  # a small cut, not the 56 MB source
+    with netCDF4.Dataset(out) as cut, netCDF4.Dataset(mod.FORECAST_SRC) as src:
+        assert {"t2m", "u100", "v100"} <= set(cut.variables)
+        assert cut.dimensions["time"].size == 9 and cut.Conventions == src.Conventions
+        # the file carries its licence, source and the cut
+        assert cut.license == "CC-BY-4.0" and "ECMWF" in cut.institution
+        assert "IFS open data" in cut.source
+        assert (
+            cut.history.startswith(src.history)
+            and "cut to 0-10E, 45-55N" in cut.history
+        )
+        assert (
+            cut["time"].units == src["time"].units
+            and cut["time"].calendar == src["time"].calendar
+        )
+        lon, lat = cut["longitude"][:], cut["latitude"][:]
+        assert (
+            0.0 <= lon.min()
+            and lon.max() <= 10.0
+            and 45.0 <= lat.min()
+            and lat.max() <= 55.0
+        )
+        # the window holds the source's own values
+        x0 = int((lon[0] - src["longitude"][0]) / 0.25)
+        y0 = int((src["latitude"][0] - lat[0]) / 0.25)
+        assert (cut["t2m"][:][0, 0, 0] == src["t2m"][:][0, y0, x0]).all()
+
+
+def test_minimal_bundle_script_refuses_both_only_flags(tmp_path, capsys):
+    mod = _bundle_script()
+    assert mod.main(["--forecast-only", "--zarr-only", "--out", str(tmp_path)]) == 2
+    assert "--forecast-only and --zarr-only" in capsys.readouterr().err
+    assert not any(tmp_path.iterdir())

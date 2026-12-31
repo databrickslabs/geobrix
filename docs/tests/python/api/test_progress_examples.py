@@ -16,6 +16,19 @@ def test_step_example(capsys):
     assert re.fullmatch(r"\.\.\. \[3/9\] done in \d+ s: 50,565 rows", out[-1])
 
 
+def test_step_status_example(capsys):
+    assert ex.step_status_example() == 8
+    out = capsys.readouterr().out.splitlines()
+    beats = [x for x in out if "still running" in x]
+    assert beats and beats[0].endswith(" - 2 of 8 steps written, 2.0 KB")
+
+
+def test_series_status_two_exports_example():
+    newest, first = ex.series_status_two_exports_example()
+    assert newest.startswith("0 of 20 steps written")
+    assert first.startswith("0 of 10 steps written")
+
+
 def test_step_failure_example(capsys):
     assert ex.step_failure_example() == "file not found"
     out = capsys.readouterr().out.splitlines()

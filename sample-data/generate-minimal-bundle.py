@@ -22,6 +22,11 @@ The bundle also holds a small synthetic ERA5-like Zarr cube (global/era5-weather
 Zarr v3 store and a Zarr v2 store). It is made from code, not clipped from the full bundle, so
 `--zarr-only` writes just the cube and needs no source bundle. Needs xarray and zarr.
 The cube is gitignored (generated, not tracked): a fresh clone has to run this to get it.
+
+The bundle also holds a small cut of a real ECMWF forecast (global/ecmwf-forecast/forecast_cut.nc: a
+CF NetCDF of 2 m temperature and 100 m wind, nine 3-hourly steps over a 10 degree window). It is cut
+from the tracked test file src/test/resources/binary/netcdf-ECMWF/forecast.nc, so it needs no source
+bundle either; `--forecast-only` writes just that file. Needs netCDF4.
 """
 
 from __future__ import annotations
@@ -568,6 +573,76 @@ def run_zarr_era5(out_root: Path) -> bool:
     return True
 
 
+FORECAST_SRC = SCRIPT_DIR.parent / "src" / "test" / "resources" / "binary" / "netcdf-ECMWF" / "forecast.nc"
+FORECAST_SUBDIR = "global/ecmwf-forecast"
+FORECAST_CUT = "forecast_cut.nc"
+# The window of the cut, in the file's own axes: longitude 0 to 10 degrees east, latitude 55 to 45 degrees north.
+FORECAST_LON = (0.0, 10.0)
+FORECAST_LAT = (45.0, 55.0)
+
+
+def run_forecast_cut(out_root: Path) -> bool:
+    """Write a small real CF NetCDF under out_root/global/ecmwf-forecast: the tracked ECMWF forecast test file cut to a
+    window, every variable and all nine steps. The values stay as stored (packed integers, scale and offset), the CF
+    time axis and the attributes are copied as they are.
+
+    ECMWF IFS open data (CC-BY-4.0), as converted by grib_to_netcdf. The file carries that licence, its source and the
+    cut in its global attributes (``license``, ``institution``, ``source``, ``history``).
+    """
+    try:
+        import netCDF4
+        import numpy as np
+    except ImportError as e:
+        print(f"Skipping the ECMWF forecast cut (needs netCDF4): {e}", file=sys.stderr)
+        return False
+    if not FORECAST_SRC.is_file():
+        print(f"Skipping the ECMWF forecast cut: {FORECAST_SRC} is not in the checkout", file=sys.stderr)
+        return False
+    out = out_root / FORECAST_SUBDIR / FORECAST_CUT
+    out.parent.mkdir(parents=True, exist_ok=True)
+    print(f"Generating the ECMWF forecast cut at {out}")
+    with netCDF4.Dataset(FORECAST_SRC) as src, netCDF4.Dataset(out, "w", format="NETCDF4") as dst:
+        for d in (src, dst):
+            d.set_auto_maskandscale(False)
+        lon, lat = src["longitude"][:], src["latitude"][:]
+        xi = np.where((lon >= FORECAST_LON[0]) & (lon <= FORECAST_LON[1]))[0]
+        yi = np.where((lat >= FORECAST_LAT[0]) & (lat <= FORECAST_LAT[1]))[0]
+        sizes = {"longitude": len(xi), "latitude": len(yi), "time": src.dimensions["time"].size}
+        for name, n in sizes.items():
+            dst.createDimension(name, n)
+        attrs = {k: src.getncattr(k) for k in src.ncattrs()}
+        window = (
+            f"{FORECAST_LON[0]:g}-{FORECAST_LON[1]:g}E, {FORECAST_LAT[0]:g}-{FORECAST_LAT[1]:g}N"
+        )
+        history = attrs.get("history", "")
+        attrs.update(
+            {
+                "institution": "European Centre for Medium-Range Weather Forecasts (ECMWF)",
+                "source": f"ECMWF IFS open data forecast, cut to {window}",
+                "license": "CC-BY-4.0",
+                # no date here: two runs write the same bytes
+                "history": (history + "\n" if history else "")
+                + f"cut to {window} by gbx:data:generate-minimal-bundle",
+            }
+        )
+        dst.setncatts(attrs)
+        for name, var in src.variables.items():
+            fill = var.getncattr("_FillValue") if "_FillValue" in var.ncattrs() else None
+            out_var = dst.createVariable(name, var.dtype, var.dimensions, zlib=True, complevel=6, fill_value=fill)
+            out_var.setncatts({k: var.getncattr(k) for k in var.ncattrs() if k != "_FillValue"})
+            out_var.set_auto_maskandscale(False)
+            if name == "longitude":
+                out_var[:] = lon[xi]
+            elif name == "latitude":
+                out_var[:] = lat[yi]
+            elif var.dimensions == ("time",):
+                out_var[:] = var[:]
+            else:
+                out_var[:] = var[:][:, yi[0] : yi[-1] + 1, xi[0] : xi[-1] + 1]
+    print(f"  {out.name}: {out.stat().st_size} bytes")
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description="Generate minimal doc-test bundle from full sample-data (bbox-based extraction)."
@@ -589,8 +664,16 @@ def main(argv: list[str] | None = None) -> int:
                     help="Max vector features per layer (default: 10)")
     ap.add_argument("--zarr-only", action="store_true",
                     help="Write only the synthetic Zarr ERA5-like cube (needs no source bundle)")
+    ap.add_argument("--forecast-only", action="store_true",
+                    help="Write only the ECMWF forecast cut (needs no source bundle)")
     args = ap.parse_args(argv)
 
+    if args.forecast_only and args.zarr_only:
+        print("--forecast-only and --zarr-only cannot be combined. Fix: pass one, or neither for the full bundle.", file=sys.stderr)
+        return 2
+    if args.forecast_only:
+        args.out.mkdir(parents=True, exist_ok=True)
+        return 0 if run_forecast_cut(args.out) else 1
     if args.zarr_only:
         args.out.mkdir(parents=True, exist_ok=True)
         return 0 if run_zarr_era5(args.out) else 1
@@ -617,6 +700,7 @@ def main(argv: list[str] | None = None) -> int:
     # The cube is made from code and needs xarray and zarr: without them it is skipped (the
     # message says so), which leaves the clipped datasets complete, so it does not fail the run.
     run_zarr_era5(args.out)
+    run_forecast_cut(args.out)
     return 0 if ok else 1
 
 

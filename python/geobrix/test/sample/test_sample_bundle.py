@@ -40,6 +40,7 @@ def test_sample_package_all():
     assert hasattr(sample, "run_complete_bundle")
     assert set(sample.__all__) == {
         "ArcGisFeatureDownloader",
+        "ArcoEra5Downloader",
         "CsbDownloader",
         "DemDownloader",
         "EmitDownloader",
@@ -58,6 +59,7 @@ def test_sample_package_all():
         "VolumeWriteError",
         "WellsDownloader",
         "WorldPopDownloader",
+        "download_arco_era5",
         "download_csb_state",
         "download_dem_aoi",
         "download_emit_aoi",

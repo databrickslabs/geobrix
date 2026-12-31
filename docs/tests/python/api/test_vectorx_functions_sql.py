@@ -70,6 +70,7 @@ def vectorx_registered(spark):
             "gbx_st_coverageinvalidedges_array",
             # the generators are table functions (FROM t, LATERAL f(...)), installed by the manager
             "gbx_st_asmvt_pyramid",
+            "gbx_st_asgeojson_pyramid",
             "gbx_st_triangulate",
             "gbx_st_interpolateelevationbbox",
             "gbx_st_interpolateelevationgeom",
@@ -145,6 +146,24 @@ def test_st_asmvt_pyramid_sql_example(vectorx_registered):
     for row in result:
         assert row["mvt_bytes"] is not None
         assert len(row["mvt_bytes"]) > 0
+
+
+def test_st_asgeojson_pyramid_sql_example(vectorx_registered):
+    """Run the ``gbx_st_asgeojson_pyramid`` SQL example: one GeoJSON tile per zoom level."""
+    import json
+
+    spark = vectorx_registered
+    sql = vectorx_functions_sql.st_asgeojson_pyramid_sql_example()
+    result = spark.sql(_statement(sql)).collect()
+    assert sorted((r["z"], r["x"], r["y"]) for r in result) == [
+        (0, 0, 0),
+        (1, 1, 1),
+        (2, 2, 2),
+    ]
+    for row in result:
+        doc = json.loads(bytes(row["bytes"]))
+        assert doc["type"] == "FeatureCollection"
+        assert doc["features"][0]["properties"] == {"name": "origin", "id": 1}
 
 
 def test_st_triangulate_sql_example(vectorx_registered):

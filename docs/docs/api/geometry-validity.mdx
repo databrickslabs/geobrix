@@ -28,6 +28,19 @@ GeoBrix fills those gaps with two functions:
 - **`gbx_st_explainvalidity`** — *diagnose*: returns a JSON string with the SFS violation class, a stable code, and the coordinate where the violation occurs.
 - **`gbx_st_makevalid`** — *repair*: returns a valid geometry, preserving the original CRS.
 
+## Product `st_makevalid` or `gbx_st_makevalid`
+
+On Databricks Runtime 19, Serverless environment 6 and Databricks SQL, use the product
+[`st_makevalid`](https://docs.databricks.com/aws/en/sql/language-manual/functions/st_makevalid) first.
+It takes a `GEOMETRY`, keeps its SRID and returns a 2D result.
+
+Use `gbx_st_makevalid` for these cases:
+
+- **Earlier runtimes.** It runs on Databricks Runtime 17.3 and 18, and on Serverless environment 5.
+- **A repair strategy.** Its `level` argument selects `'linework'`, `'structure'` or `'ogc'`.
+- **Z and M values.** The product function drops them.
+- **WKB or WKT input.** It reads WKB, EWKB, WKT and EWKT without a convert to `GEOMETRY`.
+
 ## ST_IsValid vs Shapely vs GeoBrix
 
 Understanding which tool catches which invalidity class matters for the conditional-repair pattern.

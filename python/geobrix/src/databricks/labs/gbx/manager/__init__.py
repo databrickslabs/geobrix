@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from databricks.labs.gbx import _api, manifest
-from databricks.labs.gbx.manager import capabilities, levels, messages
+from databricks.labs.gbx.manager import capabilities, levels, messages, zone
 from databricks.labs.gbx.manager.levels import Choice
 
 
@@ -310,15 +310,30 @@ def _register_names(
         capabilities.forget(spark)
     # a native session's default can be a SQL kernel (`levels.NATIVE_PREFERENCE`): the names whose row lists one need the SQL
     # function probe, which `detect` runs with the JVM probes only, and Serverless reports no SQL functions to the other levels
-    kernel_names = {
+    native_kernel_names = {
         n
         for n in names
         if mode == "native" and "L0" in levels.NATIVE_PREFERENCE.get(n, ())
     }
-    need_jvm = any("L1" in man.functions[n].levels for n in names) or bool(kernel_names)
+    need_jvm = any("L1" in man.functions[n].levels for n in names) or bool(
+        native_kernel_names
+    )
     caps = capabilities.detect(spark, need_jvm)
+    # A name that may take its SQL kernel in this mode (its row lists L0, wkb or native) needs the SQL-function probe, which
+    # `detect` leaves out when no name has a JVM row: a registration of one such name (the first use of a Python API function, or
+    # `register_family`) would otherwise read "SQL functions are unavailable" and lose the kernel. The probe is the session's own
+    # two statements, never a JVM probe (that uploads the JAR on Spark Connect), and Serverless keeps reporting none.
+    kernel_names = native_kernel_names | {
+        n
+        for n in names
+        if "L0"
+        in levels.order(man.functions[n], mode)
+        + ((prefer[n],) if prefer.get(n) in man.functions[n].levels else ())
+    }
     kernel_caps = caps
-    if kernel_names and not caps.sql_functions:
+    if not caps.sql_functions and (
+        native_kernel_names or (kernel_names and not caps.serverless)
+    ):
         kernel_caps = dataclasses.replace(
             caps, sql_functions=capabilities.sql_functions_supported(spark)
         )
@@ -341,14 +356,24 @@ def _register_names(
             lines.append((n, f"geobrix: {n} not registered ({why})"))
             continue
         chosen.append((n, fn, choice))
-    installed = _each(
-        spark,
-        [(fn, choice, n in overrides) for n, fn, choice in chosen],
-        lambda item: _install_one(
+
+    def install_item(item):
+        return _install_one(
             spark, kernel_caps if item[0].sql_name in kernel_names else caps, *item
-        ),
-        prepare=lambda item: _warm_imports(item[0]),
+        )
+
+    items = [(fn, choice, n in overrides) for n, fn, choice in chosen]
+    # A row created under a fixed time zone (`session_zone`) changes the session's zone for the moment of its CREATE, so it is
+    # created after the others and alone: no other function is created while the zone is set.
+    free = [i for i in items if zone.zone_of(i[0]) is None]
+    fixed = [i for i in items if zone.zone_of(i[0]) is not None]
+    done_free = iter(
+        _each(spark, free, install_item, prepare=lambda item: _warm_imports(item[0]))
     )
+    done_fixed = iter([install_item(i) for i in fixed])
+    installed = [
+        next(done_fixed if zone.zone_of(i[0]) is not None else done_free) for i in items
+    ]
     for (n, _fn, _choice), (done, said) in zip(chosen, installed):
         out[n] = done
         lines.extend(said)
@@ -721,9 +746,12 @@ def _install(spark, fn, choice: Choice, caps, forced: bool, lines) -> Choice:
 
                     with _light_deps(fn):
                         jvm._install_light_side(spark, fn)
-                spark.sql(
-                    sqlwrap.sql_kernel(fn, native="wkb" not in levels.l0_modes(fn))
-                )
+                with zone.creating(
+                    spark, fn
+                ):  # a row with a `session_zone` is created under it
+                    spark.sql(
+                        sqlwrap.sql_kernel(fn, native="wkb" not in levels.l0_modes(fn))
+                    )
             except (
                 Exception
             ) as exc:  # noqa: BLE001 - the engine's refusal is the reason a lower level serves

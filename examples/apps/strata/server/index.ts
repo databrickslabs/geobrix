@@ -7,7 +7,7 @@ import { readTileTargets } from './tiles/catalog.js';
 import { StatementEngine } from './tiles/engines.js';
 import { LakebaseTileEngine } from './tiles/lakebaseEngine.js';
 import { LakebaseTileReader } from './tiles/lakebaseTiles.js';
-import { PmtilesVolume } from './tiles/pmtilesVolume.js';
+import { PmtilesVolume, stepPath } from './tiles/pmtilesVolume.js';
 import { stopBeforeExit } from './shutdown.js';
 import { buildRehearsal, registerLiveRoutesFor, runnerFor } from './wiring.js';
 import { aoiQueryGuard } from './routes/aoiQueryGuard.js';
@@ -143,7 +143,8 @@ createApp({
             })
           : batching(new LakebaseTileReader({ pg, schema: CONFIG.lakebaseSchema, target: (tileset) => TILE_TARGETS?.get(tileset) }));
       }
-      const volume = PmtilesVolume.fromVolume(workspaceAuth(), TILES_DIR);
+      const volume = PmtilesVolume.fromVolume(workspaceAuth(), TILES_DIR, (t) => stepPath(TILE_TARGETS?.get(t), t));
+      volume.allowSeries([...(TILE_TARGETS?.values() ?? [])].filter((t) => t.timeCol).map((t) => t.tileset));
       registerStrataRoutes(app, { volume, engines, defaults: { strata_schema: CONFIG.schemaFqn } });
       registerEngineConnect(app, {
         cfg: CONFIG,

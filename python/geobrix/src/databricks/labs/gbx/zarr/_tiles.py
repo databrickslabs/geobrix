@@ -484,9 +484,20 @@ def _data_range(start: int, stop: int, n: int, flip: bool) -> tuple[int, int]:
 
 
 def _label(value) -> str:
-    """A coordinate value as tile metadata spells it (as the NetCDF reader does)."""
+    """A coordinate value as tile metadata spells it (as the NetCDF reader does).
+
+    A time is ISO 8601 UTC text with a ``Z`` (``2021-08-29T00:00:00Z``), so a cast to TIMESTAMP gives
+    the same instant in any session time zone.
+    """
     if isinstance(value, np.datetime64):
-        return str(value)
+        from databricks.labs.gbx.ds._netcdf import utc_iso_text
+
+        try:
+            return utc_iso_text(value)
+        except (
+            ValueError
+        ):  # NaT, or a year outside 1-9999: no instant to write, keep numpy's own text
+            return str(value)
     if isinstance(value, np.generic):
         value = value.item()
     return str(float(value)) if isinstance(value, float) else str(value)

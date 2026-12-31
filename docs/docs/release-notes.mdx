@@ -8,7 +8,7 @@ title: Release Notes
 :::info Current version: 0.6.1
 :::
 
-This page lists the key items of each release, in three groups: new, changed and breaking. The detail for 0.6.2 is on [New](./release-notes/0-6-2/new.mdx). The detail for 0.6.1 is on three pages: [New](./release-notes/0-6-1/new.mdx), [Changes](./release-notes/0-6-1/changes.mdx) and [Breaking](./release-notes/0-6-1/breaking.mdx). The detail for 0.6.0 is on three more: [New](./release-notes/0-6/new.mdx), [Changes](./release-notes/0-6/changes.mdx) and [Breaking](./release-notes/0-6/breaking.mdx). [Release Notes: 0.5.x and earlier](./release-notes-0-5-and-earlier.mdx) holds the detail for every earlier release.
+This page lists the key items of each release, in three groups: new, changed and breaking. The detail for 0.6.2 is on three pages: [New](./release-notes/0-6-2/new.mdx), [Changes](./release-notes/0-6-2/changes.mdx) and [Breaking](./release-notes/0-6-2/breaking.mdx). The detail for 0.6.1 is on three pages: [New](./release-notes/0-6-1/new.mdx), [Changes](./release-notes/0-6-1/changes.mdx) and [Breaking](./release-notes/0-6-1/breaking.mdx). The detail for 0.6.0 is on three more: [New](./release-notes/0-6/new.mdx), [Changes](./release-notes/0-6/changes.mdx) and [Breaking](./release-notes/0-6/breaking.mdx). [Release Notes: 0.5.x and earlier](./release-notes-0-5-and-earlier.mdx) holds the detail for every earlier release.
 
 To migrate from 0.5.x, see the [migration guide](./migration-0-6.mdx). For the 0.2 and 0.3 renames, search for the baseline name in the [rename tables](./release-notes-0-5-and-earlier.mdx#general).
 
@@ -19,7 +19,18 @@ To migrate from 0.5.x, see the [migration guide](./migration-0-6.mdx). For the 0
 ### New {#v062-new}
 
 - **[Overviews from children](./release-notes/0-6-2/new.mdx#overviews).** `gbx_tiles_build_overviews` builds the coarser zoom levels of a raster tile table from its finest zoom, so the source raster is read once. `gbx_rst_tileparent_agg` and `gbx_rst_tileparent` build one parent tile from up to four children, in SQL as well as Python. Terrain tiles average heights.
+- **[Tile series](./release-notes/0-6-2/new.mdx#tile-series).** A tile table keyed by time exports one PMTiles archive or one folder for each step, in one write job. A scheduled job appends the latest step and keeps a rolling window. `gbx_tiles_build_overviews` builds the levels of each step, and `pmtiles_series_layer` draws the series with a slider. [Data cubes](./data-cubes.mdx) shows how Zarr and NetCDF cubes feed it.
+- **[GeoJSON tiles](./release-notes/0-6-2/new.mdx#geojson-tiles).** `gbx_st_asgeojson_pyramid` encodes features as GeoJSON tiles, which a static `{z}/{x}/{y}.geojson` tree serves with no tile server.
 - **[XYZ folder writer](./release-notes/0-6-2/new.mdx#xyz-folder).** `xyz_gbx` writes a tile pyramid as `{z}/{x}/{y}.{ext}` files on a Volume for any static host or XYZ client. `gbx_tiles_to_folder` exports a tile table the same way.
+
+### Changes {#v062-changes}
+
+- **[Time of a tile table](./release-notes/0-6-2/changes.mdx#tile-tables).** A `datetime` with no zone, passed as `time=` on a TIMESTAMP table, is read as UTC. Before, it was read in the session time zone.
+- **[Vector tile times](./release-notes/0-6-2/changes.mdx#vector).** `gbx_st_asmvt` and `gbx_st_asmvt_pyramid` write DATE and TIMESTAMP properties as epoch milliseconds. A new `attrs_json` argument makes a TIMESTAMP exact in any session time zone.
+
+### Breaking {#v062-breaking}
+
+- **[Vector tile times are numbers](./release-notes/0-6-2/breaking.mdx#epoch-millis).** A client that filtered on the old text of a time property must filter on epoch milliseconds.
 
 ---
 

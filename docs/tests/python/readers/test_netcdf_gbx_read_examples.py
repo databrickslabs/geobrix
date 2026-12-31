@@ -74,3 +74,39 @@ def test_read_vector_trajectory(spark):
     ex.read_vector_trajectory(
         spark, str(_FIXTURES / "netcdf-dsg-trajectory" / "trajectories.nc")
     )
+
+
+from forecast_data import forecast_path  # noqa: E402
+
+_FORECAST = forecast_path()
+
+
+def _run(block, spark):
+    """Run a page block as written, with the names it uses, and return its namespace."""
+    ex._register(spark)
+    ns = {"spark": spark, "path": str(_FORECAST)}
+    exec(compile(block, "<page block>", "exec"), ns)
+    return ns
+
+
+def test_dim_index_pins_one_step(spark, capsys):
+    ns = _run(ex.READ_DIM_INDEX, spark)
+    assert ns["df"].count() == 1
+    assert "time=2" in capsys.readouterr().out
+
+
+def test_fanout_gives_a_row_per_step(spark):
+    ns = _run(ex.READ_FANOUT, spark)
+    assert ns["df"].count() == 9
+
+
+def test_band_dim_stacks_the_steps(spark, capsys):
+    ns = _run(ex.READ_BAND_DIM, spark)
+    assert ns["df"].count() == 1
+    assert ns["df"].selectExpr("gbx_rst_numbands(tile) AS bands").first()["bands"] == 9
+    assert "bands" in capsys.readouterr().out
+    meta = spark.read.format("netcdf_gbx").option("variable", "t2m").option("bandDim", "time") \
+        .option("bbox", "2,47,8,53").option("bboxCrs", "EPSG:4326").load(str(_FORECAST)) \
+        .select("tile.metadata").first()[0]
+    assert meta["bandDim"] == "time" and len(meta["bandCoords"].split(",")) == 9
+    assert meta["bandDescriptions"].startswith("time=")

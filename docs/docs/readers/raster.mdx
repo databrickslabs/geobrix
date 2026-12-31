@@ -253,7 +253,9 @@ df = spark.read.format("netcdf_gbx").load("/path/to/climate_model.nc")
 
 **Best for**: Large scientific datasets, satellite products (MODIS, Sentinel)
 
-HDF5 (Hierarchical Data Format) handles extremely large datasets with complex internal structures. NASA and ESA use it for satellite products. Like NetCDF, it often contains multiple subdatasets.
+HDF5 (Hierarchical Data Format) handles extremely large datasets with complex internal structures. NASA and ESA use it for satellite products.
+
+`raster_gbx` reads an HDF5 file with one 2-D dataset, as a tile with no CRS. It cannot pick a dataset (subdataset) from a file that holds several. It refuses such a file with a message that says what to do. Read the file with [`netcdf_gbx`](./netcdf), setting `group` for an HDF5 group, or convert one dataset to a GeoTIFF with `gdal.Translate`. See the [HDF5 driver row](../gdal-drivers/raster#raster-hdf5) for both.
 
 ### GRIB/GRIB2 - Weather Models
 

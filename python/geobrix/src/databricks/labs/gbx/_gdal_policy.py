@@ -42,6 +42,7 @@ import contextvars
 import copy
 import ctypes
 import functools
+import inspect
 import json
 import logging
 import os
@@ -298,6 +299,10 @@ def _carrying_class(cls, allowed: bool, cap: Optional[int] = None):
         for name in _HANDLER_METHODS
         if any(name in c.__dict__ for c in cls.__mro__[:-1])
     }
+    if "__init__" in own:
+        # Spark reads the constructor with ``inspect.getfullargspec``, which does not follow ``functools.wraps``: keep
+        # the signature, or a handler that takes the ``analyze`` result is built without it.
+        own["__init__"].__signature__ = inspect.signature(cls.__init__)
     return type(
         f"{cls.__name__}Carrying", (cls,), {"__module__": cls.__module__, **own}
     )

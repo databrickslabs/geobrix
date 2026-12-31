@@ -110,10 +110,14 @@ def _format_audit_line(audit: dict, max_embed_mb: float) -> str:
         "simplify": "simplifying",
         "static": "static fallback",
     }.get(verdict, verdict)
-    return (
+    line = (
         f"[vizx] {summary} = {total / 1_048_576:.1f}MB "
         f"{cmp} {max_embed_mb}MB → {verdict_desc}"
     )
+    shown, n_steps = audit.get("series_shown"), audit.get("series_total")
+    if shown is not None and n_steps is not None and shown < n_steps:
+        line += f" (showing {shown} of {n_steps} steps, embed budget)"
+    return line
 
 
 def plot_interactive(

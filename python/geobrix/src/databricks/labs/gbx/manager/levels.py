@@ -25,6 +25,9 @@ PREFERENCE: Dict[str, Tuple[str, ...]] = {
     "gbx_bng_eastnorthasbng": ("L0", "L3"),
     # cellarea: L0 0.19 s, L1 0.19 s, light 0.76 s over 1M rows locally (same session).
     "gbx_bng_cellarea": ("L1", "L0", "L3"),
+    # time_token: the SQL kernel against the Python UDF behind its wrapper, 1M rows, local (Docker, 2026-12-29), medians of 3:
+    # a constant period 1.75 s against 3.83 s (2.19x), a column of 3 periods 2.15 s against 3.89 s (1.81x).
+    "gbx_tiles_time_token": ("L0", "L3"),
     # transformcrs: the JVM level is 1.6x slower than light (47.7 s against 29.7 s over 1000 tiles) and the Java UDF
     # is 1.67x slower than the engine, so it is light. Its bespoke JVM expression and Java UDF are gone; the row's L1
     # block is the GDAL spec engine's alone, and that switch records its own order here.
@@ -398,9 +401,26 @@ NATIVE_JVM_RASTER_REASON = "the JVM level drops the raster's SRID from this geom
 NATIVE_L0_ONLY_REASON = "the SQL kernel calls the built-in spatial functions, which take a native GEOMETRY, and this session is in wkb mode"
 
 
-def no_sql_functions(fn) -> str:
-    """The refusal for a row whose level is a SQL wrapper on a session that cannot create SQL functions."""
-    return f"{fn.sql_name} needs a SQL function wrapper, and SQL functions are unavailable here"
+def no_sql_functions(fn, spec=None) -> str:
+    """The refusal for a row whose level is a SQL wrapper on a session that cannot create SQL functions. A row that
+    says how to run without one (``sql_function_fix``, an L3 key) has that as the Fix.
+    """
+    why = f"{fn.sql_name} needs a SQL function wrapper, and SQL functions are unavailable here"
+    fix = (spec or {}).get("sql_function_fix")
+    return f"{why}. Fix: {fix}" if fix else why
+
+
+def needs_sql_function(spec, caps: Capabilities) -> bool:
+    """True when the L3 spec's light UDF is only right behind the session's SQL wrapper here. The key is a bool, or a
+    ref (``pkg.module:ATTR``) to a function of ``caps`` that decides (whether the client and the server both have the
+    Arrow UDF that stands without a wrapper), so the level is refused before it is selected, never at install.
+    """
+    flag = spec.get("needs_sql_function")
+    if isinstance(flag, str):
+        from databricks.labs.gbx.manifest import resolve_ref
+
+        return bool(resolve_ref(flag)(caps))
+    return bool(flag)
 
 
 # An L3 spec with one of these keys has a light form of its own; without one the engine is its only light form.
@@ -445,6 +465,8 @@ def available(fn, level: str, caps: Capabilities) -> Optional[str]:
             return engine_unavailable(
                 fn, level, caps
             )  # the engine is this row's only light form
+        if not caps.sql_functions and needs_sql_function(spec, caps):
+            return no_sql_functions(fn, spec)
         needs = spec.get("needs", ())
         if (
             "osgeo" in needs

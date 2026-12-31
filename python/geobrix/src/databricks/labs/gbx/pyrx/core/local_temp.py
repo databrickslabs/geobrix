@@ -9,6 +9,7 @@ scratch in `ds/_scratch.py` (which stages under a UC Volume). See
 import atexit
 import hashlib
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -178,13 +179,70 @@ def gc_stale_local_temp(
 _STAGE_CAP_ENV = "GBX_STAGE_CACHE_MB"
 
 
-def _stage_cap_bytes(cache_dir: str, cached_bytes: int) -> int:
-    """Byte cap for one process's staging cache: ``GBX_STAGE_CACHE_MB`` if set,
-    else half the disk space available to the cache (free + already cached)."""
+_CACHE_DIR_NAME = re.compile(r"^(?P<prefix>.*?_)\d+_")  # <prefix><pid>_<random>
+
+
+def _live_caches(root: str, prefix: str) -> set:
+    """The names of the staging caches of this kind (``<prefix><pid>_...`` under *root*) whose owner process is alive:
+    the worker processes of a node, which share its disk."""
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return set()
+    live = set()
+    for name in names:
+        if name.startswith(prefix):
+            owner = name[len(prefix) :].split("_", 1)[0]
+            if owner.isdigit() and _pid_alive(int(owner)):
+                live.add(name)
+    return live
+
+
+def _share(root: str, prefix: str, mine: Optional[str], space: int) -> int:
+    """This process's share of *space*: ``1/(n + 1)`` with ``n`` live caches of its kind on the disk, its own (the
+    folder named *mine*, when it has one yet) counted among them."""
+    live = _live_caches(root, prefix)
+    n = len(live) + (0 if mine in live else 1)
+    return space // (n + 1)
+
+
+def _env_cap() -> Optional[int]:
     raw = os.environ.get(_STAGE_CAP_ENV, "").strip()
-    if raw:
-        return int(float(raw) * 1024 * 1024)
-    return (shutil.disk_usage(cache_dir).free + cached_bytes) // 2
+    return int(float(raw) * 1024 * 1024) if raw else None
+
+
+def _stage_cap_bytes(cache_dir: str, cached_bytes: int) -> int:
+    """Byte cap for one process's staging cache: ``GBX_STAGE_CACHE_MB`` if set (per process, as
+    set), else this process's share of the disk space available to the cache (free + already
+    cached): half of it alone, ``1/(n + 1)`` of it with ``n`` live caches on the disk. Each
+    process sees the free space the others have left, but only counts its own cache, so without
+    the share ``n`` processes each take half of what is left and together fill the disk.
+    """
+    fixed = _env_cap()
+    if fixed is not None:
+        return fixed
+    space = shutil.disk_usage(cache_dir).free + cached_bytes
+    base = os.path.basename(cache_dir.rstrip("/"))
+    found = _CACHE_DIR_NAME.match(base)
+    if not found:
+        return space // 2
+    return _share(
+        os.path.dirname(cache_dir.rstrip("/")) or ".",
+        found.group("prefix"),
+        base,
+        space,
+    )
+
+
+def stage_cap_for(prefix: str) -> int:
+    """What :func:`_stage_cap_bytes` would give a cache named ``<prefix><pid>_...`` on this node now, before this process
+    has staged anything: the size to judge whether a source is one the cache can hold.
+    """
+    fixed = _env_cap()
+    if fixed is not None:
+        return fixed
+    root = local_temp_root()
+    return _share(root, prefix, None, shutil.disk_usage(root).free)
 
 
 def _pid_alive(pid: int) -> bool:

@@ -37,7 +37,7 @@ def st_asmvt_sql_example():
     the aggregator which tile's blob to build.
     """
     return """
-SELECT z, x, y, gbx_st_asmvt(geom_wkb, attrs, 'layer') AS mvt
+SELECT z, x, y, gbx_st_asmvt(geom_wkb, attrs, 'layer', to_json(attrs)) AS mvt
 FROM mvt_features
 GROUP BY z, x, y;
 """
@@ -113,6 +113,36 @@ st_asmvt_pyramid_sql_example_output = """
 |2|2|2|[binary] |
 +-+-+-+---------+
 ... (MVT binary — one row per intersecting tile across zoom levels 0–2)
+"""
+
+
+def st_asgeojson_pyramid_sql_example():
+    """Explode one WGS-84 feature into per-tile (z, x, y, bytes) GeoJSON rows (SQL).
+
+    A single WGS-84 POINT(0, 0) at zoom levels 0-2 gives 3 rows, one per zoom level
+    ((0,0,0), (1,1,1), (2,2,2)). Each ``bytes`` value is a UTF-8 GeoJSON FeatureCollection.
+
+    Note: a table function, called as ``FROM t, LATERAL gbx_st_asgeojson_pyramid(...)``.
+    """
+    return """
+WITH feats AS (
+    SELECT unhex('010100000000000000000000000000000000000000') AS geom_wkb,
+           named_struct('name', 'origin', 'id', 1L) AS attrs
+)
+SELECT t.z, t.x, t.y, t.bytes
+FROM feats, LATERAL gbx_st_asgeojson_pyramid(geom_wkb, attrs, 0, 2) t;
+"""
+
+
+st_asgeojson_pyramid_sql_example_output = """
++-+-+-+--------+
+|z|x|y|bytes   |
++-+-+-+--------+
+|0|0|0|[binary]|
+|1|1|1|[binary]|
+|2|2|2|[binary]|
++-+-+-+--------+
+... (GeoJSON text — one FeatureCollection per intersecting tile across zoom levels 0-2)
 """
 
 

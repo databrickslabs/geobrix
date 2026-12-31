@@ -29,6 +29,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 from fixtures_from_dev import run  # noqa: E402
+from tile_paths import without_legacy  # noqa: E402
 
 SERVING = ROOT.parents[1] / "notebooks" / "strata" / "lakeflow" / "serving" / "_serving.py"
 
@@ -189,7 +190,17 @@ def main() -> None:
         parts = line.split()
         if len(parts) >= 4 and parts[0] == "FILE" and parts[3].endswith(".pmtiles"):
             archives.append({"name": parts[3], "bytes": int(parts[1])})
-    archives.sort(key=lambda x: x["name"])
+        elif len(parts) >= 4 and parts[0] == "DIRECTORY":
+            # a tile series is a folder of `<token>.pmtiles` steps and a `series.json` root: each step is listed as `<series>/<token>.pmtiles`
+            inner = subprocess.run(["databricks", "fs", "ls", f"dbfs:/Volumes/{catalog}/{schema}/{a.volume}/tiles/{parts[3]}", "-l", "--profile", a.profile], check=True, capture_output=True, text=True).stdout
+            if any(x.split()[-1:] == ["series.json"] for x in inner.splitlines()):
+                for x in inner.splitlines():
+                    q_ = x.split()
+                    if len(q_) >= 4 and q_[0] == "FILE" and q_[3].endswith(".pmtiles"):
+                        archives.append({"name": f"{parts[3]}/{q_[3]}", "bytes": int(q_[1])})
+    # a flat `<series>_<token>.pmtiles` that a series step replaced is legacy (the rule of scale_stats' legacy_archive rows): it is left out, as the series holds it
+    keep = set(without_legacy([x["name"] for x in archives]))
+    archives = sorted((x for x in archives if x["name"] in keep), key=lambda x: x["name"])
     fmt = {r["tileset"]: r["tile_type"] for r in q(a.profile, a.warehouse, f"SELECT tileset, tile_type FROM {a.schema}.tiles GROUP BY tileset, tile_type")} if any(t["name"] == "tiles" for t in tables) else {}
 
     out = {

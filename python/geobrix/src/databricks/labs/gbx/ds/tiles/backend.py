@@ -84,8 +84,7 @@ def _space_error(out_path: str, need: int, free: Optional[int]) -> ArchiveSpaceE
     return ArchiveSpaceError(
         errno.ENOSPC,
         f"the PMTiles archive needs {_human(need)} at {out_path}{have}. "
-        "Fix: write it to a Volume or folder with that much room (the archive is streamed "
-        "there, never staged on the driver's local disk), or export fewer tiles "
+        "Fix: write it to a Volume or folder with that much room, or export fewer tiles "
         "(a tileset, a time slice or a zoom range) into smaller archives",
     )
 
@@ -119,8 +118,10 @@ class PMTilesBackend:
     directories must be known before the first tile byte is written. Two passes over the tile stream do
     that with no staging: pass 1 reads each tile once to work out its content id, offset and length (it
     keeps the directory entries and a digest per distinct tile, never the bytes); pass 2 writes the
-    header and directories, then streams each distinct tile straight to the output. The local disk holds
-    nothing, and memory holds the directory plus one tile.
+    header and directories, then streams each distinct tile straight to the output. The backend itself stages
+    nothing on the local disk, and memory holds the directory plus one tile. Where the output goes is the caller's choice:
+    a series write makes it local only for a step a quarter of its local-disk budget holds (``ds.pmtiles._LocalStage``),
+    and a bigger step is assembled on the Volume, so the size of a step is never limited by the local disk.
 
     The output is byte-identical to the ``pmtiles`` package's ``Writer`` (the same de-duplication of
     identical tiles, run lengths, directory split and header), which buffers every tile in a local

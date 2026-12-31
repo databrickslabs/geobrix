@@ -22,8 +22,15 @@ def _uc_names():
     return {n for n, f in manifest.load().functions.items() if "L4" in f.levels}
 
 
+def _creates(statements):
+    """The CREATE statements. A function made under a fixed time zone is wrapped in `SET TIME ZONE 'UTC'` and the restore."""
+    sets = [s for s in statements if not s.startswith("CREATE OR REPLACE FUNCTION")]
+    assert set(sets) <= {"SET TIME ZONE 'UTC'", "SET TIME ZONE LOCAL"}
+    return [s for s in statements if s.startswith("CREATE OR REPLACE FUNCTION")]
+
+
 def test_the_install_preview_is_one_create_per_function_plus_default_wrappers():
-    statements = ex.preview_install()
+    statements = _creates(ex.preview_install())
     man = manifest.load()
     expected = 0
     helpers = set()  # a SQL kernel also installs the private SQL helpers it calls, once each (two kernels may share one)
@@ -80,7 +87,7 @@ def test_the_genie_surface_call_on_the_page_runs_with_its_arguments(monkeypatch)
 
 
 def test_every_function_carries_a_version_comment():
-    statements = ex.preview_install()
+    statements = _creates(ex.preview_install())
     assert all(f"COMMENT 'geobrix {VERSION}: " in s for s in statements)
 
 
@@ -192,6 +199,20 @@ def test_sql_examples_call_a_uc_function_with_a_valid_argument_count(sql):
         i += 1
     args = _split_args(sql[start : i - 1])
     fn = man.functions[name]
+    assert fn.min_args <= len(args) <= len(fn.params)
+
+
+def test_the_transform_example_collects_in_a_subquery_and_calls_a_sql_function():
+    sql = ex.UC_TRANSFORM_SUBQUERY_SQL
+    name = "gbx_tiles_time_token"
+    assert name in _uc_names()
+    # the function is a SQL body (L4 sql), the kind the warehouse limit is about
+    assert "sql" in manifest.load().functions[name].levels["L4"]
+    outer, inner = sql.split("FROM (", 1)
+    assert "collect_list" not in outer and "collect_list(time)" in inner
+    m = re.search(r"main\.geobrix\.gbx_tiles_time_token\(([^)]*)\)", outer)
+    args = _split_args(m.group(1))
+    fn = manifest.load().functions[name]
     assert fn.min_args <= len(args) <= len(fn.params)
 
 
@@ -496,7 +517,7 @@ def test_the_routes_table_lists_each_session_function_with_a_stub_text():
     region = text.split("BEGIN GENERATED uc-routes", 1)[1].split("END GENERATED uc-routes", 1)[0]
     listed = set(re.findall(r"^\| `(gbx_\w+)` \|", region, re.M))
     stubs = {n for n, f in manifest.load().functions.items() if f.stub}
-    assert listed == stubs and len(stubs) == 29  # gbx_rst_fromfile has a UC function, not a stub
+    assert listed == stubs and len(stubs) == 30  # gbx_rst_fromfile has a UC function, not a stub
     assert not stubs & _uc_names()
 
 

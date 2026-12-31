@@ -22,7 +22,9 @@ Steps (`--steps`, default `export,load,function,check`; `sync` is for a workspac
 5. `view`     the view `tiles` rebuilt over every tile table the target has (the app's own builder), when tile tables were copied.
 6. `archives` (not a default step) the PMTiles archives of the scale tier's tilesets (every tileset of the app's `tile_catalog.json` whose
               tile table is a `scale_tiles_*` one) from `<from-volume>/tiles/` to `<to-volume>/tiles/`, each with its size and sha256
-              checked on the source and on the target; `--archive-names a,b` limits it to some.
+              checked on the source and on the target; `--archive-names a,b` limits it to some. A time-keyed tileset is a tile series: the
+              folder `tiles/<series>/` with its steps and then its `series.json` root (the steps the source root names), copied as one unit;
+              name the series or any of its flights.
 7. `check`    the same row count and checksum on both sides of every table, and the top rows of `scale_screened('aoi_s', 5)`.
               A difference fails the run and names the table.
 """
@@ -101,10 +103,48 @@ def scale_archives(catalog):
     return sorted(n for n, t in catalog["tilesets"].items() if str(t.get("table", "")).startswith("scale_tiles_"))
 
 
+def tile_file(volume, rel):
+    """`/Volumes/...` path of a file below `<volume>/tiles/`; `volume` is `catalog.schema.volume`."""
+    cat, sch, vol = volume.split(".")
+    return f"/Volumes/{cat}/{sch}/{vol}/tiles/{rel}"
+
+
 def volume_file(volume, name):
     """`/Volumes/...` path of an archive in `<volume>/tiles/`; `volume` is `catalog.schema.volume`."""
-    cat, sch, vol = volume.split(".")
-    return f"/Volumes/{cat}/{sch}/{vol}/tiles/{name}.pmtiles"
+    return tile_file(volume, f"{name}.pmtiles")
+
+
+def archive_units(catalog, wanted=()):
+    """`(flat tilesets, series)` the archives step copies. A tileset with a time column is a step of a tile series (`<tileset>/<token>.pmtiles`), so the series
+    is the unit, not each flight; the others are one archive each. `wanted` (names of either kind, a flight naming its series) limits it; a name that is neither
+    fails with a Fix."""
+    names = scale_archives(catalog)
+    sets = catalog["tilesets"]
+    series_of = {n: sets[n]["tileset"] for n in names if "time_col" in sets[n]}
+    flat = [n for n in names if n not in series_of]
+    series = sorted(set(series_of.values()))
+    if not wanted:
+        return flat, series
+    unknown = sorted(n for n in wanted if n not in flat and n not in series_of and n not in series)
+    if unknown:
+        raise SystemExit(f"{unknown} are not scale tilesets of the tile catalog ({', '.join(flat + series)}). Fix: name some of those.")
+    chosen = {series_of.get(n, n) for n in wanted if n in series_of or n in series}
+    return [n for n in flat if n in wanted], sorted(chosen)
+
+
+def series_files(root_text):
+    """The files of a tile series in the order to copy them: the steps its root names, then `series.json` (a root is never there before its steps). A root that is
+    not JSON, names no step, or names a token that is no token fails with a Fix."""
+    import json
+    import re
+
+    try:
+        tokens = json.loads(root_text)["time"]["tokens"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise SystemExit(f"series.json is not a tile series root ({type(exc).__name__}). Fix: run the scale_timelapse_tiles task on the source.") from exc
+    if not tokens or not all(isinstance(t, str) and re.fullmatch(r"[0-9]+(?:T[0-9.]+Z?)?", t) for t in tokens):
+        raise SystemExit(f"series.json names no usable step ({tokens!r}). Fix: run the scale_timelapse_tiles task on the source.")
+    return [f"{t}.pmtiles" for t in tokens] + ["series.json"]
 
 
 def parquet_path(volume, table):
@@ -342,29 +382,54 @@ def _sha_of_download(side, path, local):
     return size, h.hexdigest()
 
 
+def _copy_file(src, dst, from_path, to_path, local):
+    """Copy one Volume file and return `(ok, size, size on the target, sha prefix on the source, sha prefix on the target)`, checked by size and sha256."""
+    size, sha = _sha_of_download(src, from_path, local)
+    with open(local, "rb") as fh:
+        dst.w.files.upload(to_path, fh, overwrite=True)
+    size2, sha2 = _sha_of_download(dst, to_path, local)
+    os.remove(local)
+    return (size, sha) == (size2, sha2), size, size2, sha[:16], sha2[:16]
+
+
+def copy_series(src, dst, from_volume, to_volume, series, tmp):
+    """Copy the tile series folder `tiles/<series>/` from one Volume to another: the steps the source root names, each checked, then the root. A step the source lacks
+    fails before anything is written. The first file that differs after its copy stops the run with a Fix, so the root is never copied over a bad step. Returns `[]`."""
+    t0 = time.time()
+    root_local = os.path.join(tmp, f"{series}.series.json")
+    _sha_of_download(src, tile_file(from_volume, f"{series}/series.json"), root_local)
+    with open(root_local) as fh:
+        files = series_files(fh.read())
+    os.remove(root_local)
+    for f in files[:-1]:  # the source has every step before the target gets any
+        try:
+            src.w.files.download(tile_file(from_volume, f"{series}/{f}")).contents.close()
+        except Exception as exc:  # noqa: BLE001 - the SDK's NotFound, or a missing file of a fake
+            raise SystemExit(f"{series}/{f}: the source root names it and the source Volume lacks it. Fix: run the scale_timelapse_tiles task on the source.") from exc
+    dst.w.files.create_directory(tile_file(to_volume, series))
+    for f in files:
+        ok, size, size2, a, b = _copy_file(src, dst, tile_file(from_volume, f"{series}/{f}"), tile_file(to_volume, f"{series}/{f}"), os.path.join(tmp, f"{series}.{f}"))
+        say(f"ARCHIVE {series}/{f}: {size} bytes sha256 {a} on the source, {size2} / {b} on the target {'ok' if ok else 'DIFFERS'}")
+        if not ok:
+            raise SystemExit(f"{series}/{f} differs after the copy; the series root was not copied. Fix: run the archives step again for {series} (--archive-names {series}).")
+    say(f"SERIES {series}: {len(files) - 1} steps and the root copied ({time.time() - t0:.0f}s)")
+    return []
+
+
 def archives(src, dst, ns, tmp):
     import json
 
     with open(TILE_CATALOG) as fh:
-        names = scale_archives(json.load(fh))
-    if ns.archive_names:
-        unknown = sorted(set(ns.archive_names) - set(names))
-        if unknown:
-            raise SystemExit(f"{unknown} are not scale tilesets of the tile catalog ({', '.join(names)}). Fix: name some of those.")
-        names = ns.archive_names
+        flat, series = archive_units(json.load(fh), ns.archive_names)
     bad = []
-    for name in names:
+    for name in flat:
         t0 = time.time()
-        local = os.path.join(tmp, f"{name}.pmtiles")
-        size, sha = _sha_of_download(src, volume_file(ns.from_volume, name), local)
-        with open(local, "rb") as fh:
-            dst.w.files.upload(volume_file(ns.to_volume, name), fh, overwrite=True)
-        size2, sha2 = _sha_of_download(dst, volume_file(ns.to_volume, name), local)
-        ok = (size, sha) == (size2, sha2)
-        say(f"ARCHIVE {name}: {size} bytes sha256 {sha[:16]} on the source, {size2} / {sha2[:16]} on the target {'ok' if ok else 'DIFFERS'} ({time.time() - t0:.0f}s)")
-        os.remove(local)
+        ok, size, size2, a, b = _copy_file(src, dst, volume_file(ns.from_volume, name), volume_file(ns.to_volume, name), os.path.join(tmp, f"{name}.pmtiles"))
+        say(f"ARCHIVE {name}: {size} bytes sha256 {a} on the source, {size2} / {b} on the target {'ok' if ok else 'DIFFERS'} ({time.time() - t0:.0f}s)")
         if not ok:
             bad.append(name)
+    for name in series:
+        bad += copy_series(src, dst, ns.from_volume, ns.to_volume, name, tmp)
     if bad:
         raise SystemExit(f"the archives {bad} differ after the copy. Fix: run the step again for those (--archive-names).")
 
@@ -400,7 +465,7 @@ def parse_args(argv=None):
     ap.add_argument("--to-volume", required=True, help="catalog.schema.volume on the target that holds the Parquet files")
     ap.add_argument("--steps", default=",".join(DEFAULT_STEPS), help=f"of {', '.join(STEPS)}")
     ap.add_argument("--from-volume", default="", help="catalog.schema.volume on the source that holds tiles/ (the archives step)")
-    ap.add_argument("--archive-names", default="", help="comma list of scale tilesets for the archives step; empty is all of them")
+    ap.add_argument("--archive-names", default="", help="comma list of scale tilesets (or a tile series) for the archives step; empty is all of them")
     ap.add_argument("--tables", default="functional", help=f"of {', '.join(GROUPS)}: the six tables the app's scale steps read, the four of Data in play, or both")
     ap.add_argument("--replace", default="", help="comma list of target tables that exist and were not made by this script, which the copy may replace")
     for name in ("lakebase-project", "lakebase-branch", "lakebase-database", "lakebase-catalog", "lakebase-schema"):

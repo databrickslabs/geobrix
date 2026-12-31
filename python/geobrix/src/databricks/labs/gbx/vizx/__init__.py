@@ -3,8 +3,8 @@
 Raster rendering (plot_raster / plot_file), static and interactive map
 rendering (plot_static / plot_interactive), Spark DataFrame ->
 GeoDataFrame adapters (as_gdf / cells_as_gdf), layer constructors
-(vector_layer, raster_layer, grid_layer, pmtiles_layer, point_cloud_layer,
-choropleth_layer), named map styles (``Style``, ``STYLES``: one ``style="light"`` or
+(vector_layer, raster_layer, grid_layer, pmtiles_layer, pmtiles_series_layer,
+point_cloud_layer, choropleth_layer), named map styles (``Style``, ``STYLES``: one ``style="light"`` or
 ``"dark"`` drives ``plot_static`` and ``plot_interactive``) with their validated palettes,
 tile simplification
 (simplify_tiles_from_source), and embed-size auditing (audit_layers). Install
@@ -18,6 +18,7 @@ from databricks.labs.gbx.vizx._layers import (
     choropleth_layer,
     grid_layer,
     pmtiles_layer,
+    pmtiles_series_layer,
     point_cloud_layer,
     raster_layer,
     vector_layer,
@@ -103,6 +104,7 @@ __all__ = [
     "raster_layer",
     "grid_layer",
     "pmtiles_layer",
+    "pmtiles_series_layer",
     "point_cloud_layer",
     "simplify_tiles_from_source",
     "audit_layers",

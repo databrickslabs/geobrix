@@ -2813,6 +2813,28 @@ def test_a_dcs_image_cluster_starts_from_the_image_with_volumes_on(monkeypatch):
     assert plain.docker_image is None and plain.spark_conf is None
 
 
+def test_a_spark_conf_reaches_the_new_cluster_spec_and_a_malformed_one_is_refused(monkeypatch):
+    pytest.importorskip("databricks.sdk.service.compute")
+    runner = _launcher("run_notebooks_serverless", monkeypatch)
+    pairs = runner._spark_conf_pairs(["spark.sql.session.timeZone=America/New_York", "spark.x.y=a=b"])
+    assert pairs == (("spark.sql.session.timeZone", "America/New_York"), ("spark.x.y", "a=b"))
+    spec = runner._cluster_spec(runner.JobCluster(user_name="me@x.com", num_workers=0, spark_conf=pairs))
+    assert spec.spark_conf["spark.sql.session.timeZone"] == "America/New_York"
+    assert spec.spark_conf["spark.databricks.cluster.profile"] == "singleNode"  # beside the single node profile
+    for bad in ("noequals", "=v"):
+        with pytest.raises(SystemExit) as err:
+            runner._spark_conf_pairs([bad])
+        assert "KEY=VALUE" in str(err.value)
+
+
+def test_a_spark_conf_without_a_new_cluster_is_refused_by_the_runner(monkeypatch, capsys):
+    runner = _launcher("run_notebooks_serverless", monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["run_notebooks_serverless.py", "--notebook", "x.ipynb", "--spark-conf", "spark.x=1"])
+    with pytest.raises(SystemExit):
+        runner.main()
+    assert "--spark-conf goes with --new-cluster" in capsys.readouterr().err
+
+
 def test_a_dcs_image_run_refuses_a_jar_and_needs_a_new_cluster(monkeypatch, capsys):
     runner = _launcher("run_notebooks_serverless", monkeypatch)
     for argv in (

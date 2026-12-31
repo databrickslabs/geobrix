@@ -1,0 +1,18 @@
+{
+ "_about": "Cases that pin the path of a tileset's archive below the tiles folder: `scripts/tile_paths.py` (archive_rel) and `server/tiles/pmtilesVolume.ts` (stepPath) both read this file in their tests, so the two rules cannot drift apart. A step of a tile series is `<series>/<token>.pmtiles`.",
+ "catalog": {
+  "slope": {"type": "png", "table": "tiles_png"},
+  "naip_lease_a_2012": {"type": "webp", "table": "scale_tiles_timelapse", "tileset": "naip_lease_a", "time_col": "vintage", "time": "2012-01-01", "token": "2012"},
+  "naip_lease_a_2024": {"type": "webp", "table": "scale_tiles_timelapse", "tileset": "naip_lease_a", "time_col": "vintage", "time": "2024-01-01", "token": "2024"},
+  "hourly_20260601T12Z": {"type": "png", "table": "scale_tiles_x", "tileset": "hourly", "time_col": "t", "time": 1, "token": "20260601T12Z"},
+  "no_token": {"type": "png", "table": "scale_tiles_x", "tileset": "series_a", "time_col": "t", "time": 1}
+ },
+ "cases": [
+  {"name": "slope", "rel": "slope.pmtiles"},
+  {"name": "naip_lease_a_2012", "rel": "naip_lease_a/2012.pmtiles"},
+  {"name": "naip_lease_a_2024", "rel": "naip_lease_a/2024.pmtiles"},
+  {"name": "hourly_20260601T12Z", "rel": "hourly/20260601T12Z.pmtiles"},
+  {"name": "no_token", "rel": "no_token.pmtiles"},
+  {"name": "not_in_the_catalog", "rel": "not_in_the_catalog.pmtiles"}
+ ]
+}

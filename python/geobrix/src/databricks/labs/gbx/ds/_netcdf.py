@@ -82,6 +82,48 @@ def classic_truncation(path: str) -> Optional[str]:
     return None
 
 
+def utc_datetime(value) -> "object":
+    """A ``numpy.datetime64`` as an aware UTC ``datetime`` (microseconds; finer units are floored).
+
+    Raises ValueError, with a Fix, for a time outside the years 1-9999, which a TIMESTAMP and ISO text cannot hold.
+    """
+    import datetime as dt
+
+    import numpy as np
+
+    try:
+        us = int(np.datetime64(value, "us").astype("int64"))
+        return dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc) + dt.timedelta(
+            microseconds=us
+        )
+    except OverflowError as exc:
+        raise ValueError(
+            f"the time {value} is outside the years 1-9999, which a TIMESTAMP and ISO text cannot hold. "
+            "Fix: leave that step out of the read"
+        ) from exc
+
+
+def datetime_iso_text(when) -> str:
+    """A ``datetime`` as ISO 8601 text: whole seconds, plus ``.ffffff`` when there is a fraction, then ``Z``.
+
+    ``2026-06-01T12:00:00Z``. The caller passes UTC. The year is zero-padded to four digits.
+    """
+    text = (
+        f"{when.year:04d}-{when.month:02d}-{when.day:02d}T"
+        f"{when.hour:02d}:{when.minute:02d}:{when.second:02d}"
+    )
+    return text + (f".{when.microsecond:06d}" if when.microsecond else "") + "Z"
+
+
+def utc_iso_text(value) -> str:
+    """A ``numpy.datetime64`` as ISO 8601 UTC text, the form tile metadata keeps a time in.
+
+    ``2026-06-01T12:00:00Z``, with ``.ffffff`` for a fraction (at most microseconds). It casts to the same
+    instant in any session time zone. Raises ValueError, with a Fix, outside the years 1-9999.
+    """
+    return datetime_iso_text(utc_datetime(value))
+
+
 @contextmanager
 def open_dataset(path: str, group: Optional[str]) -> Iterator["object"]:
     """Open a NetCDF file as an xarray.Dataset (netcdf4 engine), optional HDF5 group."""

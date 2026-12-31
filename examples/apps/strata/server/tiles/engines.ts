@@ -141,7 +141,7 @@ export class StatementEngine implements TileEngine {
     const t = this.viaView.has(tileset) ? undefined : this.cfg.target?.(tileset);
     if (!t) return { from: this.cfg.table, where: "tileset = :tileset", params: [{ name: "tileset", value: tileset, type: "STRING" }] };
     const prefix = this.cfg.table.replace(/[^.]+$/, "");
-    const time = t.timeCol && t.time !== undefined ? { where: ` AND ${t.timeCol} = :time`, params: [{ name: "time", value: String(t.time), type: "INT" }] } : { where: "", params: [] };
+    const time = t.timeCol && t.time !== undefined ? { where: ` AND ${t.timeCol} = :time`, params: [{ name: "time", value: String(t.time), type: typeof t.time === "string" ? "DATE" : "INT" }] } : { where: "", params: [] };
     return { from: `${prefix}${t.table}`, where: `tileset = :tileset${time.where}`, params: [{ name: "tileset", value: t.tileset, type: "STRING" }, ...time.params], type: t.type };
   }
 

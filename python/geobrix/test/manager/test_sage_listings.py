@@ -156,12 +156,12 @@ def _resolves(url):
 
 
 def test_every_listing_has_a_unique_client_ref(built):
-    assert len(built) == 37
+    assert len(built) == 38
     refs = [x.client_ref for x in built]
-    assert len(set(refs)) == 37
+    assert len(set(refs)) == 38
     assert all(x.client_ref == x.id for x in built)
     assert sum(1 for x in built if x.id == "geobrix-library") == 1
-    assert sum(1 for x in built if x.id.startswith("geobrix-example-")) == 11
+    assert sum(1 for x in built if x.id.startswith("geobrix-example-")) == 12
     assert sum(1 for x in built if x.id.startswith("geobrix-guide-")) == 25
 
 
@@ -235,6 +235,7 @@ def test_types_and_industries(by_id, built):
         "orthomosaic": "horizontals",
         "xview": "horizontals",
         "zarr-weather-features": "horizontals",
+        "tile-series": "horizontals",
         "bigdata-formats": "horizontals",
         "uc-functions": "horizontals",
     }

@@ -1,9 +1,9 @@
-"""Layer model for the unified VizX viewers (vector / raster / grid / pmtiles)."""
+"""Layer model for the unified VizX viewers (vector / raster / grid / pmtiles / pmtiles_series)."""
 
 from dataclasses import dataclass
 from typing import Any, Optional
 
-_VALID = {"vector", "raster", "grid", "pmtiles", "point_cloud"}
+_VALID = {"vector", "raster", "grid", "pmtiles", "pmtiles_series", "point_cloud"}
 
 
 @dataclass
@@ -38,6 +38,9 @@ class Layer:
     theme: Any = None
     # Edge colour of a styled polygon layer; None = the style's.
     edgecolor: Optional[str] = None
+    # A pmtiles_series_layer's raster legend ({"label", "marks": [{"pos", "text", "color"}]}) and credit line.
+    legend: Optional[dict] = None
+    attribution: Optional[str] = None
 
     def __post_init__(self):
         if self.kind not in _VALID:
@@ -232,6 +235,188 @@ def pmtiles_layer(
         opacity=opacity,
         color=color,
     )
+
+
+def pmtiles_series_layer(
+    root,
+    *,
+    steps=None,
+    max_steps=24,
+    column=None,
+    cmap="viridis",
+    vmin=None,
+    vmax=None,
+    opacity=None,
+    color=None,
+    label=None,
+    legend_title=None,
+    legend_stops=None,
+):
+    """A tile series (``series.json`` or ``tilejson.json`` with a ``time`` block) with a time slider.
+
+    ``steps`` picks tokens or ISO values; unset, the latest ``max_steps`` steps. Each step is
+    embedded like a ``pmtiles_layer``; the embed budget may show fewer, and the audit line says
+    how many. ``plot_interactive`` draws one map with a slider, a play button and a step label
+    (plain HTML, no widget library). The colour options are those of ``pmtiles_layer``; with
+    ``column`` and no ``vmin`` / ``vmax``, one colour range covers every shown step.
+
+    A raster series has no property to colour a legend from, so ``legend_stops`` draws one. It is a list
+    of ``(value, "#hex")`` or ``(value, "#hex", "text")`` stops in ascending value order; the bar blends the
+    colours, and each stop is labelled with its value (or its text) at the place that value falls on the bar.
+    ``legend_title`` (default ``label``) names the quantity and its unit. The map shows one legend, whatever
+    the number of steps. The root's ``attribution`` is the map's credit line. Since 0.6.2.
+    """
+    import json
+    import os
+
+    from databricks.labs.gbx.ds._listing import to_local_path
+
+    if column is None:
+        if vmin is not None or vmax is not None:
+            raise ValueError(
+                "pmtiles_series_layer: vmin= / vmax= set the range of a property colour ramp. "
+                "Fix: pass column= (the tile property to colour by), or drop them."
+            )
+    else:
+        if color is not None:
+            raise ValueError(
+                "pmtiles_series_layer: column= and color= both set the fill. Fix: pass one."
+            )
+        if vmin is not None and vmax is not None and not vmin < vmax:
+            raise ValueError(
+                f"pmtiles_series_layer: vmin must be below vmax; got vmin={vmin!r}, "
+                f"vmax={vmax!r}. Fix: pass a vmin that is lower than vmax."
+            )
+    if legend_title is not None and legend_stops is None:
+        raise ValueError(
+            "pmtiles_series_layer: legend_title= names the legend that legend_stops= draws. "
+            "Fix: pass legend_stops= as well, or drop legend_title="
+        )
+    legend = _series_legend(legend_title or label, legend_stops, column)
+    if steps is not None and len(steps) == 0:
+        raise ValueError(
+            "pmtiles_series_layer: steps= is empty, so there is nothing to show. "
+            "Fix: pass at least one token or value, or leave steps unset for the latest max_steps."
+        )
+    if steps is None and not (isinstance(max_steps, int) and max_steps >= 1):
+        raise ValueError(
+            f"pmtiles_series_layer: max_steps must be a whole number of at least 1; got {max_steps!r}. "
+            "Fix: pass max_steps=24, or pick steps= by token."
+        )
+    base = to_local_path(str(root)).rstrip("/")
+    doc_path = next(
+        (
+            os.path.join(base, n)
+            for n in ("series.json", "tilejson.json")
+            if os.path.isfile(os.path.join(base, n))
+        ),
+        None,
+    )
+    if doc_path is None:
+        raise ValueError(
+            f"pmtiles_series_layer: {base} has no series.json or tilejson.json. "
+            "Fix: pass the root a series writer made"
+        )
+    with open(doc_path) as fh:
+        doc = json.load(fh)
+    t = doc.get("time") or {}
+    pairs = list(zip(t.get("tokens", []), t.get("values", [])))
+    if not pairs:
+        raise ValueError(
+            f"pmtiles_series_layer: {doc_path} has no time steps. "
+            "Fix: write at least one step first"
+        )
+    if steps is None:
+        chosen = pairs[-max_steps:]
+    else:
+        by = {
+            **{tok: (tok, v) for tok, v in pairs},
+            **{v: (tok, v) for tok, v in pairs},
+        }
+        missing = [s for s in steps if str(s) not in by]
+        if missing:
+            raise ValueError(
+                f"pmtiles_series_layer: {', '.join(map(str, missing))} is not a step of {base}. "
+                "Fix: pass tokens or values from the root's time block"
+            )
+        picked = {by[str(s)][0] for s in steps}
+        chosen = [p for p in pairs if p[0] in picked]  # slider order is time order
+    folder = os.path.basename(doc_path) == "tilejson.json"
+    paths = [
+        (
+            tok,
+            os.path.join(base, tok) if folder else os.path.join(base, f"{tok}.pmtiles"),
+        )
+        for tok, _ in chosen
+    ]
+    gone = [
+        p for _, p in paths if not (os.path.isdir(p) if folder else os.path.isfile(p))
+    ]
+    if gone:
+        raise ValueError(
+            f"pmtiles_series_layer: step {gone[0]} is listed in the root but missing. "
+            "Fix: rewrite the series root, or pass steps= that exist"
+        )
+    data = {
+        "root": base,
+        "folder": folder,
+        "doc": doc,
+        "steps": paths,
+        "values": dict(chosen),
+    }
+    return Layer(
+        "pmtiles_series",
+        data,
+        column=column,
+        cmap=cmap,
+        vmin=vmin,
+        vmax=vmax,
+        label=label,
+        opacity=opacity,
+        color=color,
+        legend=legend,
+        attribution=(str(doc["attribution"]) if doc.get("attribution") else None),
+    )
+
+
+def _series_legend(title, stops, column):
+    """The legend descriptor of ``legend_stops`` (marks placed by value), or None; refuses a malformed set."""
+    if stops is None:
+        return None
+    if column is not None:
+        raise ValueError(
+            "pmtiles_series_layer: legend_stops= draws a legend for a raster series, and column= already draws "
+            "one for a vector series. Fix: drop legend_stops=, or drop column="
+        )
+    stops = list(stops)
+    if len(stops) < 2:
+        raise ValueError(
+            "pmtiles_series_layer: legend_stops= needs at least two stops. "
+            'Fix: pass [(low, "#hex"), (high, "#hex")] or more'
+        )
+    try:
+        vals = [float(st[0]) for st in stops]
+        colors = [str(st[1]) for st in stops]
+        texts = [str(st[2]) if len(st) > 2 else f"{float(st[0]):g}" for st in stops]
+    except (TypeError, ValueError, IndexError):
+        raise ValueError(
+            "pmtiles_series_layer: each legend stop is (value, color) or (value, color, text), "
+            "with a number as value. "
+            'Fix: pass stops like (1000, "#4678dc")'
+        ) from None
+    if any(b <= a for a, b in zip(vals, vals[1:])):
+        raise ValueError(
+            "pmtiles_series_layer: legend_stops= must run in ascending value order. "
+            "Fix: sort the stops by value, without repeats"
+        )
+    lo, span = vals[0], vals[-1] - vals[0]
+    return {
+        "label": str(title) if title else "",
+        "marks": [
+            {"pos": (v - lo) / span, "text": t, "color": c}
+            for v, t, c in zip(vals, texts, colors)
+        ],
+    }
 
 
 def choropleth_layer(

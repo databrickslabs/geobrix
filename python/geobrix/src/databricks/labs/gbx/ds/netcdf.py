@@ -12,12 +12,13 @@ Spark-config mutation or JVM-bridge access).
 
 from __future__ import annotations
 
+import datetime as dt
 import logging
 import warnings
 from typing import Dict, Iterator, List, Optional, Tuple
 
 from pyspark.sql.datasource import DataSource, DataSourceReader
-from pyspark.sql.types import StructType
+from pyspark.sql.types import StructField, StructType, TimestampType
 
 from databricks.labs.gbx._gdal_policy import open_bytes
 from databricks.labs.gbx.core.crs import crs_to_canonical
@@ -134,26 +135,191 @@ def _bbox_window(
     return int(win.col_off), int(win.row_off), int(win.width), int(win.height)
 
 
-def _refuse_vector_bbox(options) -> None:
+def _refuse_raster_only_options(options) -> None:
     if _option(options, "bbox").strip():
         raise ValueError(
             "netcdf_gbx: the bbox option applies to raster mode only. "
             "Fix: drop it, and filter the points after the read (for example st_intersects on geom_0)."
         )
+    if _option(options, "timeDim").strip():
+        raise ValueError(
+            "netcdf_gbx: the timeDim option applies to raster mode only. "
+            "Fix: drop it, or read with mode=raster."
+        )
+
+
+# cftime calendars whose dates are real instants, each with the date in it that is 1970-01-01 (the epoch) in
+# the Gregorian calendar. Every other one (noleap, all_leap, 360_day) is a model calendar with no instant.
+# cftime counts elapsed time in the date's own calendar, so a Julian-era date lands on the right instant.
+_REAL_CALENDAR_EPOCH = {
+    "standard": (1970, 1, 1),
+    "gregorian": (1970, 1, 1),
+    "proleptic_gregorian": (1970, 1, 1),
+    "julian": (1969, 12, 19),
+}
+_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
+
+
+def _is_datetime64(value) -> bool:
+    import numpy as np
+
+    if isinstance(value, np.datetime64):
+        return True
+    dtype = getattr(value, "dtype", None)
+    return dtype is not None and np.issubdtype(dtype, np.datetime64)
+
+
+def _is_cftime(value) -> bool:
+    """A cftime date (a calendar xarray cannot hold as datetime64): not a number, with a year and a calendar."""
+    return hasattr(value, "calendar") and hasattr(value, "year")
+
+
+def _cftime_instant(value, dim: str) -> dt.datetime:
+    """The UTC instant of a cftime date in a real calendar; ValueError, with a Fix, when it has none."""
+    import cftime
+
+    calendar = str(value.calendar)
+    epoch_date = _REAL_CALENDAR_EPOCH.get(calendar)
+    if epoch_date is None:
+        raise ValueError(
+            f"netcdf_gbx: timeDim {dim!r} uses the {calendar!r} calendar, which has no real instant. "
+            f"Fix: drop timeDim; tile.metadata['sliceCoord_{dim}'] keeps the model date as text"
+        )
+    epoch = cftime.datetime(
+        *epoch_date, calendar=calendar, has_year_zero=value.has_year_zero
+    )
+    try:
+        return _EPOCH + (value - epoch)
+    except OverflowError as exc:
+        raise ValueError(
+            f"netcdf_gbx: timeDim {dim!r} has a date outside the years 1-9999 ({exc}). "
+            f"Fix: drop timeDim; tile.metadata['sliceCoord_{dim}'] keeps the date as text"
+        ) from exc
+
+
+def _coord_text(value) -> Optional[str]:
+    """A coordinate value as metadata text, or None.
+
+    - A date is ISO 8601 UTC text with a ``Z``, the same instant as the ``time`` column: a ``datetime64``, or a
+      cftime date in a real calendar (converted to its UTC instant).
+    - A model date (noleap, all_leap, 360_day, or a date outside the years 1-9999) is its own ISO text with no
+      ``Z``: it is not an instant, and a cast to TIMESTAMP must not read it as one.
+    - A number is the number.
+    """
+    if _is_datetime64(value):
+        return _netcdf.utc_iso_text(value)
+    if _is_cftime(value):
+        try:
+            return _netcdf.datetime_iso_text(_cftime_instant(value, ""))
+        except ValueError:
+            return value.isoformat()
+    try:
+        return str(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _coord_instant(value, dim: str) -> dt.datetime:
+    """The UTC instant of a time coordinate value, as an aware datetime.
+
+    Raises ValueError, with a Fix, for a value that is not a real instant: a number (CF decoding is off
+    or failed), a cftime date in a calendar with no real instant, a missing value, or a year outside 1-9999.
+    """
+    import numpy as np
+
+    if _is_datetime64(value):
+        if np.isnat(value):
+            raise ValueError(
+                f"netcdf_gbx: timeDim {dim!r} has a missing (NaT) value in a slice. "
+                f"Fix: drop timeDim, or read only the steps that have a time with dimIndex"
+            )
+        try:
+            return _netcdf.utc_datetime(value)
+        except ValueError as exc:
+            raise ValueError(f"netcdf_gbx: timeDim {dim!r}: {exc}") from exc
+    if _is_cftime(value):
+        return _cftime_instant(value, dim)
+    raise ValueError(
+        f"netcdf_gbx: timeDim {dim!r} is numeric ({value!r}), not a date. "
+        f"Fix: give the coordinate CF units such as 'hours since 2026-06-01' so it decodes to dates, "
+        f"or drop timeDim; tile.metadata['sliceCoord_{dim}'] keeps the number"
+    )
 
 
 def _apply_slice_metadata(
     ds: "object", sel: Dict[str, int], meta: Dict[str, str]
 ) -> None:
-    """Augment *meta* with sliceDims and sliceCoord_<dim> entries from *sel*."""
+    """Augment *meta* with sliceDims and sliceCoord_<dim> entries from *sel*.
+
+    A datetime coordinate is ISO 8601 UTC text (``2026-06-01T12:00:00Z``); a numeric one is its number.
+    """
     meta["sliceDims"] = ",".join(f"{k}={v}" for k, v in sorted(sel.items()))
     for dim_name, idx in sorted(sel.items()):
         if dim_name in ds.coords:
             try:
-                cv = float(ds.coords[dim_name].values[idx])
-                meta[f"sliceCoord_{dim_name}"] = str(cv)
+                text = _coord_text(ds.coords[dim_name].values[idx])
             except (IndexError, TypeError, ValueError):
-                pass
+                continue
+            if text is not None:
+                meta[f"sliceCoord_{dim_name}"] = text
+
+
+def _time_dim(options) -> str:
+    """The ``timeDim`` option ('' when unset); refused when it is also the ``bandDim``."""
+    time_dim = _option(options, "timeDim").strip()
+    if time_dim and time_dim == _option(options, "bandDim").strip():
+        raise ValueError(
+            f"netcdf_gbx: timeDim {time_dim!r} is also the band dimension, so a tile holds many steps and has "
+            "no one time. Fix: leave bandDim unset (one tile per step), or drop timeDim"
+        )
+    return time_dim
+
+
+def _expanded_dims(
+    dim_index: Dict[str, int], fanout_dims: List[str], time_dim: str
+) -> List[str]:
+    """The dimensions that make one tile per index: ``fanout``, plus ``timeDim`` unless ``dimIndex`` pins it."""
+    dims = list(fanout_dims)
+    if time_dim and time_dim not in dim_index and time_dim not in dims:
+        dims.append(time_dim)
+    return dims
+
+
+def _check_time_dim(ds, var: str, grid: Optional[Tuple], time_dim: str) -> None:
+    """Refuse a ``timeDim`` the variable cannot give a time for: not one of its dimensions, or no dates on it.
+
+    Does nothing without a ``timeDim``, or for a variable the bbox misses (``grid`` is None).
+    """
+    if not time_dim or grid is None:
+        return
+    var_ldims = grid[3]
+    if time_dim not in var_ldims:
+        raise ValueError(
+            f"netcdf_gbx: timeDim {time_dim!r} is not a dimension of variable {var!r} "
+            f"(its leading dimensions are {sorted(var_ldims)!r}). "
+            "Fix: name one of them, or select the variables that have it with the variable option"
+        )
+    if (
+        time_dim not in ds.coords
+        or ds.coords[time_dim].ndim != 1
+        or ds.coords[time_dim].size == 0
+    ):
+        raise ValueError(
+            f"netcdf_gbx: timeDim {time_dim!r} of variable {var!r} has no coordinate values to read a time from. "
+            "Fix: add a 1-D coordinate variable of that name with CF time units, or drop timeDim"
+        )
+    # The first value shows what kind of coordinate it is (a numeric, or a calendar with no real instant, is
+    # refused here); a value-level problem such as a NaT shows per slice.
+    first = ds.coords[time_dim].values[0]
+    if not _is_datetime64(first):
+        _coord_instant(first, time_dim)
+
+
+def _slice_time(ds, time_dim: str, sel: Dict[str, int]) -> Optional[dt.datetime]:
+    """The UTC instant of the slice ``sel`` picks along ``timeDim`` (index 0 when it is not in ``sel``); None without one."""
+    if not time_dim:
+        return None
+    return _coord_instant(ds.coords[time_dim].values[sel.get(time_dim, 0)], time_dim)
 
 
 def _encode_single_band_tile(
@@ -410,6 +576,9 @@ class NetcdfRasterReader(RasterGbxReader):
             return
 
         dim_index, fanout_dims, band_dim = _slicing_options(self.options)
+        time_dim = _time_dim(self.options)
+        # A time dimension is expanded (one tile per step) unless dimIndex pins it to one.
+        expand_dims = _expanded_dims(dim_index, fanout_dims, time_dim)
 
         # With read_paths' on_error="skip" (a hook on the reader) a variable, or
         # one slice of it, that cannot be read is a bad record and the others
@@ -435,6 +604,7 @@ class NetcdfRasterReader(RasterGbxReader):
             for var in variables:
                 try:
                     grid = self._grid_of(ds, var)
+                    _check_time_dim(ds, var, grid, time_dim)
                 except BaseException as exc:  # noqa: BLE001 - see _bad
                     _bad(f"variable={var}", exc)
                     continue
@@ -448,7 +618,7 @@ class NetcdfRasterReader(RasterGbxReader):
                     band_dim if (band_dim and band_dim in var_ldims) else None
                 )
                 active_fanout = [
-                    (d, var_ldims[d]) for d in fanout_dims if d in var_ldims
+                    (d, var_ldims[d]) for d in expand_dims if d in var_ldims
                 ]
                 fanout_names = [d for d, _ in active_fanout]
                 combos: List[Tuple] = (
@@ -492,6 +662,7 @@ class NetcdfRasterReader(RasterGbxReader):
                                 partition.file_path,
                                 window,
                             )
+                        when = _slice_time(ds, time_dim, sel)
                     except BaseException as exc:  # noqa: BLE001 - see _bad
                         _bad(
                             f"variable={var}"
@@ -500,7 +671,7 @@ class NetcdfRasterReader(RasterGbxReader):
                         )
                         continue
 
-                    yield (source, tile)
+                    yield (source, tile) if when is None else (source, tile, when)
 
         if variables and len(missed) == len(variables):
             _logger.warning(
@@ -523,11 +694,14 @@ class NetcdfGbxDataSource(DataSource):
     def schema(self) -> StructType:
         mode = self._mode()
         if mode == "raster":
-            return reader_schema_v2()
+            schema = reader_schema_v2()
+            if _time_dim(self.options):
+                schema = schema.add(StructField("time", TimestampType(), True))
+            return schema
         if mode == "vector":
             from databricks.labs.gbx.ds._netcdf_vector import NetcdfVectorReader
 
-            _refuse_vector_bbox(self.options)
+            _refuse_raster_only_options(self.options)
             return NetcdfVectorReader(self.options).schema()
         raise ValueError(
             f"netcdf_gbx: unknown mode={mode!r} (use 'raster' or 'vector')."
@@ -540,7 +714,7 @@ class NetcdfGbxDataSource(DataSource):
         if mode == "vector":
             from databricks.labs.gbx.ds._netcdf_vector import NetcdfVectorReader
 
-            _refuse_vector_bbox(self.options)
+            _refuse_raster_only_options(self.options)
             return NetcdfVectorReader(self.options)
         raise ValueError(
             f"netcdf_gbx: unknown mode={mode!r} (use 'raster' or 'vector')."

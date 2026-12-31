@@ -299,6 +299,25 @@ def read_tiles(spark, cube):
     return tiles
 
 
+def zarr_tile_time(spark, cube):
+    from pyspark.sql import functions as F
+
+    from databricks.labs.gbx.zarr import gbx_zarr_read
+
+    # A Zarr tile keeps its time label as ISO 8601 UTC text. Cast it to get a TIMESTAMP column.
+    tiles = gbx_zarr_read(
+        spark,
+        cube,
+        variables=["t2m"],
+        sel={"time": ["2023-01-01T00:00", "2023-01-01T02:00"]},
+        output="tiles",
+    )
+    return tiles.select(
+        F.col("tile.metadata")["sliceCoord_time"].cast("timestamp").alias("time"),
+        "tile",
+    )
+
+
 def measure_tiles(spark, cube):
     """Every rst_* function opens a tile on demand: here the size and mean of the windows."""
     from pyspark.sql import functions as F

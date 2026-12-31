@@ -1043,3 +1043,21 @@ def test_overwrite_replaces_the_encoding_and_removes_it(spark_delta, terrain_til
     )
     assert _props(spark_delta, t)["gbx.tiles.encoding"] == "terrain-rgb"
     spark_delta.sql(f"DROP TABLE {t}")
+
+
+def test_the_merge_of_repeated_tiles_is_spread_over_tasks(spark_delta):
+    from databricks.labs.gbx.tiles import _write
+
+    cap = int(spark_delta.conf.get("spark.sql.shuffle.partitions"))
+    assert _write._merge_partitions(spark_delta, 0) == 1
+    assert _write._merge_partitions(spark_delta, 1999) == 1
+    assert _write._merge_partitions(spark_delta, 4001) == min(3, cap)
+    assert _write._merge_partitions(spark_delta, 10**9) == cap
+
+    class Auto:
+        class conf:
+            @staticmethod
+            def get(key):
+                return "auto"
+
+    assert _write._merge_partitions(Auto, 10**9) == 128  # a session with no number

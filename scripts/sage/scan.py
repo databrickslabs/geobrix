@@ -227,6 +227,10 @@ class _Found:
                 not n.endswith("_")
                 and n.split("_")[1:2]
                 and n.split("_")[1] in prefixes
+                # a Python-only helper that keeps its `gbx_` name (`tiles.functions.gbx_tiles_write`) is no SQL function
+                # False-negative window: this text cannot tell Python from SQL, so a `spark.sql(...)` text that calls such a
+                # Python-only name (`SELECT gbx_tiles_write(...)`) passes the scan. Only these few helper names are in it.
+                and not is_public_callable(["tiles", "functions", n])
             ):
                 self.unknown.add(n)
         for f in _FORMAT_NAME.findall(text):

@@ -540,7 +540,7 @@ def test_zarr_page_sections_come_in_the_planned_order():
 @pytest.mark.structure
 def test_the_pages_are_wired_in_and_speak_to_users():
     sidebar = (DOCS.parent / "sidebars.js").read_text()
-    assert "'formats/" not in sidebar, "the Formats category moved"
+    assert "'formats/zarr" not in sidebar, "the Zarr pages left the Formats category"
     readers_writers = sidebar.index("label: 'Readers & Writers'")
     assert sidebar.index("'choosing-a-format'") > readers_writers
     for page in ZARR_TOPICS:

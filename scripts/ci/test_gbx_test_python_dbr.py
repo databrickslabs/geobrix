@@ -33,6 +33,27 @@ def test_serverless():
     assert "--existing-cluster-id" not in line and "--new-cluster" not in line and "--notebook " in line
 
 
+def test_serverless_extras_and_extra_deps_append_to_pytest():
+    line = _args(
+        _run(
+            "--serverless",
+            "--profile",
+            "oauth-fe",
+            "--extras",
+            "zarr,vizx",
+            "--extra-deps",
+            "obstore>=0.11,<0.13",
+            "--dry-run",
+        )
+    )
+    assert "--extra-deps pytest,obstore>=0.11,<0.13" in line and "--extras zarr,vizx" in line
+
+
+def test_extras_without_serverless_are_refused():
+    r = _run("--new-cluster", "--profile", "oauth-fe", "--extras", "zarr", "--dry-run")
+    assert r.returncode == 1 and "--serverless" in r.stdout
+
+
 def test_serverless_env_version_is_passed_on():
     line = _args(_run("--serverless", "--env-version", "5", "--profile", "oauth-fe", "--dry-run"))
     assert "--env-version 5" in line
@@ -111,6 +132,29 @@ def test_a_jar_without_a_new_cluster_is_refused():
     for target in (["--serverless"], ["--cluster-id", "0101-abc"]):
         r = _run(*target, "--profile", "oauth-fe", "--jar", "/Volumes/a/b/c/g.jar", "--dry-run")
         assert r.returncode == 1 and "--jar goes with --new-cluster" in r.stdout + r.stderr, target
+
+
+def test_a_spark_conf_is_passed_to_a_new_cluster_run_and_may_repeat():
+    line = _args(
+        _run(
+            "--new-cluster",
+            "19.x-scala2.13",
+            "--profile",
+            "oauth-fe",
+            "--spark-conf",
+            "spark.sql.session.timeZone=America/New_York",
+            "--spark-conf",
+            "spark.x.y=a=b",
+            "--dry-run",
+        )
+    )
+    assert "--spark-conf spark.sql.session.timeZone=America/New_York --spark-conf spark.x.y=a=b" in line
+
+
+def test_a_spark_conf_without_a_new_cluster_is_refused():
+    for target in (["--serverless"], ["--cluster-id", "0101-abc"]):
+        r = _run(*target, "--profile", "oauth-fe", "--spark-conf", "spark.x=1", "--dry-run")
+        assert r.returncode == 1 and "--spark-conf goes with --new-cluster" in r.stdout + r.stderr, target
 
 
 def test_the_notebook_packs_the_tests_and_the_doc_test_twin():

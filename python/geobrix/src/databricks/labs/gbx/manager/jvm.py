@@ -10,7 +10,7 @@ import importlib
 from typing import Optional
 
 from databricks.labs.gbx import _api, _native_out
-from databricks.labs.gbx.manager import capabilities, l3, levels, sqlwrap
+from databricks.labs.gbx.manager import capabilities, l3, levels, sqlwrap, zone
 
 
 def _priv(fn, level: str) -> str:
@@ -66,13 +66,16 @@ def _create_wrapper(spark, fn, ddl: str) -> None:
     and only then is the name dropped and created. The common case, a name nothing holds or a SQL function, costs one
     statement, not two (each is a round trip on Spark Connect).
     """
-    try:
-        spark.sql(ddl)
-    except (
-        Exception
-    ):  # noqa: BLE001 - a non-SQL function holds the name (or the DDL is bad, and fails again below)
-        spark.sql(f"DROP TEMPORARY FUNCTION IF EXISTS {fn.sql_name}")
-        spark.sql(ddl)
+    with zone.creating(
+        spark, fn
+    ):  # a row with a `session_zone` is created under it (see manager.zone)
+        try:
+            spark.sql(ddl)
+        except (
+            Exception
+        ):  # noqa: BLE001 - a non-SQL function holds the name (or the DDL is bad, and fails again below)
+            spark.sql(f"DROP TEMPORARY FUNCTION IF EXISTS {fn.sql_name}")
+            spark.sql(ddl)
 
 
 def install_l1(spark, fn, caps) -> Optional[str]:

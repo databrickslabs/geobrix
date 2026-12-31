@@ -14,19 +14,21 @@ from databricks.labs.gbx import _pyspark  # noqa: F401
 
 # isort: split
 
-from typing import Union
+from dataclasses import dataclass
+from typing import Tuple, Union
 
 import pandas as pd
 from pyspark.sql import Column
 from pyspark.sql import functions as f
 from pyspark.sql.functions import pandas_udf, udtf
 from pyspark.sql.types import BinaryType, BooleanType
+from pyspark.sql.udtf import AnalyzeResult
 
 # an array of geometries (a whole coverage, the features of an MVT layer) crosses as Arrow batches on Spark 4.1+
 from databricks.labs.gbx._transport import tile_udf as _session_udf
 from databricks.labs.gbx._transport import tile_udtf as _session_udtf
 
-from . import _legacy, _mvt, _tin
+from . import _geojson, _legacy, _mvt, _tin
 
 ColLike = Union[Column, str, bool, int, float, bytes]
 
@@ -43,16 +45,31 @@ def _col(x: ColLike) -> Union[Column, str]:
 
 
 @pandas_udf(BinaryType())
-def _asmvt_udf(geom: pd.Series, attrs: pd.Series, layer: pd.Series) -> bytes:
-    """Grouped-agg: encode one group's features into a single MVT layer blob."""
+def _asmvt_udf(
+    geom: pd.Series,
+    attrs: pd.Series,
+    layer: pd.Series,
+    attrs_json: pd.Series = None,
+) -> bytes:
+    """Grouped-agg: encode one group's features into a single MVT layer blob.
+
+    ``attrs_json`` is ``to_json(attrs)`` (the Python API sends it). A TIMESTAMP and a TIMESTAMP_NTZ reach this UDF as the
+    same naive pandas ``Timestamp``, in the session zone, which shows the hour a clock goes back twice; the JSON text
+    carries each time's exact instant, so a time is exact in any session time zone.
+    """
     layer_name = "layer"
     if layer is not None and len(layer) > 0 and layer.iloc[0] is not None:
         layer_name = str(layer.iloc[0])
     # Pass each geom (WKB/EWKB bytes or WKT/EWKT str) through untouched; encode_layer
     # routes it through the shared _geom.parse_geom contract. Empty/None geoms are
     # dropped there (parse_geom -> None / is_empty), so no per-encoding length check here.
+    from ._props import aggregate_times
+
+    jsons = [None] * len(geom) if attrs_json is None else list(attrs_json)
     feats = [
-        {"geometry": g, "properties": a} for g, a in zip(geom, attrs) if g is not None
+        {"geometry": g, "properties": aggregate_times(a, j)}
+        for g, a, j in zip(geom, attrs, jsons)
+        if g is not None
     ]
     return _mvt.encode_layer(feats, layer_name=layer_name)
 
@@ -158,8 +175,45 @@ def _mvt_tile_return():
     return TILE_SCHEMA
 
 
-@_session_udtf(returnType=_mvt_tile_return())
+@dataclass
+class PyramidAnalyzeResult(AnalyzeResult):
+    """The tile schema, plus the attrs fields that are TIMESTAMP (a naive wall clock in the worker's zone)."""
+
+    timestamp_fields: Tuple[str, ...] = ()
+
+
+def _timestamp_fields(attrs_struct) -> Tuple[str, ...]:
+    from pyspark.sql.types import StructType, TimestampType
+
+    if not isinstance(attrs_struct, StructType):
+        return ()
+    return tuple(
+        fld.name
+        for fld in attrs_struct.fields
+        if isinstance(fld.dataType, TimestampType)
+    )
+
+
+# the pickled row UDTF (``useArrow=False``: a newer Spark turns Arrow on by default), with no Arrow form: the Arrow one hands a TIMESTAMP over as a naive datetime that has lost which
+# pass of the hour a clock goes back it was (Spark 4.2: ``fold`` is always 0; Spark 4.0: the session-zone wall clock)
+@udtf(returnType=None, useArrow=False)
 class _AsMvtPyramidUDTF:
+    """One row per tile of a feature. ``analyze`` reads the attrs field types (the engine hands a TIMESTAMP and a
+    TIMESTAMP_NTZ over as the same naive datetime), so a TIMESTAMP is read as the wall clock of the worker's zone
+    (``fold`` says which pass of a repeated hour) and a TIMESTAMP_NTZ as UTC, under any session or worker time zone.
+    Both passes of the hour a clock goes back are kept.
+    """
+
+    def __init__(self, analyze_result=None):
+        self._ts = frozenset(getattr(analyze_result, "timestamp_fields", ()))
+
+    @staticmethod
+    def analyze(geom, attrs, min_z, max_z, layer_name=None, extent=None):
+        return PyramidAnalyzeResult(
+            schema=_mvt_tile_return(),
+            timestamp_fields=_timestamp_fields(attrs.dataType),
+        )
+
     def eval(self, geom, attrs, min_z: int, max_z: int, layer_name=None, extent=None):
         if (
             min_z is None or max_z is None
@@ -167,11 +221,56 @@ class _AsMvtPyramidUDTF:
             return
         ln = "layer" if layer_name is None else str(layer_name)
         ex = _mvt.DEFAULT_EXTENT if extent is None else int(extent)
+        if self._ts:
+            from ._props import timestamps_as_instants
+
+            attrs = timestamps_as_instants(attrs, self._ts)
         # Yield incrementally — never build the full list (fan-out OOM guard).
         for z, x, y, blob in _mvt.pyramid_tiles(
             geom, attrs, int(min_z), int(max_z), ln, ex
         ):
             yield (z, x, y, blob)
+
+
+# --- st_asgeojson_pyramid: Python UDTF ------------------------------------------------------
+# One (z, x, y, bytes) row per tile, the bytes a UTF-8 GeoJSON FeatureCollection. Time properties are read exactly as
+# the MVT pyramid reads them: the same analyze() result, the pickled transport only, the same ``_props`` helper.
+
+
+def _geojson_tile_return():
+    from ._serde import GEOJSON_TILE_SCHEMA
+
+    return GEOJSON_TILE_SCHEMA
+
+
+# the pickled row UDTF with no Arrow form, for the reason ``_AsMvtPyramidUDTF`` has none (the Arrow one loses which
+# pass of a repeated hour a TIMESTAMP was)
+@udtf(returnType=None, useArrow=False)
+class _AsGeojsonPyramidUDTF:
+    """One GeoJSON FeatureCollection row per tile of a feature. ``analyze`` reads the attrs field types, so a TIMESTAMP
+    is read as the wall clock of the worker's zone (``fold`` says which pass of a repeated hour) and a TIMESTAMP_NTZ as
+    UTC, under any session or worker time zone, and each becomes epoch milliseconds.
+    """
+
+    def __init__(self, analyze_result=None):
+        self._ts = frozenset(getattr(analyze_result, "timestamp_fields", ()))
+
+    @staticmethod
+    def analyze(geom, attrs, min_z, max_z, buffer=None):
+        return PyramidAnalyzeResult(
+            schema=_geojson_tile_return(),
+            timestamp_fields=_timestamp_fields(attrs.dataType),
+        )
+
+    def eval(self, geom, attrs, min_z: int, max_z: int, buffer=None):
+        if min_z is None or max_z is None:  # a NULL required argument: no rows
+            return
+        buf = _geojson.DEFAULT_BUFFER if buffer is None else int(buffer)
+        if self._ts:
+            from ._props import timestamps_as_instants
+
+            attrs = timestamps_as_instants(attrs, self._ts)
+        yield from _geojson.pyramid_tiles(geom, attrs, int(min_z), int(max_z), buf)
 
 
 # --- st_triangulate: Delaunay TIN UDTF ------------------------------------------------------
@@ -371,10 +470,16 @@ def _light_st_asmvt(geom: ColLike, attrs: ColLike, layer_name: ColLike) -> Colum
     geom: per-row geometry (WKB, EWKB, WKT, or EWKT) in tile-local coordinates.
     attrs:    per-row attribute struct (native-typed in the output tile).
     layer_name: constant MVT layer name (plain str -> literal).
+
+    Sends ``to_json(attrs)`` as the UDF's fourth argument, as the Python API does, so a TIMESTAMP is exact.
     """
+    from databricks.labs.gbx._api import _attrs_json
+
     if isinstance(layer_name, str):
         layer_name = f.lit(layer_name)
-    return _asmvt_udf(_col(geom), _col(attrs), _col(layer_name))
+    return _asmvt_udf(
+        _col(geom), _col(attrs), _col(layer_name), _attrs_json(_col(attrs))
+    )
 
 
 def _light_st_coverageisvalid(geom: ColLike, gap_width: float = 0.0) -> Column:

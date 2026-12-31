@@ -184,6 +184,15 @@ def test_st_asmvt_pyramid_python_light_example(spark):
     assert len(result) > 0, "MVT bytes should be non-empty"
 
 
+def test_st_asgeojson_pyramid_python_light_example(spark):
+    """st_asgeojson_pyramid LATERAL emits GeoJSON bytes for WGS-84 POINT(0,0) zoom 0-2."""
+    import json
+
+    result = light_examples.st_asgeojson_pyramid_python_example(spark)
+    assert isinstance(result, (bytes, bytearray))
+    assert json.loads(bytes(result))["type"] == "FeatureCollection"
+
+
 # ---------------------------------------------------------------------------
 # T2: CRS family — st_crs, st_setcrs, st_transformcrs
 # Fixture view: ``vector_geoms`` — 1 row: geom = 'SRID=4326;POINT (13 42)'

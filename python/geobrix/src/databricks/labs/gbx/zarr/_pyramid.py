@@ -2530,21 +2530,47 @@ def _identity(
 
 
 def _governed(spark, table, cube, root, name, labels):
-    """``(name, labels, latest)`` of an append to a catalogued pyramid. The root ``gbx:cube`` can be edited by anyone
-    who can write to the Volume, while the catalog row is governed (a row filter keys on ``labels``), so the file is
-    never the source of a governance value:
+    """``(name, labels, latest, newest)`` of an append to a catalogued pyramid. The root ``gbx:cube`` can be edited by
+    anyone who can write to the Volume, while the catalog row is governed (a row filter keys on ``labels``), so the
+    file is never the source of a governance value, and its ``build_id`` only says which row it claims to be.
 
-    - the caller's ``name`` and ``labels`` when given, else those of the catalog's latest row you can see for this
-      pyramid (its ``build_id`` at this ``path``);
-    - with no such row (a create whose row was never written, a pyramid made with no ``catalog_table``, or a row a
-      filter hides from you) both must be passed: the files cannot say what the rows would have;
-    - the root's own copy of the labels is advisory: when it differs from the catalog's and the caller gave no
-      ``labels``, the append is refused rather than believing either, and a ``labels`` the caller gives is written
-      over it."""
-    build_id = cube.get("build_id")
-    latest = (
-        _catalog.latest_of_build(spark, table, build_id, root) if build_id else None
-    )
+    The row that governs is the latest one you can see **at this path**, in the order of ``CURRENT_BUILD_SQL``, and
+    only when its ``build_id`` is the root's. Then the caller's ``name`` and ``labels`` win when given, else the row's.
+    ``latest`` is that row, or the build's row at this path that the heal compares with; ``newest`` is the latest
+    ``built_at`` at the path, which a new row must follow.
+
+    - The root names a build that is not the current one at its path (a path emptied and built again, with the old
+      root's id and labels written in): refused, unless the caller gives ``name`` and ``labels``.
+    - No row you can see for the root's build (a create whose row was never written, a pyramid made before
+      ``build_id`` or with no ``catalog_table``, a row a filter hides from you): ``name`` and ``labels`` must be
+      passed, as the files cannot say what the row would have.
+    - The root's own copy of the labels is advisory: when it differs from the row's and the caller gave no ``labels``
+      the append is refused, and a ``labels`` the caller gives is written over it.
+
+    What this cannot see is a row hidden from the caller by a row filter: a root that copies the id and labels of a
+    visible older build while the new one is hidden still passes, and explicit ``labels=`` is the answer there.
+    """
+    root_id = cube.get("build_id")
+    at_path = _catalog.latest_at_path(spark, table, root)
+    newest = None if at_path is None else at_path["built_at"]
+    if at_path is not None and root_id is not None and at_path["build_id"] == root_id:
+        latest = at_path
+    else:
+        latest = (
+            None
+            if root_id is None
+            else _catalog.latest_of_build(spark, table, root_id, root)
+        )
+        if latest is not None and (name is None or labels is None):
+            raise ZarrError(
+                f"the root gbx:cube of {root} names build {root_id}, which is not the current build listed at this "
+                f"path in {table} (that is {at_path['build_id']}): the root is stale, or was edited.",
+                fix="pass name= and labels= to say what this append is, or restore the root's gbx:cube, or build "
+                "the pyramid again at a new path",
+            )
+        if latest is not None:
+            # the caller governs, and this build's own row (not the current one) is what the heal compares with
+            return name, labels, latest, newest
     if latest is None:
         if name is None or labels is None:
             raise ValueError(
@@ -2553,7 +2579,7 @@ def _governed(spark, table, cube, root, name, labels):
                 "and its own files can be edited by anyone who can write to the Volume, so they are not read from "
                 "them. Fix: pass name= and labels= on this append (labels={} for none)."
             )
-        return name, labels, None
+        return name, labels, None, newest
     if name is not None and name != latest["name"]:
         raise ValueError(
             f"name {name!r} is not the pyramid's name, {latest['name']!r}: an append adds to the same pyramid. "
@@ -2568,7 +2594,33 @@ def _governed(spark, table, cube, root, name, labels):
                 "catalog has it",
             )
         labels = latest["labels"]
-    return latest["name"], labels, latest
+    return latest["name"], labels, latest, newest
+
+
+def _stamp_root(root: str, cube: dict, identity) -> None:
+    """Put the governed ``build_id``, ``name`` and ``labels`` in the root ``gbx:cube`` (advice for the next reader, and
+    the one-time upgrade of a root with no ``build_id``), when they are not there. One document, through a temp name
+    and a rename; ``cube`` is updated to match."""
+    from databricks.labs.gbx.zarr._export import _write_documents
+
+    build_id, name, labels = identity
+    if (cube.get("build_id"), cube.get("name"), cube.get("labels")) == (
+        build_id,
+        name,
+        labels,
+    ):
+        return
+    with open(os.path.join(root, "zarr.json")) as f:
+        doc = json.load(f)
+    held = doc["attributes"]["gbx:cube"]
+    held["build_id"], held["name"] = build_id, name
+    if labels is None:
+        held.pop("labels", None)
+    else:
+        held["labels"] = dict(labels)
+    _write_documents(root, {"zarr.json": json.dumps(doc).encode()}, uuid.uuid4().hex)
+    cube.clear()
+    cube.update(held)
 
 
 def _early_row(spark, plan, *, root, source, identity, mode, descriptor) -> dict:
@@ -2633,20 +2685,41 @@ def _way_back(spark, table, to, root) -> str | None:
     )
 
 
-def _heal(spark, table, plan, cube, root, identity, latest) -> "dt.datetime | None":
-    """With the lease held: add the row a stopped build left out, and return the ``built_at`` of the build's latest
-    row at this path (``None`` for none). ``identity`` is ``(build_id, name, labels)`` from ``_governed`` and
-    ``latest`` the catalog's latest row for it. The catalog says what the pyramid is listed as; the root ``gbx:cube``
-    says what it holds: a ``latest`` of ``None`` is a create that stopped between its root document and its row (or a
-    pyramid made with no ``catalog_table``), and a latest row with other ``time_steps`` than the root is an append
-    that stopped the same way (a pyramid with no time axis has none, which counts as 0). The row is made from the
-    root's facts (``time_steps``, the bounds, the descriptor text; a static row has no steps), with the name and
-    labels of ``identity``, ``mode`` from whether there is an earlier row, and ``built_at`` from the clock after the
-    latest row's; the counts and the user are unknown."""
+def _heal(
+    spark, table, plan, cube, root, identity, latest, newest
+) -> "dt.datetime | None":
+    """With the lease held: add the row a stopped build left out, and return the ``built_at`` the next row must follow
+    (the latest of the build's row and ``newest``, the latest at the path; ``None`` for none). ``identity`` is
+    ``(build_id, name, labels)`` from ``_governed`` and ``latest`` the catalog's row for it. The catalog says what
+    the pyramid is listed as; the root ``gbx:cube`` says what it holds: a ``latest`` of ``None`` is a create that
+    stopped between its root document and its row (or a pyramid made with no ``catalog_table``), and a latest row
+    with other ``time_steps`` than the root is an append that stopped the same way (a pyramid with no time axis has
+    none, which counts as 0). A root with fewer steps than the row is behind the catalog (edited, or restored from an
+    older copy): refused. The row is made from the root's facts (``time_steps``, the bounds, the descriptor text; a
+    static row has no steps), with the name and labels of ``identity``, ``mode`` from whether there is an earlier
+    row, and ``built_at`` from the clock after the latest row's; the counts and the user are unknown.
+    """
     build_id, name, labels = identity
     steps = len((cube.get("time") or {}).get("values") or [])
+    behind = _catalog.latest_built_at(
+        None if latest is None else latest["built_at"], newest
+    )
     if latest is not None and (latest["time_steps"] or 0) == steps:
-        return latest["built_at"]
+        return behind
+    if latest is not None and (latest["time_steps"] or 0) > steps:
+        raise ZarrError(
+            f"the root gbx:cube of {root} lists {steps} steps, fewer than the {latest['time_steps']} of its row in "
+            f"{table}: the root was edited, or restored from an older copy.",
+            fix="put the pyramid's root gbx:cube back as it was, or build the pyramid again at a new path with "
+            "mode='create'",
+        )
+    src = cube.get("source") or {}
+    if not (src.get("table") or src.get("path")):
+        raise ZarrError(
+            f"the root gbx:cube of {root} lists no source, which a catalog row needs.",
+            fix="put the pyramid's root gbx:cube back as it was, or build the pyramid again at a new path with "
+            "mode='create'",
+        )
     descriptor = {**cube, "build_id": build_id, "name": name}
     descriptor.pop("labels", None)
     if labels is not None:
@@ -2660,7 +2733,7 @@ def _heal(spark, table, plan, cube, root, identity, latest) -> "dt.datetime | No
         labels=labels,
         descriptor=descriptor,
         source_kind=_catalog.source_kind(spark, plan),
-        built_at=_catalog.next_built_at(None if latest is None else latest["built_at"]),
+        built_at=_catalog.next_built_at(behind),
     )
     _catalog.append_row(spark, table, row)
     _LOG.warning(
@@ -2769,11 +2842,15 @@ def _append_held(
         # follows (a pyramid with no time axis, a source that drifted): the call then refuses with the row in place.
         # The name and labels come from the caller or the catalog, never from the files (``_governed``).
         _catalog.ensure_table(spark, catalog_table)
-        gov_name, gov_labels, latest = _governed(
+        gov_name, gov_labels, latest, newest = _governed(
             spark, catalog_table, cube, root, name, labels
         )
         identity = (cube.get("build_id") or uuid.uuid4().hex, gov_name, gov_labels)
-        previous = _heal(spark, catalog_table, plan, cube, root, identity, latest)
+        # a root with no build_id gets the minted one now, once, so a later call finds the row this one adds
+        _stamp_root(root, cube, identity)
+        previous = _heal(
+            spark, catalog_table, plan, cube, root, identity, latest, newest
+        )
     if not time_block or not time_block.get("values"):
         raise ValueError(
             f"{to} has no time-role dimension, and an append adds steps along one. "
@@ -3099,15 +3176,19 @@ def gbx_zarr_pyramid(
       commit), so a build that fails or is killed adds none, and an append that adds no steps adds none. A table of
       another schema is refused before anything is built.
     - ``name`` (since 0.6.2): the logical pyramid (default: the last segment of ``to``); builds at new paths with
-      one name are its versions, and the newest is the one ``CURRENT_BUILD_SQL`` (importable from ``databricks.labs.gbx.zarr``) returns. It is
+      one name are its versions, and the newest is the one ``CURRENT_BUILD_SQL`` (importable from
+      ``databricks.labs.gbx.zarr``) returns. It is
       recorded in the root ``gbx:cube`` as ``name``, with the build's ``build_id`` (an append keeps both).
     - ``labels`` (since 0.6.2): a dict of strings (tag to value) stored in the row, for the row filters of the
       table's governance. They are recorded in the root ``gbx:cube`` too, as advice: the catalog row governs, and
       the root is never read as the authority for a name or labels (anyone who can write to the Volume can edit
-      it). An append that gives none carries those of the catalog's latest row for the pyramid (``{}`` clears
-      them); when the root's copy differs from the catalog's it is refused. An append that can see no row for the
+      it). An append that gives none carries those of the catalog's latest row you can see at the pyramid's path, when
+      its build is the root's (``{}`` clears them); when the root's copy differs from the catalog's, or the root names
+      a build that is not the path's current one, it is refused. A root with no ``build_id`` (0.6.1) gets one, once. An append that can see no row for the
       pyramid (a create whose row was never written, a pyramid built with no ``catalog_table``, or a row a filter
-      hides from you) must be given ``name`` and ``labels``. It needs ``catalog_table``.
+      hides from you) must be given ``name`` and ``labels``. A row hidden from you by a row filter cannot be seen
+      through it, so a root that copies a visible older build's id and labels passes while the newer row is hidden;
+      explicit ``labels=`` is the answer. It needs ``catalog_table``.
 
     Returns a dict with ``path``, ``mode``, ``tms``, ``levels`` (level name to ``[rows, columns]``),
     ``steps_written``, ``objects``, ``bytes``, ``source``, ``source_version`` (``None`` for a path) and

@@ -10,21 +10,28 @@ The write order is the point. Everything that can fail (the source kind, the use
 schema) is settled **before** the first object is written. A row is added **after** the pyramid's documents (the
 root's last), and after an append's commit, so a row always names a pyramid that is whole. A build that fails or is
 killed writes no row. After the root document only the clock, the object and byte counts, the descriptor text and
-the insert remain. A driver killed in that window leaves a whole pyramid with no row. The next append finds it (the catalog shows no row for the pyramid's
-``build_id`` at its path, or a latest row with other ``time_steps`` than the root) and adds the missing row before it
-does anything that can refuse (a pyramid with no time axis, a drifted source). The row is made from the root's facts
-(``time_steps``, bounds, descriptor text), with the name and labels of the catalog's latest row, or the caller's when
-the catalog shows none; a create at that path is refused with that way named. A row that fails to write while the driver lives is raised with the pyramid's path, never retried silently and
+the insert remain. A driver killed in that window leaves a whole pyramid with no row. The next append finds it (the
+catalog shows no row for the pyramid's ``build_id`` at its path, or a latest row with other ``time_steps`` than the
+root) and adds the missing row before it does anything that can refuse (a pyramid with no time axis, a drifted
+source). The row is made from the root's facts (``time_steps``, bounds, descriptor text), with the name and labels of
+the catalog's latest row, or the caller's when the catalog shows none; a create at that path is refused with that way
+named. A row that fails to write while the driver lives is raised with the pyramid's path, never retried silently and
 never rolled back over: the data stays committed.
 
 Two appends of one pyramid never run at once (the lease), so their rows come in order, and a row's ``built_at`` is
 never at or before the one before it (:func:`next_built_at`), whatever the machine's clock says. Rows of different
 pyramids, or of different machines, are Delta appends, which are safe to run at once. ``CURRENT_BUILD_SQL`` gives one
 row per name and the same one every time it is run: ties on ``built_at`` break on ``time_steps`` (the longer pyramid)
-and then ``path``. The pyramid's root ``gbx:cube`` is never a source of governance values: anyone who can write to the Volume can
-edit it, and a row filter keys on ``labels``. ``name`` and ``labels`` come from the caller or the catalog's own latest
-row for the build at that path; ``built_at`` comes from the clock after that row's; the root's copy of ``labels`` is
-advice, and an append refuses when it differs from the catalog's.
+and then ``path``.
+
+The pyramid's root ``gbx:cube`` is never a source of governance values: anyone who can write to the Volume can edit
+it, and a row filter keys on ``labels``. The row that governs an append is the latest one the caller can see at the
+pyramid's path, and only when its ``build_id`` is the root's (a path emptied and built again must not take the labels
+of the build before it). ``name`` and ``labels`` come from the caller or that row; ``built_at`` comes from the clock
+after the latest row's; the root's copy of ``labels`` is advice, and an append refuses when it differs from the
+catalog's. A row hidden from the caller by a row filter cannot be seen through it: a root that copies the id and
+labels of a visible older build still passes while the newer one is hidden, and explicit ``labels=`` is the answer
+(it also writes a ``create`` row beside a hidden one, as the files cannot tell).
 
 Everything here goes through ``spark.sql``, ``createDataFrame`` and ``insertInto`` (Spark Connect-safe).
 """
@@ -61,9 +68,12 @@ __all__ = [
     "default_name",
     "ensure_table",
     "finish_row",
+    "latest_at_path",
+    "latest_built_at",
     "latest_of_build",
     "next_built_at",
     "now_utc",
+    "utc",
     "source_kind",
 ]
 
@@ -258,24 +268,21 @@ def append_row(spark, table: str, row: dict) -> dict:
     return row
 
 
-def latest_of_build(spark, table: str, build_id: str, path: str) -> dict | None:
-    """``{built_at, time_steps, name, labels}`` of the latest row of build ``build_id`` **at** ``path`` that the
-    caller can see in ``table`` (the order of ``CURRENT_BUILD_SQL``), or ``None`` when the table is absent or shows
-    none. A directory copied to a new path keeps its ``build_id`` but is a pyramid of its own, so the path is part of
-    the key. The row is the governed record of the name and the labels: the pyramid's own files are not.
-    """
+def _latest(spark, table: str, where) -> dict | None:
+    """The first row of ``table`` where ``where`` (a column expression) holds, in the order of ``CURRENT_BUILD_SQL``,
+    or ``None`` when the table is absent or shows none."""
     from pyspark.sql import functions as F
 
     if not spark.catalog.tableExists(table):
         return None
     rows = (
         spark.table(table)
-        .where((F.col("build_id") == build_id) & (F.col("path") == path))
+        .where(where)
         .orderBy(
             F.col("built_at").desc(), F.col("time_steps").desc(), F.col("path").desc()
         )
         .limit(1)
-        .select("built_at", "time_steps", "name", "labels")
+        .select("built_at", "time_steps", "name", "labels", "build_id")
         .collect()
     )
     if not rows:
@@ -285,8 +292,29 @@ def latest_of_build(spark, table: str, build_id: str, path: str) -> dict | None:
         "built_at": r["built_at"],
         "time_steps": r["time_steps"],
         "name": r["name"],
+        "build_id": r["build_id"],
         "labels": None if r["labels"] is None else dict(r["labels"]),
     }
+
+
+def latest_of_build(spark, table: str, build_id: str, path: str) -> dict | None:
+    """``{built_at, time_steps, name, labels, build_id}`` of the latest row of build ``build_id`` **at** ``path`` that
+    the caller can see in ``table``, or ``None``. A directory copied to a new path keeps its ``build_id`` but is a
+    pyramid of its own, so the path is part of the key."""
+    from pyspark.sql import functions as F
+
+    return _latest(
+        spark, table, (F.col("build_id") == build_id) & (F.col("path") == path)
+    )
+
+
+def latest_at_path(spark, table: str, path: str) -> dict | None:
+    """The same, of the latest row at ``path`` whatever its build. A path emptied and built again holds the rows of
+    each build; the current one is the newest. The row, not the pyramid's own files, is the governed record of the
+    name and the labels."""
+    from pyspark.sql import functions as F
+
+    return _latest(spark, table, F.col("path") == path)
 
 
 def now_utc() -> dt.datetime:
@@ -303,10 +331,20 @@ def next_built_at(
     now = now_utc() if now is None else now
     if previous is None:
         return now
-    # a classic ``collect()`` gives a naive datetime in the process's local time; ``astimezone`` reads it as that
-    # (an aware value from another session type is only converted)
-    previous = previous.astimezone(dt.timezone.utc)
-    return max(now, previous + dt.timedelta(microseconds=1))
+    return max(now, utc(previous) + dt.timedelta(microseconds=1))
+
+
+def utc(value: dt.datetime) -> dt.datetime:
+    """``value`` as an aware UTC datetime. A classic ``collect()`` gives a naive datetime in the process's local time
+    and ``astimezone`` reads it as that; an aware value (a row made here, or another session type) is converted.
+    """
+    return value.astimezone(dt.timezone.utc)
+
+
+def latest_built_at(*values: dt.datetime | None) -> dt.datetime | None:
+    """The latest of ``values`` (``None`` ones left out), whatever their time zones, or ``None``."""
+    seen = [utc(v) for v in values if v is not None]
+    return max(seen) if seen else None
 
 
 # --- the row -----------------------------------------------------------------------------------------------------

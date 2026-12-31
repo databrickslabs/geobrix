@@ -741,35 +741,176 @@ def test_the_clock_clamp_holds_in_any_process_timezone(spark_delta, cat, tmp_pat
     import datetime as dt
     import time
 
-    monkeypatch.setenv("TZ", tz)
-    time.tzset()
     try:
-        src = H.era5_box_store(tmp_path / "s.zarr", hours=2)
-        out = str(tmp_path / "p.zarr")
-        gbx_zarr_pyramid(spark_delta, str(src), out, catalog_table=cat, tms="native")
-        created = _rows(spark_delta, cat)[0]["built_at"]
-        H.extend_plain_hours(src, hours=1)
-        monkeypatch.setattr(_catalog, "now_utc", lambda: dt.datetime(2001, 1, 1, tzinfo=dt.timezone.utc))  # fmt: skip
-        gbx_zarr_pyramid(spark_delta, str(src), out, mode="append", catalog_table=cat)
-        rows = _rows(spark_delta, cat)
-        assert rows[1]["built_at"] - created == dt.timedelta(microseconds=1)
+        with monkeypatch.context() as m:
+            m.setenv("TZ", tz)
+            time.tzset()
+            src = H.era5_box_store(tmp_path / "s.zarr", hours=2)
+            out = str(tmp_path / "p.zarr")
+            gbx_zarr_pyramid(spark_delta, str(src), out, catalog_table=cat, tms="native")  # fmt: skip
+            created = _rows(spark_delta, cat)[0]["built_at"]
+            H.extend_plain_hours(src, hours=1)
+            m.setattr(_catalog, "now_utc", lambda: dt.datetime(2001, 1, 1, tzinfo=dt.timezone.utc))  # fmt: skip
+            gbx_zarr_pyramid(spark_delta, str(src), out, mode="append", catalog_table=cat)  # fmt: skip
+            rows = _rows(spark_delta, cat)
+            assert rows[1]["built_at"] - created == dt.timedelta(microseconds=1)
     finally:
-        monkeypatch.undo()
-        time.tzset()
+        time.tzset()  # the context has put TZ back
 
 
 def test_next_built_at_reads_a_naive_value_as_local_time(monkeypatch):
     import datetime as dt
     import time
 
-    monkeypatch.setenv("TZ", "Asia/Tokyo")
-    time.tzset()
     try:
-        # what a classic collect() gives for 12:00Z in a Tokyo process
-        naive = dt.datetime(2026, 12, 30, 21, 0, 0)
-        now = dt.datetime(2001, 1, 1, tzinfo=dt.timezone.utc)
-        got = _catalog.next_built_at(naive, now)
-        assert got == dt.datetime(2026, 12, 30, 12, 0, 0, 1, tzinfo=dt.timezone.utc)
+        with monkeypatch.context() as m:
+            m.setenv("TZ", "Asia/Tokyo")
+            time.tzset()
+            # what a classic collect() gives for 12:00Z in a Tokyo process
+            naive = dt.datetime(2026, 12, 30, 21, 0, 0)
+            now = dt.datetime(2001, 1, 1, tzinfo=dt.timezone.utc)
+            got = _catalog.next_built_at(naive, now)
+            assert got == dt.datetime(2026, 12, 30, 12, 0, 0, 1, tzinfo=dt.timezone.utc)  # fmt: skip
     finally:
-        monkeypatch.undo()
         time.tzset()
+
+
+# --- fix round 3 ---
+
+
+def test_a_root_forged_to_an_older_builds_id_and_labels_governs_nothing(spark_delta, cat, tmp_path):  # fmt: skip
+    import shutil
+
+    src = H.era5_box_store(tmp_path / "s.zarr", hours=2)
+    out = tmp_path / "p.zarr"
+    gbx_zarr_pyramid(spark_delta, str(src), str(out), catalog_table=cat, tms="native", name="ida", labels={"tier": "public"})  # fmt: skip
+    old_id = _cube_of(out)["build_id"]
+    shutil.rmtree(
+        out
+    )  # the documented way to replace a pyramid: empty the directory, build again
+    gbx_zarr_pyramid(spark_delta, str(src), str(out), catalog_table=cat, tms="native", name="ida", labels={"tier": "gold"})  # fmt: skip
+    H.extend_plain_hours(src, hours=1)
+    _edit_cube(out, build_id=old_id, labels={"tier": "public"})
+    before = open(f"{out}/zarr.json").read()
+    with pytest.raises(ZarrError, match="current build.*Fix:.*name=.*labels="):
+        gbx_zarr_pyramid(spark_delta, str(src), str(out), mode="append", catalog_table=cat)  # fmt: skip
+    assert open(f"{out}/zarr.json").read() == before  # nothing written
+    assert [(r["build_id"] == old_id, dict(r["labels"])["tier"]) for r in _rows(spark_delta, cat)] == [(True, "public"), (False, "gold")]  # fmt: skip
+
+
+def test_a_forged_root_with_the_callers_own_labels_is_appended_under_them(spark_delta, cat, tmp_path):  # fmt: skip
+    import shutil
+
+    src = H.era5_box_store(tmp_path / "s.zarr", hours=2)
+    out = tmp_path / "p.zarr"
+    gbx_zarr_pyramid(spark_delta, str(src), str(out), catalog_table=cat, tms="native", name="ida", labels={"tier": "public"})  # fmt: skip
+    old_id = _cube_of(out)["build_id"]
+    shutil.rmtree(out)
+    gbx_zarr_pyramid(spark_delta, str(src), str(out), catalog_table=cat, tms="native", name="ida", labels={"tier": "gold"})  # fmt: skip
+    H.extend_plain_hours(src, hours=1)
+    _edit_cube(out, build_id=old_id, labels={"tier": "public"})
+    gbx_zarr_pyramid(spark_delta, str(src), str(out), mode="append", catalog_table=cat, name="ida", labels={"tier": "gold"})  # fmt: skip
+    rows = _rows(spark_delta, cat)
+    assert [r["mode"] for r in rows] == [
+        "create",
+        "create",
+        "append",
+    ]  # no second create for the old id
+    last = rows[-1]
+    assert (last["mode"], dict(last["labels"]), last["time_steps"]) == ("append", {"tier": "gold"}, 3)  # fmt: skip
+    assert _cube_of(out)["labels"] == {"tier": "gold"}
+
+
+def test_a_rebuild_at_a_reused_path_that_lost_its_row_is_healed_with_the_callers_values(spark_delta, cat, tmp_path, monkeypatch):  # fmt: skip
+    import shutil
+
+    src = H.era5_box_store(tmp_path / "s.zarr", hours=2)
+    out = tmp_path / "p.zarr"
+    gbx_zarr_pyramid(spark_delta, str(src), str(out), catalog_table=cat, tms="native", name="ida", labels={"tier": "public"})  # fmt: skip
+    shutil.rmtree(out)
+    with monkeypatch.context() as m:
+        _killed_row(m)
+        with pytest.raises(ZarrError):
+            gbx_zarr_pyramid(spark_delta, str(src), str(out), catalog_table=cat, tms="native", name="ida", labels={"tier": "gold"})  # fmt: skip
+    with pytest.raises(
+        ValueError, match="Fix:.*name=.*labels="
+    ):  # the old row's labels are not B's
+        gbx_zarr_pyramid(spark_delta, str(src), str(out), mode="append", catalog_table=cat)  # fmt: skip
+    gbx_zarr_pyramid(spark_delta, str(src), str(out), mode="append", catalog_table=cat, name="ida", labels={"tier": "gold"})  # fmt: skip
+    rows = _rows(spark_delta, cat)
+    assert [(r["mode"], dict(r["labels"])["tier"]) for r in rows] == [("create", "public"), ("create", "gold")]  # fmt: skip
+    assert rows[0]["build_id"] != rows[1]["build_id"] == _cube_of(out)["build_id"]
+
+
+def _legacy(out):
+    """A 0.6.1 root: no build_id, no name, no labels."""
+    _edit_cube(out, build_id=_GONE, name=_GONE, labels=_GONE)
+
+
+def test_a_root_with_no_build_id_gets_one_and_is_listed_once(spark_delta, cat, tmp_path):  # fmt: skip
+    src = H.era5_box_store(tmp_path / "s.zarr", hours=2)
+    out = str(tmp_path / "p.zarr")
+    gbx_zarr_pyramid(spark_delta, str(src), out, tms="native")
+    _legacy(out)
+    for _ in range(3):  # none adds a step
+        gbx_zarr_pyramid(spark_delta, str(src), out, mode="append", catalog_table=cat, name="p", labels={})  # fmt: skip
+    rows = _rows(spark_delta, cat)
+    assert [r["mode"] for r in rows] == ["create"]
+    assert (
+        rows[0]["build_id"] == _cube_of(out)["build_id"]
+    )  # the minted id is in the root now
+
+
+def test_a_root_with_no_source_is_refused_with_a_fix_and_adds_no_row(spark_delta, cat, tmp_path, monkeypatch):  # fmt: skip
+    src = H.era5_box_store(tmp_path / "s.zarr", hours=2)
+    out = str(tmp_path / "p.zarr")
+    with monkeypatch.context() as m:
+        _killed_row(m)
+        with pytest.raises(ZarrError):
+            gbx_zarr_pyramid(spark_delta, str(src), out, catalog_table=cat, tms="native")  # fmt: skip
+    _edit_cube(out, source=_GONE)
+    with pytest.raises(ValueError, match="Fix:"):  # the source check comes first
+        gbx_zarr_pyramid(spark_delta, str(src), out, mode="append", catalog_table=cat, name="p", labels={})  # fmt: skip
+    assert spark_delta.table(cat).count() == 0
+
+
+def test_the_heal_itself_refuses_a_descriptor_with_no_source(spark_delta, cat, tmp_path):  # fmt: skip
+    from databricks.labs.gbx.zarr import _pyramid
+
+    out = str(tmp_path / "p.zarr")
+    gbx_zarr_pyramid(spark_delta, _src(tmp_path), out, tms="native")
+    plan = _pyramid.plan_pyramid(spark_delta, _src(tmp_path), tms="native")
+    cube = {k: v for k, v in _cube_of(out).items() if k != "source"}
+    _catalog.ensure_table(spark_delta, cat)
+    with pytest.raises(ZarrError, match="source.*Fix:"):
+        _pyramid._heal(spark_delta, cat, plan, cube, out, ("b", "p", {}), None, None)
+    assert spark_delta.table(cat).count() == 0
+
+
+def test_a_root_behind_the_catalog_is_refused_and_adds_no_row(spark_delta, cat, tmp_path):  # fmt: skip
+    src = H.era5_box_store(tmp_path / "s.zarr", hours=2)
+    out = str(tmp_path / "p.zarr")
+    gbx_zarr_pyramid(spark_delta, str(src), out, catalog_table=cat, tms="native")
+    H.extend_plain_hours(src, hours=1)
+    gbx_zarr_pyramid(spark_delta, str(src), out, mode="append", catalog_table=cat)
+    time = _cube_of(out)["time"]
+    time["values"] = time["values"][:2]
+    _edit_cube(out, time=time)
+    with pytest.raises(ZarrError, match="fewer.*Fix:"):
+        gbx_zarr_pyramid(spark_delta, str(src), out, mode="append", catalog_table=cat)  # fmt: skip
+    assert [r["time_steps"] for r in _rows(spark_delta, cat)] == [2, 3]
+
+
+def test_a_heal_puts_the_governed_name_and_labels_in_the_root(spark_delta, cat, tmp_path, monkeypatch):  # fmt: skip
+    src = H.era5_box_store(tmp_path / "s.zarr", hours=2)
+    out = str(tmp_path / "p.zarr")
+    with monkeypatch.context() as m:
+        _killed_row(m)
+        with pytest.raises(ZarrError):
+            gbx_zarr_pyramid(spark_delta, str(src), out, catalog_table=cat, tms="native", name="ida", labels={"tier": "gold"})  # fmt: skip
+    gbx_zarr_pyramid(spark_delta, str(src), out, mode="append", catalog_table=cat, name="ida", labels={"tier": "x"})  # fmt: skip
+    assert _cube_of(out)["labels"] == {"tier": "x"}
+    gbx_zarr_pyramid(
+        spark_delta, str(src), out, mode="append", catalog_table=cat
+    )  # root and catalog agree
+    assert spark_delta.table(cat).count() == 1

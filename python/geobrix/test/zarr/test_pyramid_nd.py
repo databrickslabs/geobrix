@@ -1160,6 +1160,43 @@ def test_sum_leaves_no_number_in_a_cell_with_no_valid_source(spark_delta, tmp_pa
     ), f"{int(stray.sum())} cells hold a number with no valid source, up to {np.abs(z[stray]).max():g}"
 
 
+def test_sum_of_an_integer_source_with_a_missing_marker_leaves_no_stray_number(
+    spark_delta, tmp_path
+):
+    """An integer source whose holes are its ``_FillValue`` (-999, as an int16 file has them): ``sum`` reads it decoded,
+    the marker a NaN, so the holes are holes to the validity warp too. Every cell with data is the area-weighted total
+    and no cell without any holds a number (the residue of an edge)."""
+    lat = 90.0 - np.arange(181, dtype="f8")
+    lon = np.arange(360, dtype="f8")
+    rng = np.random.default_rng(11)
+    ints = rng.integers(1, 11, (181, 360)).astype("i2")
+    holes = np.zeros(ints.shape, bool)
+    holes[40:70, 100:220] = True
+    holes[110:, 300:] = True
+    holes[:, 175:182] = rng.random((181, 7)) < 0.3
+    ints[holes] = -999
+    g = zarr.open_group(str(tmp_path / "i.zarr"), mode="w", zarr_format=3)
+    for name, v, units in (("latitude", lat, "degrees_north"), ("longitude", lon, "degrees_east")):  # fmt: skip
+        a = g.create_array(name, shape=v.shape, chunks=v.shape, dtype="f8", dimension_names=(name,), attributes={"units": units})  # fmt: skip
+        a[:] = v
+    a = g.create_array("v", shape=ints.shape, chunks=(61, 90), dtype="i2", fill_value=-999,
+                       dimension_names=("latitude", "longitude"), attributes={"_FillValue": -999})  # fmt: skip
+    a[:] = ints
+    out = str(tmp_path / "p.zarr")
+    src = str(tmp_path / "i.zarr")
+    gbx_zarr_pyramid(spark_delta, src, out, tms="WorldCRS84Quad", variables=["v"], resampling="sum")  # fmt: skip
+    plan = _plan(src, tms="WorldCRS84Quad", variables=["v"], resampling="sum")
+    vals = np.where(holes, np.nan, ints.astype("f8"))
+    for lv in plan.levels[:2]:
+        z = zarr.open_array(f"{out}/{lv.name}/v", mode="r")[:].astype("f8")
+        assert z.dtype.kind == "f"
+        total, cover = _sum_reference(vals, lat, lon, lv)
+        has = cover > 1e-9
+        np.testing.assert_allclose(z[has], total[has], rtol=2e-3, err_msg=lv.name)
+        stray = np.isfinite(z) & ~has
+        assert not stray.any(), f"{lv.name}: {int(stray.sum())} cells hold a number with no valid source"  # fmt: skip
+
+
 # --- the two refusals of wrap_longitude=True, through the public function ---------------
 
 

@@ -608,3 +608,564 @@ def test_append_along_a_time_axis_that_is_not_the_first(
     assert [d["name"] for d in cube["dimensions"]] == (["member", "time"] if order == "member-first" else ["time", "member"])  # fmt: skip
     assert cube["dimensions"][1 if order == "member-first" else 0]["size"] == 5
     _assert_same_pyramid(want, out, ["t", "member"])
+
+
+# --- an append that stops: restore point, lease, and the bytes a create writes ---------------
+
+_AVG = ("average",)
+
+
+def _objects(path):
+    """Every object file of the pyramid (not a document, not a hidden file): path to bytes."""
+    import os
+
+    out = {}
+    for dirpath, dirs, names in os.walk(path):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for n in names:
+            if n.startswith(".") or n == "zarr.json":
+                continue
+            p = os.path.join(dirpath, n)
+            out[os.path.relpath(p, path)] = open(p, "rb").read()
+    return out
+
+
+def _assert_same_objects(a, b):
+    """The same files with the same bytes: what an append wrote is what a create over all the steps writes."""
+    x, y = _objects(a), _objects(b)
+    assert sorted(set(x) ^ set(y)) == []
+    assert [k for k in x if x[k] != y[k]] == []
+
+
+def _restore_point(path):
+    """The documents and the time coordinate's chunks, and the values of every variable, of a pyramid."""
+    import os
+
+    held = {}
+    for dirpath, dirs, names in os.walk(path):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for n in names:
+            p = os.path.join(dirpath, n)
+            rel = os.path.relpath(p, path)
+            if n == "zarr.json" or "/time/" in f"/{rel}":
+                held[rel] = open(p, "rb").read()
+    values = {
+        f"{lv}/v_average": zarr.open_array(f"{path}/{lv}/v_average", mode="r")[:]
+        for lv in _levels(path)
+    }
+    return held, values
+
+
+def _assert_is(path, point):
+    held, values = _restore_point(path)
+    assert held == point[0]
+    for k, v in values.items():
+        np.testing.assert_array_equal(v, point[1][k], err_msg=k)
+
+
+def _grow(spark, tmp_path):
+    """``(source, out, kw)``: three steps in a pyramid and two more in the source."""
+    src = H.methods_box_store(tmp_path / "s.zarr", 3, _AVG)
+    out = str(tmp_path / "p.zarr")
+    kw = {"variables": ["v_average"], "tms": "native", "shards": {"time": 4}}
+    gbx_zarr_pyramid(spark, str(src), out, **kw)
+    return src, out, kw
+
+
+def _equals_a_create(spark, src, out, kw, tmp_path):
+    want = str(tmp_path / "want.zarr")
+    gbx_zarr_pyramid(spark, str(src), want, **kw)
+    _assert_same_pyramid(want, out, ["v_average"])
+    _assert_same_objects(want, out)
+
+
+def _hold_back(monkeypatch):
+    """The moves of a driver that is killed: it restores nothing and releases nothing."""
+    from databricks.labs.gbx.zarr import _append_guard as G
+
+    monkeypatch.setattr(G, "rollback", lambda root: False)
+    monkeypatch.setattr(G.Lease, "release", lambda self: None)
+
+
+def test_an_append_that_fails_inside_write_documents_is_taken_back(
+    spark_delta, tmp_path, monkeypatch
+):
+    """The last write, the documents, stops after the arrays' and the coordinates' are down and before the root's:
+    the pyramid is what it was, and a retry writes what a create over all the steps writes.
+    """
+    from databricks.labs.gbx.zarr import _export
+
+    src, out, kw = _grow(spark_delta, tmp_path)
+    point = _restore_point(out)
+    H.extend_plain_hours(src, 2, clouds=True)
+    real = _export._write_documents
+
+    def stops_before_the_root(root, docs, write_id):
+        if "zarr.json" in docs:
+            real(root, {k: v for k, v in docs.items() if k != "zarr.json"}, write_id)
+            raise RuntimeError("stop before the root")
+        real(root, docs, write_id)
+
+    with monkeypatch.context() as m:
+        m.setattr(_export, "_write_documents", stops_before_the_root)
+        with pytest.raises(RuntimeError, match="stop before the root"):
+            gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
+    _assert_is(out, point)
+    assert (
+        sorted(p for p in __import__("os").listdir(out) if p.startswith(".gbx")) == []
+    )
+    assert gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")["steps_written"] == 2  # fmt: skip
+    _equals_a_create(spark_delta, src, out, kw, tmp_path)
+
+
+def test_an_append_that_fails_after_the_coordinates_is_taken_back(
+    spark_delta, tmp_path, monkeypatch
+):
+    """The time coordinate holds the new steps when the append stops: it reads again as it did, and a retry works.
+    (Before, the coordinate's one chunk held more values than its document said, and the pyramid did not read.)
+    """
+    from databricks.labs.gbx.zarr import _pyramid as P
+
+    src, out, kw = _grow(spark_delta, tmp_path)
+    point = _restore_point(out)
+    H.extend_plain_hours(src, 2, clouds=True)
+    real = P._write_coordinates
+
+    def then_stops(*a, **k):
+        real(*a, **k)
+        raise RuntimeError("stop after the coordinates")
+
+    with monkeypatch.context() as m:
+        m.setattr(P, "_write_coordinates", then_stops)
+        with pytest.raises(RuntimeError, match="stop after the coordinates"):
+            gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
+    _assert_is(out, point)
+    assert zarr.open_array(f"{out}/0/time", mode="r")[:].tolist() == [0, 1, 2]
+    assert gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")["steps_written"] == 2  # fmt: skip
+    _equals_a_create(spark_delta, src, out, kw, tmp_path)
+
+
+def test_a_killed_append_is_restored_by_the_next_one_from_its_journal(
+    spark_delta, tmp_path, monkeypatch
+):
+    """The driver dies with the objects and the documents down: the journal and the lease stay. The lease refuses the
+    retry until a person removes it (the Fix says so); the retry then restores from the journal, never saving the
+    longer documents as its own restore point, and ends as a create over all the steps.
+    """
+    import os
+
+    from databricks.labs.gbx.zarr import _append_guard as G
+    from databricks.labs.gbx.zarr import _pyramid as P
+    from databricks.labs.gbx.zarr.errors import ZarrError
+
+    src, out, kw = _grow(spark_delta, tmp_path)
+    H.extend_plain_hours(src, 2, clouds=True)
+    real = P._run_levels
+
+    def dies(*a, **k):
+        real(*a, **k)
+        raise RuntimeError("the driver is gone")
+
+    with monkeypatch.context() as m:
+        _hold_back(m)
+        m.setattr(P, "_run_levels", dies)
+        with pytest.raises(RuntimeError, match="the driver is gone"):
+            gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
+    assert os.path.exists(f"{out}/{G.JOURNAL}") and os.path.exists(f"{out}/{G.LEASE}")
+    assert (
+        zarr.open_array(f"{out}/0/v_average", mode="r").shape[0] == 5
+    )  # the documents are the longer ones
+    with pytest.raises(
+        ZarrError,
+        match=r"lease.*\.gbx-append\.lease.*Fix: .*remove .*\.gbx-append\.lease",
+    ):
+        gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
+    os.unlink(
+        f"{out}/{G.LEASE}"
+    )  # as the Fix says, a person who knows no append is running
+    saved = []
+    real_save = G.save
+    monkeypatch.setattr(
+        G, "save", lambda *a, **k: (saved.append(a), real_save(*a, **k))
+    )
+    assert gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")["steps_written"] == 2  # fmt: skip
+    # the restore point it saved is the pyramid as it was: the documents of three steps
+    assert len(saved) == 1
+    assert zarr.open_array(f"{out}/0/time", mode="r")[:].tolist() == [0, 1, 2, 3, 4]
+    assert not os.path.exists(f"{out}/{G.JOURNAL}") and not os.path.exists(f"{out}/{G.LEASE}")  # fmt: skip
+    _equals_a_create(spark_delta, src, out, kw, tmp_path)
+
+
+def test_the_restore_point_is_the_pyramid_before_a_killed_retry_too(
+    spark_delta, tmp_path, monkeypatch
+):
+    """A killed append whose retry is killed as well: the second journal is the pyramid as it was, not the longer
+    documents the first one left."""
+    import os
+
+    from databricks.labs.gbx.zarr import _append_guard as G
+    from databricks.labs.gbx.zarr import _pyramid as P
+
+    src, out, kw = _grow(spark_delta, tmp_path)
+    point = _restore_point(out)
+    H.extend_plain_hours(src, 2, clouds=True)
+    real = P._run_levels
+
+    def dies(*a, **k):
+        real(*a, **k)
+        raise RuntimeError("the driver is gone")
+
+    for _ in range(2):
+        with monkeypatch.context() as m:
+            _hold_back(m)
+            m.setattr(P, "_run_levels", dies)
+            with pytest.raises(RuntimeError, match="the driver is gone"):
+                gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
+        os.unlink(f"{out}/{G.LEASE}")
+    G.restore(out)
+    _assert_is(out, point)
+
+
+def test_two_appends_at_once_the_second_sees_the_lease(spark_delta, tmp_path):
+    """While one append runs, another is refused with the lease file's name; when the first is done, the lease is gone
+    and the other may go."""
+    import threading
+
+    from databricks.labs.gbx.zarr import _append_guard as G
+    from databricks.labs.gbx.zarr import _pyramid as P
+    from databricks.labs.gbx.zarr.errors import ZarrError
+
+    src, out, kw = _grow(spark_delta, tmp_path)
+    H.extend_plain_hours(src, 2)
+    started, go, result = threading.Event(), threading.Event(), {}
+    real = P._run_levels
+
+    def waits(*a, **k):
+        started.set()
+        assert go.wait(120)
+        return real(*a, **k)
+
+    P._run_levels = waits
+    try:
+
+        def first():
+            try:
+                result["first"] = gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")  # fmt: skip
+            except BaseException as e:  # noqa: BLE001
+                result["first"] = e
+
+        t = threading.Thread(target=first)
+        t.start()
+        assert started.wait(120)
+        with pytest.raises(ZarrError, match=r"another append holds the lease.*Fix: wait.*remove .*\.gbx-append\.lease"):  # fmt: skip
+            gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
+        go.set()
+        t.join()
+    finally:
+        P._run_levels = real
+    assert result["first"]["steps_written"] == 2
+    import os
+
+    assert not os.path.exists(f"{out}/{G.LEASE}")
+    assert gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")["steps_written"] == 0  # fmt: skip
+    _equals_a_create(spark_delta, src, out, kw, tmp_path)
+
+
+def test_a_failed_append_releases_the_lease(spark_delta, tmp_path, monkeypatch):
+    import os
+
+    from databricks.labs.gbx.zarr import _append_guard as G
+    from databricks.labs.gbx.zarr import _pyramid as P
+
+    src, out, _ = _grow(spark_delta, tmp_path)
+    H.extend_plain_hours(src, 1)
+    monkeypatch.setattr(P, "_run_levels", lambda *a, **k: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
+    assert not os.path.exists(f"{out}/{G.LEASE}") and not os.path.exists(f"{out}/{G.JOURNAL}")  # fmt: skip
+
+
+def test_a_lease_removed_under_a_running_append_stops_it_without_a_restore(
+    spark_delta, tmp_path, monkeypatch
+):
+    """The lease is how another append knows to wait: if it is gone before the last write, this append stops and leaves
+    the pyramid alone (it may be another's now)."""
+    import os
+
+    from databricks.labs.gbx.zarr import _append_guard as G
+    from databricks.labs.gbx.zarr import _pyramid as P
+
+    src, out, _ = _grow(spark_delta, tmp_path)
+    H.extend_plain_hours(src, 1)
+    real = P._run_levels
+
+    def removed(*a, **k):
+        out_ = real(*a, **k)
+        os.unlink(f"{out}/{G.LEASE}")
+        return out_
+
+    monkeypatch.setattr(P, "_run_levels", removed)
+    with pytest.raises(G.LeaseLost, match="removed or replaced.*Fix:"):
+        gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
+    assert os.path.exists(f"{out}/{G.JOURNAL}")  # the next append restores from it
+
+
+def test_an_append_leaves_no_journal_or_lease_and_the_root_is_written_last(
+    spark_delta, tmp_path, monkeypatch
+):
+    """The root document, whose consolidated metadata every opener reads, is the last file written: until then it is
+    the old one and describes the pyramid as it was, whole."""
+    import os
+
+    from databricks.labs.gbx.zarr import _export
+
+    src, out, _ = _grow(spark_delta, tmp_path)
+    H.extend_plain_hours(src, 2)
+    old_root = open(f"{out}/zarr.json", "rb").read()
+    real = _export._write_documents
+    seen = []
+
+    def watch(root, docs, write_id):
+        seen.append("zarr.json" in docs)
+        if "zarr.json" in docs:
+            # every nested document of the append is down, and the root is still the old one
+            assert open(f"{root}/zarr.json", "rb").read() == old_root
+        real(root, docs, write_id)
+
+    monkeypatch.setattr(_export, "_write_documents", watch)
+    gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
+    assert seen == [
+        False,
+        True,
+    ]  # the arrays and the time coordinate, then every document with the root last
+    assert [n for n in os.listdir(out) if n.startswith(".gbx")] == []
+    assert open(f"{out}/zarr.json", "rb").read() != old_root
+
+
+def test_a_reader_with_the_old_documents_reads_the_old_steps_while_the_coordinate_holds_the_new(
+    spark_delta, tmp_path, monkeypatch
+):
+    """The time coordinate's chunks go down first and keep the steps the pyramid had in their places: the root's
+    documents are old until the last write, and through that a reader sees the pyramid as it was.
+    """
+    from databricks.labs.gbx.zarr import _pyramid as P
+
+    src, out, _ = _grow(spark_delta, tmp_path)
+    H.extend_plain_hours(src, 2)
+    before = zarr.open_array(f"{out}/0/time", mode="r")[:].tolist()
+    old_time_doc = open(f"{out}/0/time/zarr.json", "rb").read()
+    real = P._write_coordinates
+    reads = []
+
+    def then_reads(root, coordinates, **k):
+        real(root, coordinates, **k)
+        # the chunk holds five steps now, and the document still says three
+        assert open(f"{root}/0/time/zarr.json", "rb").read() == old_time_doc
+        reads.append(zarr.open_array(f"{root}/0/time", mode="r")[:].tolist())
+        reads.append(zarr.open_group(root, mode="r")["0"]["time"][:].tolist())
+
+    monkeypatch.setattr(P, "_write_coordinates", then_reads)
+    gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
+    assert reads == [before, before]
+    assert zarr.open_array(f"{out}/0/time", mode="r")[:].tolist() == [0, 1, 2, 3, 4]
+
+
+def test_a_retry_after_a_failed_append_with_a_changed_source_equals_a_create(
+    spark_delta, tmp_path, monkeypatch
+):
+    """The objects a stopped append left past the shape are replaced, or taken out where the retry has only fill:
+    every file is the one a create over the source as it is now writes."""
+    from databricks.labs.gbx.zarr import _pyramid as P
+
+    src, out, kw = _grow(spark_delta, tmp_path)
+    H.extend_plain_hours(src, 2, clouds=True)
+    real = P._run_levels
+
+    def then_stops(*a, **k):
+        real(*a, **k)
+        raise RuntimeError("stop after the objects")
+
+    with monkeypatch.context() as m:
+        m.setattr(P, "_run_levels", then_stops)
+        with pytest.raises(RuntimeError, match="stop after"):
+            gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
+    g = zarr.open_group(str(src), mode="r+")
+    g["v_average"][
+        4
+    ] = (
+        np.nan
+    )  # the last step holds nothing now: its objects from the stopped run must go
+    assert gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")["steps_written"] == 2  # fmt: skip
+    _equals_a_create(spark_delta, src, out, kw, tmp_path)
+
+
+@pytest.mark.parametrize("shards", [{"time": 4}, False], ids=["shared", "unsharded"])
+def test_the_bytes_of_an_append_are_the_bytes_of_a_create(
+    spark_delta, tmp_path, shards
+):
+    """Every object file, shards and chunks, is byte for byte what a create over all the steps writes (given the same
+    ``shards=``: a computed layout is cut for the steps the create had, so a pyramid grown by appends keeps that cut and
+    its files are cut differently from a create over all the steps, with the same values), with a NaN mask that leaves
+    whole chunks empty."""
+    names = ["v_average", "v_sum"]
+    kw = {"variables": names, "resampling": {"v_average": "average", "v_sum": "sum"}, "tms": "WebMercatorQuad"}  # fmt: skip
+    kw["shards"] = shards
+    box = dict(lon0=-170.0, nx=600)
+    whole = H.methods_box_store(tmp_path / "w.zarr", 6, ("average", "sum"), **box)
+    grow = H.methods_box_store(tmp_path / "g.zarr", 3, ("average", "sum"), **box)
+    want, out = str(tmp_path / "want.zarr"), str(tmp_path / "out.zarr")
+    zarr.open_group(str(whole), mode="r+")["v_average"][4] = (
+        np.nan
+    )  # a step with nothing in it: its chunks are fill
+    gbx_zarr_pyramid(spark_delta, str(whole), want, **kw)
+    gbx_zarr_pyramid(spark_delta, str(grow), out, **kw)
+    H.extend_plain_hours(grow, 3, clouds=True, **box)
+    zarr.open_group(str(grow), mode="r+")["v_average"][4] = np.nan
+    gbx_zarr_pyramid(spark_delta, str(grow), out, mode="append")
+    _assert_same_objects(want, out)
+
+
+def test_a_time_coordinate_of_more_than_a_chunk_appends(
+    spark_delta, tmp_path, monkeypatch
+):
+    """The time coordinate is cut in chunks of ``_TIME_CHUNK`` steps whatever its length: chunks of four steps
+    here (eleven steps, three chunks), the last one rewritten by an append, equal to the create.
+    """
+    from databricks.labs.gbx.zarr import _pyramid as P
+
+    monkeypatch.setattr(P, "_TIME_CHUNK", 4)
+    src = H.methods_box_store(tmp_path / "s.zarr", 5, _AVG, nx=20)
+    out = str(tmp_path / "p.zarr")
+    kw = {"variables": ["v_average"], "tms": "native", "shards": {"time": 4}}
+    gbx_zarr_pyramid(spark_delta, str(src), out, **kw)
+    assert zarr.open_array(f"{out}/0/time", mode="r").chunks == (4,)
+    H.extend_plain_hours(src, 6, nx=20)
+    gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
+    t = zarr.open_array(f"{out}/0/time", mode="r")
+    assert t[:].tolist() == list(range(11)) and t.chunks == (4,)
+    want = str(tmp_path / "want.zarr")
+    gbx_zarr_pyramid(spark_delta, str(src), want, **kw)
+    _assert_same_pyramid(want, out, ["v_average"])
+    _assert_same_objects(want, out)
+
+
+# --- a refusal for each state, with a Fix of its own -------------------------------------------
+
+
+def _edit(path, fn):
+    doc = json.load(open(path))
+    fn(doc)
+    open(path, "w").write(json.dumps(doc))
+
+
+def _fix_of(spark, src, out, exc):
+    with pytest.raises(exc) as e:
+        gbx_zarr_pyramid(spark, str(src), out, mode="append")
+    assert not isinstance(e.value, ZarrStoreDrift) or exc is ZarrStoreDrift
+    assert "the source changed steps the pyramid already holds" not in e.value.fix
+    return e.value
+
+
+def test_a_pyramid_missing_an_array_is_damaged_not_drifted(spark_delta, tmp_path):
+    from databricks.labs.gbx.zarr.errors import ZarrError
+
+    src, out, _ = _grow(spark_delta, tmp_path)
+    H.extend_plain_hours(src, 1)
+    import os
+
+    os.unlink(f"{out}/0/v_average/zarr.json")
+    e = _fix_of(spark_delta, src, out, ZarrError)
+    assert "has no array 0/v_average" in e.message and "restore the pyramid from a copy" in e.fix  # fmt: skip
+
+
+def test_an_array_of_another_shape_is_a_grid_mismatch(spark_delta, tmp_path):
+    from databricks.labs.gbx.zarr.errors import ZarrGridMismatch
+
+    src, out, _ = _grow(spark_delta, tmp_path)
+    H.extend_plain_hours(src, 1)
+    _edit(f"{out}/0/v_average/zarr.json", lambda d: d.update(shape=[3, d["shape"][1] + 1, d["shape"][2]]))  # fmt: skip
+    e = _fix_of(spark_delta, src, out, ZarrGridMismatch)
+    assert "append from the source the pyramid was built from" in e.fix and "'v_average'" in e.fix  # fmt: skip
+
+
+def test_a_source_on_another_grid_is_a_grid_mismatch(spark_delta, tmp_path):
+    from databricks.labs.gbx.zarr.errors import ZarrGridMismatch
+
+    src, out, _ = _grow(spark_delta, tmp_path)
+    H.extend_plain_hours(src, 1)
+
+    def other_level(doc):
+        doc["attributes"]["multiscales"]["layout"][0]["spatial:shape"][0] += 1
+
+    _edit(f"{out}/zarr.json", other_level)
+    e = _fix_of(spark_delta, src, out, ZarrGridMismatch)
+    assert "levels differ" in e.message and "extent, resolution or CRS" in e.fix
+
+
+def test_a_time_coordinate_that_lost_its_steps_is_damaged(spark_delta, tmp_path):
+    from databricks.labs.gbx.zarr.errors import ZarrError
+
+    src, out, _ = _grow(spark_delta, tmp_path)
+    H.extend_plain_hours(src, 1)
+    _edit(f"{out}/0/time/zarr.json", lambda d: d.update(shape=[2]))
+    e = _fix_of(spark_delta, src, out, ZarrError)
+    assert "does not hold the 3 steps" in e.message and "damaged or edited" in e.fix
+
+
+def test_other_time_units_are_a_grid_mismatch(spark_delta, tmp_path):
+    from databricks.labs.gbx.zarr.errors import ZarrGridMismatch
+
+    src, out, _ = _grow(spark_delta, tmp_path)
+    H.extend_plain_hours(src, 1)
+    _edit(f"{out}/0/time/zarr.json", lambda d: d["attributes"].update(units="days since 1900-01-01"))  # fmt: skip
+    e = _fix_of(spark_delta, src, out, ZarrGridMismatch)
+    assert "other time units" in e.message and "one unit and calendar" in e.fix
+
+
+def test_a_coordinate_that_changed_type_is_a_grid_mismatch(spark_delta, tmp_path):
+    from databricks.labs.gbx.zarr.errors import ZarrGridMismatch
+
+    src, out, _ = _grow(spark_delta, tmp_path)
+    assert zarr.open_array(f"{out}/0/time", mode="r").dtype == np.int64
+    H.extend_plain_hours(src, 1)
+    # the pyramid's time is whole numbers, and the source's now is floating point
+    g = zarr.open_group(str(src), mode="r+")
+    attrs = dict(g["time"].attrs)
+    del g["time"]
+    t = g.create_array("time", shape=(4,), chunks=(4,), dtype="f8", dimension_names=("time",), attributes=attrs)  # fmt: skip
+    t[:] = np.arange(4, dtype="f8")
+    e = _fix_of(spark_delta, src, out, ZarrGridMismatch)
+    assert "float64 in the source and int64 in the pyramid" in e.message
+    assert "build a new pyramid at a new path" in e.fix and "'time'" in e.fix
+
+
+def test_a_pyramid_that_records_no_version_is_refused_with_a_fix_of_its_own(
+    spark_delta, drop, tmp_path
+):
+    from databricks.labs.gbx.zarr.errors import ZarrError
+
+    table, _, _ = H.managed_cube(spark_delta, drop, tmp_path, hours=3)
+    out = str(tmp_path / "p.zarr")
+    gbx_zarr_pyramid(spark_delta, table, out)
+    H.append_hours(spark_delta, table, hours=1)
+    _edit(f"{out}/zarr.json", lambda d: d["attributes"]["gbx:cube"]["source"].update(version=None))  # fmt: skip
+    e = _fix_of(spark_delta, table, out, ZarrError)
+    assert "records no version" in e.message and "was not written by a build from this table" in e.fix  # fmt: skip
+
+
+def test_a_tag_with_no_record_is_refused_not_read_as_the_latest(
+    spark_delta, drop, tmp_path
+):
+    """A tag whose commit is gone cannot be pinned: ``_source_info`` raises with a Fix and does not record the latest
+    version in its place."""
+    from types import SimpleNamespace
+
+    from databricks.labs.gbx.zarr import _manifest as M
+    from databricks.labs.gbx.zarr import _pyramid as P
+    from databricks.labs.gbx.zarr.errors import ZarrVersionUnavailable
+
+    table, _, _ = H.managed_cube(spark_delta, drop, tmp_path, hours=2)
+    snap = M.Snapshot(table=table, version=M.snapshot(spark_delta, table).version, tag="ghost")  # fmt: skip
+    src = SimpleNamespace(kind="table", snap=snap, table=table, root="/x")
+    with pytest.raises(ZarrVersionUnavailable, match="tag 'ghost'.*Fix:"):
+        P._source_info(spark_delta, table, src)

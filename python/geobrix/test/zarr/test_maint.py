@@ -556,6 +556,33 @@ def test_tag_survives_vacuum_and_reads_by_tag(spark_delta, layered, monkeypatch)
     assert any(a == "would_delete" for a, _ in dry.values())  # nothing holds them now
 
 
+def test_a_tag_names_the_version_it_copied(spark_delta, layered):
+    """``tag_source_version``: the data version a tag holds (the version it copied, which its tag commit records),
+    through a tag of a tag, and not the latest version a read through the tag sees."""
+    table = layered.table
+    assert M.tag_source_version(spark_delta, table, "keep") == layered.v2
+    gbx_zarr_tag(spark_delta, table, "again", version_as_of="tag:keep")
+    assert M.tag_source_version(spark_delta, table, "again") == layered.v2
+    assert M.snapshot(spark_delta, table, version_as_of="tag:keep").version > layered.v2  # the tag is read at the latest  # fmt: skip
+
+
+def test_a_tag_with_no_commit_record_is_refused_with_a_fix(spark_delta, layered):
+    """No record of the tag, or of the tag it copied: no version, and a Fix; the latest version is never put in its
+    place."""
+    table = layered.table
+    with pytest.raises(ZarrVersionUnavailable, match="tag 'ghost' of .* is not in the table.*Fix: read a version number"):  # fmt: skip
+        M.tag_source_version(spark_delta, table, "ghost")
+    gbx_zarr_untag(
+        spark_delta, table, "keep"
+    )  # the tag's rows go, its commit stays: a record of what it named
+    assert M.tag_source_version(spark_delta, table, "keep") == layered.v2
+    spark_delta.sql(
+        f"DELETE FROM {M._q(table)} WHERE kind = 'commit' AND get_json_object(meta, '$.tag') = 'keep'"
+    )
+    with pytest.raises(ZarrVersionUnavailable, match="tag 'keep'.*Fix:"):
+        M.tag_source_version(spark_delta, table, "keep")
+
+
 def test_vacuum_keeps_deltas_retention_at_the_stores_and_survives_a_delta_vacuum(
     spark_delta, layered, monkeypatch
 ):

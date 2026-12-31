@@ -57,6 +57,7 @@ __all__ = [
     "create_manifest",
     "read_props",
     "snapshot",
+    "tag_source_version",
     "read_rows",
     "commit",
     "find_commit_version",
@@ -889,6 +890,42 @@ def snapshot(
         files=files or _layout_of(tp),
         at=read_at,
     )
+
+
+def tag_source_version(spark, table: str, tag: str) -> int:
+    """The data version the tag ``tag`` of ``table`` names: the one it copied, which its tag commit records (``from``;
+    a tag made of another tag follows the chain). A tag read through ``snapshot("tag:<name>")`` is the latest version
+    read through the tag's rows, so it is this version that says which data the tag holds.
+
+    Raises ``ZarrVersionUnavailable`` when the commit that made the tag, or one in its chain, is gone from the table:
+    there is no version to name, and a guess (the latest) would pin a build to data the tag does not hold.
+    """
+    seen: list[str] = []
+    while True:
+        rows = spark.sql(
+            f"SELECT get_json_object(meta, '$.from') AS src FROM {_q(table)} "
+            f"WHERE kind = 'commit' AND tag IS NULL "
+            f"AND get_json_object(meta, '$.mode') = 'tag' "
+            f"AND get_json_object(meta, '$.tag') = {_lit(tag)} "
+            "ORDER BY _metadata.row_commit_version DESC LIMIT 1"
+        ).collect()
+        if not rows or rows[0]["src"] is None:
+            raise ZarrVersionUnavailable(
+                f"the commit that made tag {tag!r} of {table} is not in the table, so the version the tag names "
+                "cannot be told",
+                fix="read a version number instead (gbx_zarr_history lists them), or make the tag again with "
+                "gbx_zarr_tag",
+            )
+        text = str(rows[0]["src"])
+        if not text.startswith("tag:"):
+            return int(text)
+        seen.append(tag)
+        tag = text[len("tag:") :]
+        if tag in seen:
+            raise ZarrVersionUnavailable(
+                f"the tags {' -> '.join([*seen, tag])} of {table} name each other, so no version can be told",
+                fix="make the tag again with gbx_zarr_tag, from a version number",
+            )
 
 
 # Longest list sent as an IN predicate. Longer ones become a semi-join against a small

@@ -112,7 +112,22 @@ _CELL_BYTES = 64  # working bytes per sampled cell: indices, values and Arrow co
 _DENSE = 0.1
 _BOX_SHARE = 2  # a dense unit's boxes hold at most this fraction of the decoded budget
 _UID, _ROW, _COL = "__gbx_uid", "__gbx_r", "__gbx_c"
-_INTERNAL = (_UID, _ROW, _COL)
+_KEY, _WGT, _STEP = (
+    "__gbx_k",
+    "__gbx_w",
+    "__gbx_s",
+)  # bilinear: the point, a cell's weight, a step
+_INTERNAL = (_UID, _ROW, _COL, _KEY, _WGT, _STEP)
+_METHODS = ("nearest", "bilinear")
+_NUMERIC = (
+    "byte",
+    "short",
+    "int",
+    "long",
+    "float",
+    "double",
+    "decimal",
+)  # kinds bilinear can blend
 _PERIOD = 360.0
 _EDGE_RTOL = 1e-9  # slack, as a fraction of the step, at the first and last cell
 
@@ -156,10 +171,57 @@ class _AxisMap:
             index = np.where(d_right < d_left, right, left)
         else:  # the lower array index is the higher label
             index = n - 1 - np.where(d_left < d_right, left, right)
-        lo = num[0] - (num[1] - num[0]) / 2.0
-        hi = num[-1] + (num[-1] - num[-2]) / 2.0
-        slack = _EDGE_RTOL * max(num[1] - num[0], num[-1] - num[-2])
+        lo, hi, slack = _edges(num)
         return index, finite & (v >= lo - slack) & (v <= hi + slack)
+
+    def bilinear(
+        self, v: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """``(a, b, t, ok)``: the two cells of each coordinate and the weight ``t`` of ``b`` (``a`` weighs ``1 - t``).
+
+        A coordinate between two centres takes them; within half a cell beyond the first or last centre it takes
+        that centre alone (the edge clamp), and further it is not ``ok`` (the bounds ``nearest`` uses). A wrapping
+        axis takes the last and the first centre across its seam. A weight of 0 or 1 puts both cells on the one that
+        counts, so a point on a centre reads one cell, in one chunk, and not four. since: 0.6.2.
+        """
+        v = np.asarray(v, dtype=np.float64)
+        finite = np.isfinite(v)
+        v = np.where(finite, v, 0.0)
+        n = self.labels.size
+        if self.origin is not None:
+            v = self.origin + (v - self.origin) % _PERIOD
+            a = np.clip(np.searchsorted(self.labels, v, side="right") - 1, 0, n - 1)
+            b = (a + 1) % n
+            next_label = np.append(self.labels, self.labels[0] + _PERIOD)[a + 1]
+            span = next_label - self.labels[a]
+            t = np.divide(
+                v - self.labels[a], span, out=np.zeros(v.shape), where=span > 0
+            )
+            ok = finite
+        elif n == 1:
+            a = b = np.zeros(v.shape, np.int64)
+            t, ok = np.zeros(v.shape), finite & (v == self.labels[0])
+        else:
+            ascending = self.labels[0] <= self.labels[-1]
+            num = self.labels if ascending else self.labels[::-1]
+            lo, hi, slack = _edges(num)
+            ok = finite & (v >= lo - slack) & (v <= hi + slack)
+            lower = np.clip(np.searchsorted(num, v, side="right") - 1, 0, n - 2)
+            gap = num[lower + 1] - num[lower]
+            t = np.divide(v - num[lower], gap, out=np.zeros(v.shape), where=gap > 0)
+            a, b = (lower, lower + 1) if ascending else (n - 1 - lower, n - 2 - lower)
+        t = np.clip(t, 0.0, 1.0)
+        b = np.where(t == 0.0, a, b)
+        a = np.where(t == 1.0, b, a)
+        return a.astype(np.int64), b.astype(np.int64), t, ok
+
+
+def _edges(num: np.ndarray) -> tuple[float, float, float]:
+    """``(lo, hi, slack)``: the outer edges of the cells of the ascending centres ``num`` (half a step beyond the
+    first and last) and the slack that keeps a point on an edge inside."""
+    lo = num[0] - (num[1] - num[0]) / 2.0
+    hi = num[-1] + (num[-1] - num[-2]) / 2.0
+    return lo, hi, _EDGE_RTOL * max(num[1] - num[0], num[-1] - num[-2])
 
 
 def _circular(delta: np.ndarray) -> np.ndarray:
@@ -272,6 +334,34 @@ class _Grid:
             uid,
             np.where(ok, row, 0).astype(np.int32),
             np.where(ok, col, 0).astype(np.int32),
+        )
+
+    def bilinear(self, values, crs):
+        """The ``Weighted`` cells of each geometry for a bilinear read: four rows a point (``key`` the point's
+        position in ``values``), the weights the product of the two axes' (``1 - t`` and ``t``).
+
+        A point beyond half a cell outside the grid, and a missing or empty geometry, have rows with no cell: a
+        negative ``uid`` (spread over ``_SPREAD`` values as in ``map``) and weight 0, so they read nothing. since: 0.6.2.
+        """
+        from databricks.labs.gbx.zarr._weighted import Weighted
+
+        x, y = self.points(values, crs)
+        ya, yb, ty, ok_y = self.y.bilinear(y)
+        xa, xb, tx, ok_x = self.x.bilinear(x)
+        ok = np.repeat(ok_y & ok_x & np.isfinite(x) & np.isfinite(y), 4)
+        row = np.stack([ya, ya, yb, yb], axis=1).ravel()
+        col = np.stack([xa, xb, xa, xb], axis=1).ravel()
+        weight = np.stack(
+            [(1 - ty) * (1 - tx), (1 - ty) * tx, ty * (1 - tx), ty * tx], axis=1
+        ).ravel()
+        uid = (row // self.chunks[0]) * self.n_chunks_x + (col // self.chunks[1])
+        uid = np.where(ok, uid, -1 - np.arange(uid.size) % _SPREAD).astype(np.int64)
+        return Weighted(
+            key=np.repeat(np.arange(len(x), dtype=np.int64), 4),
+            row=np.where(ok, row, 0).astype(np.int32),
+            col=np.where(ok, col, 0).astype(np.int32),
+            weight=np.where(ok, weight, 0.0),
+            uid=uid,
         )
 
 
@@ -878,6 +968,271 @@ def _through_spark(df, cfg, units, schema):
     )
 
 
+# --- bilinear: weighted cells folded to one value a point and step -----------------------
+
+
+def _check_bilinear(src, cfg: _SampleConfig) -> _SampleConfig:
+    """``cfg`` for a bilinear sample: every variable's column is ``DOUBLE``. A variable with CF ``flag_values``
+    (categories) or a column that is not a number is refused: blending them is meaningless.
+    """
+    for name, kind in cfg.var_columns:
+        if "flag_values" in (src.arrays[name].attrs or {}):
+            raise ZarrUnsupported(
+                f"{name} has CF flag_values (categories), which bilinear would blend.",
+                fix="use method='nearest' for categorical variables",
+            )
+        if kind not in _NUMERIC:
+            raise ZarrUnsupported(
+                f"{name} holds {kind} values, which bilinear cannot blend.",
+                fix="use method='nearest', or leave it out of variables",
+            )
+    return dataclasses.replace(
+        cfg, var_columns=tuple((name, "double") for name, _ in cfg.var_columns)
+    )
+
+
+def _cell_fields():
+    from pyspark.sql import types as T
+
+    return [
+        (_WGT, T.DoubleType()),
+        (_UID, T.LongType()),
+        (_ROW, T.IntegerType()),
+        (_COL, T.IntegerType()),
+    ]
+
+
+def _weights_task(cfg: _SampleConfig, geom_col: str):
+    """The ``mapInArrow`` function that turns each point into its four weighted cells: the point's columns four
+    times (``_KEY``, when it has one, is the point's number), then ``_WGT``, ``_UID``, ``_ROW`` and ``_COL``.
+    """
+    grid, crs = cfg.grid, cfg.crs
+
+    def run(batches):
+        for batch in batches:
+            w = grid.bilinear(batch.column(geom_col).to_pylist(), crs)
+            taken = batch.take(pa.array(w.key))
+            columns = [
+                pa.array(w.weight),
+                pa.array(w.uid),
+                pa.array(w.row),
+                pa.array(w.col),
+            ]
+            fields = [
+                (_WGT, pa.float64()),
+                (_UID, pa.int64()),
+                (_ROW, pa.int32()),
+                (_COL, pa.int32()),
+            ]
+            yield pa.RecordBatch.from_arrays(
+                [*taken.columns, *columns],
+                schema=pa.schema([*taken.schema, *fields]),
+            )
+
+    return run
+
+
+def _state_names(cfg: _SampleConfig) -> list[tuple[str, str, str]]:
+    """``(variable, field, column)`` of every partial-state column a variable has."""
+    from databricks.labs.gbx.zarr._weighted import STATE
+
+    return [
+        (name, f, f"__gbx_p{j}_{f}")
+        for j, name in enumerate(cfg.variables)
+        for f in STATE
+    ]
+
+
+def _bilinear_task(cfg: _SampleConfig, units: dict[int, str]):
+    """The ``mapInArrow`` function that reads the weighted cells of a partition (sorted by unit) and emits the
+    partial state per ``(point, step)``: the point's columns, ``_KEY``, ``_STEP``, the dimension columns of the
+    step, then the state columns. A point whose cells lie in several units has a row from each: ``groupBy``
+    merges them."""
+    from databricks.labs.gbx.zarr._weighted import MEAN_STATE, Weighted, sample_weighted
+
+    names = _state_names(cfg)
+
+    def run(batches):
+        dims = _dimension_columns(cfg, 1)  # one row per selected step
+        for batch in batches:
+            carry = batch.select([n for n in batch.schema.names if n not in _INTERNAL])
+
+            def col(n):
+                return batch.column(n).to_numpy(zero_copy_only=False)
+
+            w = Weighted(col(_KEY), col(_ROW), col(_COL), col(_WGT), col(_UID))
+            points, first = np.unique(w.key, return_index=True)
+            for keys, steps, state in sample_weighted(
+                cfg, w, None, units, "zarr", MEAN_STATE
+            ):
+                n = steps.size
+                at = np.repeat(first[np.searchsorted(points, keys)], n)
+                step = np.tile(steps, keys.size)
+                taken = carry.take(pa.array(at))
+                columns = [
+                    *taken.columns,
+                    pa.array(np.repeat(keys, n)),
+                    pa.array(step.astype(np.int32)),
+                    *(d.take(pa.array(step)) for d in dims),
+                    *(pa.array(state[v][f].reshape(-1)) for v, f, _ in names),
+                ]
+                yield pa.RecordBatch.from_arrays(
+                    columns,
+                    schema=pa.schema(
+                        [
+                            *taken.schema,
+                            (_KEY, pa.int64()),
+                            (_STEP, pa.int32()),
+                            *((n_, _TABLE_ARROW[k]) for n_, k in cfg.dim_columns),
+                            *((c, pa.float64()) for _, _, c in names),
+                        ]
+                    ),
+                )
+
+    return run
+
+
+def _bilinear_through_spark(df, cfg: _SampleConfig, units: dict[int, str], schema):
+    """``df`` (the weighted cells of the points: their columns, ``_KEY``, ``_WGT``, ``_UID``, ``_ROW``, ``_COL``)
+    read in tasks, a unit's cells together (the partitioning and sort of ``_through_spark``), then one row per
+    point and step: the partial states of a point that lies in several units are summed by ``groupBy`` and its
+    ``mean`` is ``sum_wv / sum_w`` (NULL where no neighbour had data)."""
+    from pyspark.sql import functions as F
+    from pyspark.sql import types as T
+
+    names = _state_names(cfg)
+    carry = [f for f in df.schema.fields if f.name not in _INTERNAL]
+    state_schema = T.StructType(
+        [
+            *carry,
+            T.StructField(_KEY, T.LongType()),
+            T.StructField(_STEP, T.IntegerType()),
+            *(T.StructField(n, _spark_type(k), True) for n, k in cfg.dim_columns),
+            *(T.StructField(c, T.DoubleType()) for _, _, c in names),
+        ]
+    )
+    parts = max(1, min(len(units), _MAX_PARTITIONS))
+    df = _fan_out(df, cfg.n_slabs)
+    task, _ = bounded_closure(
+        df.sparkSession,
+        cfg.read.access,
+        lambda a: _bilinear_task(
+            dataclasses.replace(cfg, read=dataclasses.replace(cfg.read, access=a)),
+            units,
+        ),
+    )
+    states = (
+        df.repartition(parts, _UID)
+        .sortWithinPartitions(_UID)
+        .mapInArrow(task, state_schema)
+    )
+
+    def q(name: str):
+        return F.col("`" + name.replace("`", "``") + "`")
+
+    by = {(v, f): c for v, f, c in names}
+    keep = [f.name for f in carry] + [n for n, _ in cfg.dim_columns]
+    agg = [F.first(q(n)).alias(n) for n in keep]
+    for v in cfg.variables:
+        agg += [
+            F.sum(q(by[v, "sum_wv"])).alias(by[v, "sum_wv"]),
+            F.sum(q(by[v, "sum_w"])).alias(by[v, "sum_w"]),
+        ]
+    merged = states.groupBy(_KEY, _STEP).agg(*agg)
+    values = [
+        F.when(q(by[v, "sum_w"]) > 0, q(by[v, "sum_wv"]) / q(by[v, "sum_w"]))
+        .cast("double")
+        .alias(out)
+        for v, (out, _) in zip(cfg.variables, cfg.var_columns)
+    ]
+    return merged.select(*[q(n) for n in keep], *values).select(
+        *[q(f.name) for f in schema.fields]
+    )
+
+
+def _bilinear_on_driver(spark, rows, cfg, units, w, schema):
+    from databricks.labs.gbx.zarr._weighted import (
+        MEAN_STATE,
+        empty_state,
+        finish,
+        sample_weighted,
+        scatter,
+    )
+
+    n_points = len(rows)
+    state = {v: empty_state(n_points, cfg.n_steps, MEAN_STATE) for v in cfg.variables}
+    for keys, steps, part in sample_weighted(
+        cfg, w, n_points, units, "auto", MEAN_STATE
+    ):
+        for v in cfg.variables:
+            scatter(state[v], keys, steps, part[v])
+    columns = []
+    for v in cfg.variables:
+        mean = finish(state[v], "mean")
+        values = mean.astype(object)
+        values[np.isnan(mean)] = None  # no neighbour had data: NULL
+        columns.append(values)
+    dims = pa.RecordBatch.from_arrays(
+        _dimension_columns(cfg, 1),
+        schema=pa.schema([(n, _TABLE_ARROW[k]) for n, k in cfg.dim_columns]),
+    ).to_pylist()
+    dim_values = [tuple(d.values()) for d in dims]
+    out = []
+    for i, row in enumerate(rows):
+        for s in range(cfg.n_steps):
+            out.append((*row, *dim_values[s], *(c[i, s] for c in columns)))
+    return spark.createDataFrame(out, schema)
+
+
+def _sample_bilinear(spark, points_df, geom_col, src, cfg, schema):
+    """``gbx_zarr_sample(method="bilinear")`` for ``cfg``: the same three routes as ``nearest`` (driver, tasks with
+    the driver's mapping, tasks with executors' mapping), over the four weighted cells of each point.
+    """
+    from pyspark.sql import functions as F
+    from pyspark.sql import types as T
+
+    rows = points_df.limit(_POINT_LIMIT + 1).collect()
+    keyed = T.StructType([*points_df.schema.fields, T.StructField(_KEY, T.LongType())])
+    cells = T.StructType(
+        [*keyed.fields, *(T.StructField(n, t) for n, t in _cell_fields())]
+    )
+    add_cells = _weights_task(cfg, geom_col)
+    if len(rows) > _POINT_LIMIT:
+        # more points than the driver collects: executors map them, a first pass over the geometry column
+        # alone plans the chunks, and the points are numbered (the id must be the same in both passes)
+        geoms = points_df.select(geom_col)
+        geom_cells = T.StructType(
+            [*geoms.schema.fields, *(T.StructField(n, t) for n, t in _cell_fields())]
+        )
+        found = (
+            geoms.mapInArrow(add_cells, geom_cells)
+            .where(F.col(_UID) >= 0)
+            .select(_UID)
+            .distinct()
+            .collect()
+        )
+        chunks = sorted(r[_UID] for r in found)
+        _, slabs = _split_steps(cfg, len(chunks), _task_slots(spark), _budget_bytes())
+        cfg = dataclasses.replace(cfg, slabs=slabs)
+        units = _units(src, cfg, chunks)
+        numbered = points_df.withColumn(_KEY, F.monotonically_increasing_id())
+        return _bilinear_through_spark(
+            numbered.mapInArrow(add_cells, cells), cfg, units, schema
+        )
+    w = cfg.grid.bilinear([r[geom_col] for r in rows], cfg.crs)
+    chunks = np.unique(w.uid[w.uid >= 0])
+    total, slabs = _split_steps(cfg, len(chunks), _task_slots(spark), _budget_bytes())
+    if total <= _DRIVER_BYTES and len(rows) * cfg.n_steps <= _DRIVER_ROWS:
+        units = _units(src, cfg, chunks)
+        return _bilinear_on_driver(spark, rows, cfg, units, w, schema)
+    cfg = dataclasses.replace(cfg, slabs=slabs)
+    units = _units(src, cfg, chunks)
+    numbered = spark.createDataFrame([(*r, i) for i, r in enumerate(rows)], keyed)
+    return _bilinear_through_spark(
+        numbered.mapInArrow(add_cells, cells), cfg, units, schema
+    )
+
+
 def gbx_zarr_sample(
     spark,
     points_df,
@@ -904,7 +1259,8 @@ def gbx_zarr_sample(
     store or the path of a plain store (``version_as_of`` / ``timestamp_as_of`` pin a table
     read, as in ``gbx_zarr_read``). ``crs`` is the CRS of points that carry no SRID of their
     own (an EWKB/EWKT SRID wins); a point with neither is taken to be in the store's CRS.
-    Points are moved to the store's CRS and read at the nearest cell.
+    Points are moved to the store's CRS and read at the nearest cell, or blended from the four around them
+    (``method="bilinear"``).
 
     The result has every column of ``points_df``, then a column per dimension of the store
     other than latitude/longitude (``x``/``y``) that ``sel`` leaves in (time as
@@ -926,7 +1282,14 @@ def gbx_zarr_sample(
     cube, beside its init and lead columns, and ``sel={"valid_time": ...}`` keeps the steps whose valid
     time is the nearest to a time, or in an inclusive slice of times: both as in ``gbx_zarr_read``.
 
-    ``method`` is ``"nearest"``; ``"bilinear"`` is planned and raises ``ZarrUnsupported``.
+    ``method`` (since 0.6.2 a choice) is ``"nearest"`` (the default: each point reads the cell it lies in, and a
+    variable keeps its type) or ``"bilinear"``: each point reads the four cell centres around it, weighted by
+    the usual bilinear weights in the store's CRS (a global longitude wraps across its seam). A point within half a
+    cell beyond the outermost centres takes the edge cell; further out it is ``NULL``. A neighbour with no data
+    (NULL, a masked cell) is dropped and the other weights are renormalised to one; with none left the value is
+    ``NULL``. Every numeric variable comes out ``DOUBLE``. A variable with CF ``flag_values`` (categories) raises
+    ``ZarrUnsupported``: sample it with ``"nearest"``. Any other ``method`` raises ``ValueError``.
+    Written as a Delta table, the sample is the time-series table that SQL reads.
     ``access`` is ``"auto"``, ``"fuse"`` or ``"direct"``, as in ``gbx_zarr_read`` (direct
     storage access with Unity Catalog credentials where they can be had). A plain-path store
     is read through its path (FUSE only), so ``"direct"`` raises for it: register the store
@@ -946,10 +1309,10 @@ def gbx_zarr_sample(
     defined. ``points_df`` is read more than once when it has more than 100,000 points, so
     it must be deterministic.
     """
-    if method != "nearest":
-        raise ZarrUnsupported(
-            f"method={method!r} is not available: points are read at the nearest cell",
-            fix='use method="nearest"; bilinear is planned',
+    if method not in _METHODS:
+        raise ValueError(
+            f"method={method!r} is not a sampling method. "
+            "Fix: pass method='nearest' or method='bilinear'."
         )
     check_access(access)
     if access == "direct" and classify_source(source) == "path":
@@ -1000,11 +1363,19 @@ def gbx_zarr_sample(
         isel=isel,
         valid=valid,
     )
+    if method == "bilinear":
+        cfg = _check_bilinear(src, cfg)
     cfg = dataclasses.replace(
         cfg,
         read=dataclasses.replace(cfg.read, access=source_access(spark, src, access)),
     )
     clash = sorted({n for n, _ in cfg.columns} & {*points_df.columns, *_INTERNAL})
+    used = sorted(set(points_df.columns) & set(_INTERNAL))
+    if used:
+        raise ValueError(
+            f"points_df has column(s) {used}, which the sample uses internally. "
+            "Fix: rename them in points_df."
+        )
     if clash:
         raise ValueError(
             f"points_df already has column(s) {clash}, which the sample adds. "
@@ -1014,6 +1385,8 @@ def gbx_zarr_sample(
     if cfg.n_steps == 0:
         return spark.createDataFrame([], schema)
 
+    if method == "bilinear":
+        return _sample_bilinear(spark, points_df, geom_col, src, cfg, schema)
     rows = points_df.limit(_POINT_LIMIT + 1).collect()
     if len(rows) > _POINT_LIMIT:
         return _sample_large(spark, points_df, geom_col, src, cfg, schema)

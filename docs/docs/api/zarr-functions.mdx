@@ -162,7 +162,7 @@ dimensions, so one point's time series is its rows. Row order is not defined.
 | `crs` | `str` or `int` | The CRS of points that carry no SRID. An EWKB or EWKT SRID wins; a point with neither is taken to be in the store's CRS. |
 | `variables` | `str` or `list[str]` | Default: every gridded variable, which must share a grid. |
 | `sel` | `dict` | Selects the dimensions the points do not choose (time, level), by label. |
-| `method` | `str` | `"nearest"` (the only one). `"bilinear"` is planned. |
+| `method` | `str` | `"nearest"` (default): the cell the point lies in, in the variable's own type. `"bilinear"` (since 0.6.2): the four cell centres around the point, weighted by distance in the store's CRS, as `DOUBLE`. A global longitude wraps across its seam. A point within half a cell beyond the outermost centres takes the edge cell. A neighbour with no data is dropped and the other weights are renormalised, so the value is `NULL` only when none has data. A variable with CF `flag_values` is refused: use `"nearest"`. |
 | `version_as_of`, `timestamp_as_of`, `access`, `use_zarr_fill_value_as_mask` | | As in [`gbx_zarr_read`](#gbx_zarr_read). |
 
 Three cases give `NULL`. First, a point is outside the grid (more than half a cell beyond its first or last cell).
@@ -183,7 +183,8 @@ Second, a geometry is missing or empty. Third, a cell equals the fill value.
 | `ValueError` | `points_df` already has a column the sample adds | `rename them in points_df, or sample other variables` |
 | `ValueError` | `sel` selects latitude or longitude | `select only the other dimensions (time, level) with sel` |
 | `ValueError` | `crs` cannot be read | `use an EPSG or ESRI code, a CRS string or WKT` |
-| `ZarrUnsupported` | `method` is not `"nearest"` | `use method="nearest"; bilinear is planned` |
+| `ValueError` | `method` is not `"nearest"` or `"bilinear"` | `pass method='nearest' or method='bilinear'` |
+| `ZarrUnsupported` | `method="bilinear"` and a variable has CF `flag_values`, or is not a number | `use method='nearest' for categorical variables` |
 | `ZarrUnsupported` | The array has no latitude and longitude (or `y` and `x`) dimensions | `name the dimensions latitude/longitude or y/x` |
 | `ZarrUnsupported` | The coordinates neither rise nor fall | `sample a store whose latitude/longitude (or y/x) labels are monotonic` |
 | `ZarrGridMismatch` | The variables are on different grids | `sample variables with the same dimensions, or sample them separately` |

@@ -747,13 +747,14 @@ ERA5_BOX_TRANSFORM = (0.25, 0.0, -100.0, 0.0, -0.25, 35.0)
 ERA5_BOX_AFFINE = rasterio.Affine(*ERA5_BOX_TRANSFORM)
 
 
-def era5_box_store(path, hours=6, lon0=-100.0, nx=100):
+def era5_box_store(path, hours=6, lon0=-100.0, nx=100, nan_box=True):
     """A plain v3 store over a 0.25 degree box of the Gulf of Mexico: ``mean_sea_level_pressure`` (float32)
     over ``(time, latitude, longitude)``, ``hours`` hourly steps from 2021-08-26T00 and ``nx`` columns from
     ``lon0``. Latitudes run north to south, centres ``34.875 .. 15.125``; longitude centres are
     ``lon0 + 0.125 + 0.25 * i``. The value is ``100000 + 50 sin(lat) cos(lon) + 10 t`` (degrees), and rows 0-9
-    and columns 0-9 are NaN. That corner is 2.5 degrees, far less than one web tile at zoom 3 (45 degrees), so
-    it never blanks a whole tile; a test that needs an all-fill tile blanks more columns itself.
+    and columns 0-9 are NaN (``nan_box=False`` leaves every cell valid). That corner is 2.5 degrees, far less
+    than one web tile at zoom 3 (45 degrees), so it never blanks a whole tile; a test that needs an all-fill
+    tile blanks more columns itself.
     """
     import zarr
 
@@ -785,8 +786,9 @@ def era5_box_store(path, hours=6, lon0=-100.0, nx=100):
         a[:] = vals
     base = 100000.0 + 50.0 * np.outer(np.sin(np.radians(lat)), np.cos(np.radians(lon)))
     data = base[None] + 10.0 * np.arange(hours)[:, None, None]
-    data[:, :10, :] = np.nan
-    data[:, :, :10] = np.nan
+    if nan_box:
+        data[:, :10, :] = np.nan
+        data[:, :, :10] = np.nan
     v = g.create_array(
         "mean_sea_level_pressure",
         shape=(hours, ny, nx),

@@ -18,10 +18,7 @@ from test.zarr import _helpers as H  # noqa: E402
 
 from databricks.labs.gbx.zarr import _sample  # noqa: E402
 from databricks.labs.gbx.zarr._sample import gbx_zarr_sample  # noqa: E402
-from databricks.labs.gbx.zarr.errors import (  # noqa: E402
-    ZarrAccessUnavailable,
-    ZarrUnsupported,
-)
+from databricks.labs.gbx.zarr.errors import ZarrAccessUnavailable  # noqa: E402
 
 N_POINTS = 50
 T0 = np.datetime64("2023-01-01T00:00", "us")
@@ -369,10 +366,9 @@ def test_ewkb_srid_wins(tmp_path):
     assert table.column("v").to_pylist() == [None]
 
 
-def test_bilinear_unsupported():
-    with pytest.raises(ZarrUnsupported) as e:
-        gbx_zarr_sample(None, None, "/nowhere", method="bilinear")
-    assert e.value.fix == 'use method="nearest"; bilinear is planned'
+def test_unknown_method_and_direct_access_on_a_plain_store():
+    with pytest.raises(ValueError, match=r"'cubic' is not a sampling method.*Fix: "):
+        gbx_zarr_sample(None, None, "/nowhere", method="cubic")
     with pytest.raises(
         ZarrAccessUnavailable
     ) as e:  # a plain store has no direct access

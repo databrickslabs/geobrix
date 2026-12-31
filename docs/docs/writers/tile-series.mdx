@@ -55,7 +55,7 @@ The root document is a TileJSON 3.0 document with one extra block, `time`. A cli
 
 Each step also carries its own time. The PMTiles metadata and the step's `tilejson.json` hold `"gbx:time": {"value", "token", "period"}`, so a step that you copy out still says what it is.
 
-The writer finishes a step before it lists it. A killed write never shows in the root. Two appends at the same time cannot lose a step, because the last root rewrite lists both.
+The writer finishes a step before it lists it. A killed write never shows in the root. A failed write removes the archives its tasks made. A later write publishes its own steps, the steps the root names and the steps of a write still running. It never publishes a complete archive a killed write left. That archive is removed a day later. Two appends at the same time cannot lose a step, because the last root rewrite lists both.
 
 ## Tokens {#tokens}
 

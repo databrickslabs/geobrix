@@ -80,7 +80,7 @@ The box is the same for every size.
 | `default` | 744 hourly steps, 2015-01 |
 | `year` | 8,760 hourly steps, 2015 |
 
-On Serverless environment 6, notebook 02 takes about 10 minutes at `default` and about 19 minutes at `year`. At `year` the counts take 2.5 minutes, the pyramids take 9 minutes to write, and the export of 8,760 archives takes 2.5 minutes.
+On Serverless environment 6, notebook 02 takes about 10 minutes at `default` and about 19 minutes at `year`. At `year` the counts take 2.5 minutes, the pyramids take 9 minutes to write, and the export of 8,760 archives takes 2.5 minutes after the pyramids, and 4 minutes from a pool that has not grown.
 
 ## What it writes
 

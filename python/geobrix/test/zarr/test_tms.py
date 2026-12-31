@@ -239,3 +239,55 @@ def test_zero_size_shape_is_refused(shape):
         _tms.native_levels("EPSG:4326", ERA5, shape)
     with pytest.raises(ValueError, match="shape.*Fix:"):
         _tms.tile_levels("WebMercatorQuad", "EPSG:4326", ERA5, shape)
+
+
+def _band(overhang_cells, cell=0.25, rows=80, cols=1440):
+    """A global-width band whose west edge overhangs -180 by ``overhang_cells`` cells."""
+    return (cell, 0.0, -180.0 - overhang_cells * cell, 0.0, -cell, 35.0), (rows, cols)
+
+
+def test_longitude_overhang_is_bounded_at_half_a_cell():
+    for tms, z in (("WebMercatorQuad", 3), ("WorldCRS84Quad", 2)):
+        t, shape = _band(0.5)
+        assert _tms.source_zoom(tms, "EPSG:4326", t, shape) == z
+        assert _tms.tile_levels(tms, "EPSG:4326", t, shape)[0].name == str(z)
+        assert _tms.source_zoom(tms, "EPSG:4326", *_band(0.0)) == z
+    for overhang in (0.6, 1.0):
+        t, shape = _band(overhang)
+        with pytest.raises(ZarrUnsupported, match="Fix: pass wrap_longitude"):
+            _tms.source_zoom("WebMercatorQuad", "EPSG:4326", t, shape)
+        with pytest.raises(ZarrUnsupported, match="Fix: pass wrap_longitude"):
+            _tms.tile_levels("WebMercatorQuad", "EPSG:4326", t, shape)
+    t, shape = (1.0, 0.0, -181.0, 0.0, -1.0, 35.0), (40, 360)
+    with pytest.raises(ZarrUnsupported, match="Fix: pass wrap_longitude"):
+        _tms.source_zoom("WebMercatorQuad", "EPSG:4326", t, shape)
+
+
+@pytest.mark.parametrize("x0", [180.0, 190.0, -181.0])
+def test_source_wholly_beyond_180_is_refused(x0):
+    t = (0.25, 0.0, x0, 0.0, -0.25, 35.0)
+    for fn in (_tms.source_zoom, _tms.tile_levels):
+        with pytest.raises(ZarrUnsupported, match="Fix: pass wrap_longitude"):
+            fn("WebMercatorQuad", "EPSG:4326", t, (80, 1))
+
+
+POLE_BOX = (
+    1000.0,
+    0.0,
+    -50_000.0,
+    0.0,
+    -1000.0,
+    50_000.0,
+)  # 100 x 100 km at 1 km cells over the north pole
+
+
+def test_projected_source_wholly_polar_is_refused_by_source_zoom():
+    with pytest.raises(ZarrUnsupported, match="Fix: .*WorldCRS84Quad"):
+        _tms.source_zoom("WebMercatorQuad", "EPSG:3413", POLE_BOX, (100, 100))
+
+
+def test_polar_projected_box_in_crs84_is_sized_by_its_own_cell():
+    # 1 km is 0.009 deg of latitude, so z7 (cell 0.0055 deg; z6 is 0.011), not GDAL's degenerate z0
+    assert _tms.source_zoom("WorldCRS84Quad", "EPSG:3413", POLE_BOX, (100, 100)) == 7
+    levels = _tms.tile_levels("WorldCRS84Quad", "EPSG:3413", POLE_BOX, (100, 100))
+    assert levels[0].name == "7" and len(levels) == 8

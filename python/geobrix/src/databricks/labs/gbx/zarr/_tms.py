@@ -80,11 +80,28 @@ def _outside_mercator(tms: str) -> ZarrUnsupported:
     )
 
 
+_M_PER_DEG = 111_319.49  # metres per degree of latitude (sphere), to size a source cell in a target's units
+_DEGENERATE = 4.0  # GDAL's suggestion this many times coarser than the source's own cell is a pole artefact
+
+
+def _own_cell(tms: str, src, transform, lat: float) -> float:
+    """The source cell in the tile matrix set's units, from its ground size at latitude ``lat``."""
+    cell = math.sqrt(abs(transform[0] * transform[4]))
+    metres = (
+        cell * _M_PER_DEG if src.is_geographic else cell * src.linear_units_factor[1]
+    )
+    if tms == "WebMercatorQuad":
+        return metres / max(math.cos(math.radians(min(abs(lat), _MERCATOR_LAT))), _EPS)
+    return metres / _M_PER_DEG
+
+
 def source_zoom(tms: str, src_crs: str, transform, shape) -> int:
     """The first zoom whose cell is no coarser than the source resolution after the warp (GDAL's suggested resolution).
 
-    A geographic source is clipped to the latitudes WebMercatorQuad covers first, so a global grid's poles do not
-    inflate the resolution. Longitude beyond +-180 (one cell of overhang is allowed) is refused.
+    A geographic source is clipped to the latitudes WebMercatorQuad covers and to +-180 longitude first, so a global
+    grid's poles and half-cell overhang do not skew the resolution; more than half a cell past +-180 is refused.
+    Where GDAL's suggestion is more than four times coarser than the source's own cell (a pole), the source's cell
+    sizes the zoom instead.
     """
     from rasterio.warp import calculate_default_transform
 
@@ -95,22 +112,37 @@ def source_zoom(tms: str, src_crs: str, transform, shape) -> int:
     left, bottom, right, top = _bounds(transform, shape)
     height, width = shape
     if src.is_geographic:
-        slack = abs(transform[0])
-        if right > 180.0 + slack or left < -180.0 - slack:
+        slack = abs(transform[0]) * (0.5 + _EPS)
+        if (
+            right <= -180.0
+            or left >= 180.0
+            or right > 180.0 + slack
+            or left < -180.0 - slack
+        ):
             raise ZarrUnsupported(
                 f"The source spans longitudes {left:g} to {right:g}, beyond +-180, so its tiles would wrap around the map edge.",
                 fix="pass wrap_longitude.",
             )
+        lo, hi = max(left, -180.0), min(right, 180.0)
+        width = max(1, round(width * (hi - lo) / (right - left)))
+        left, right = lo, hi
         if tms == "WebMercatorQuad":
             lo, hi = max(bottom, -_MERCATOR_LAT), min(top, _MERCATOR_LAT)
             if lo >= hi:
                 raise _outside_mercator(tms)
             height = max(1, round(height * (hi - lo) / (top - bottom)))
             bottom, top = lo, hi
+        lat = (bottom + top) / 2
+    else:
+        _, lat_s, _, lat_n = _lonlat_bounds(tms, src_crs, transform, shape)
+        lat = (lat_s + lat_n) / 2
     dst, _, _ = calculate_default_transform(
         src, t.rasterio_crs, width, height, left, bottom, right, top
     )
     res = abs(dst.a)
+    own = _own_cell(tms, src, transform, lat)
+    if res > _DEGENERATE * own:
+        res = own
     for z in range(t.minzoom, t.maxzoom + 1):
         if t.matrix(z).cellSize <= res * (1 + _EPS):
             return z

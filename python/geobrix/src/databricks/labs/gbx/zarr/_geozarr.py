@@ -355,7 +355,14 @@ def _valid_block(plan) -> dict | None:
     return {"min": _time.iso(first), "max": _time.iso(last)}
 
 
-def cube_descriptor(plan, *, mode: str, source_info: dict) -> dict:
+def cube_descriptor(
+    plan,
+    *,
+    mode: str,
+    source_info: dict,
+    build_id: str | None = None,
+    name: str | None = None,
+) -> dict:
     """The ``gbx:cube`` root attribute (``version`` 1): the data contract mapbase and the viewer read. ``source_info``
     is ``{kind, table, version, tag, path}``; ``plan`` is the build's ``PyramidPlan``.
 
@@ -364,6 +371,9 @@ def cube_descriptor(plan, *, mode: str, source_info: dict) -> dict:
     percentiles, return periods, levels), its ``values``: the labels, or the numbers. A forecast cube (a ``lead``
     dimension) has ``lead``, its leads as ISO 8601 durations and their ``period``; one with run times too has
     ``valid``, the first and last valid time. Both are ``None`` otherwise.
+
+    ``build_id`` (the create's uuid; an append keeps it) and ``name`` (the logical pyramid) identify the build for the
+    catalog table; a descriptor made without them has neither key.
 
     The descriptor reaches SQL in the catalog's ``descriptor`` and ``dims`` columns (a build writes files in a notebook
     or job; a warehouse reads the catalog table)."""
@@ -392,8 +402,14 @@ def cube_descriptor(plan, *, mode: str, source_info: dict) -> dict:
         if d in plan.labels:
             entry["values"] = plan.labels[d]
         dimensions.append(entry)
+    identity = {}
+    if build_id is not None:
+        identity["build_id"] = build_id
+    if name is not None:
+        identity["name"] = name
     return {
         "version": 1,
+        **identity,
         "source": {
             "kind": source_info["kind"],
             "table": source_info.get("table"),
@@ -415,7 +431,14 @@ def cube_descriptor(plan, *, mode: str, source_info: dict) -> dict:
     }
 
 
-def root_attributes(plan, *, mode: str, source_info: dict) -> dict:
+def root_attributes(
+    plan,
+    *,
+    mode: str,
+    source_info: dict,
+    build_id: str | None = None,
+    name: str | None = None,
+) -> dict:
     """The root group's attributes: the multiscales convention and layout, ``gbx:tms`` (the tile offsets of each
     level) and ``gbx:cube`` (the descriptor)."""
     from databricks.labs.gbx.zarr._tms import gbx_tms_attr
@@ -424,5 +447,7 @@ def root_attributes(plan, *, mode: str, source_info: dict) -> dict:
         "zarr_conventions": merge_conventions(None, ["multiscales"]),
         "multiscales": multiscales_attr(plan.levels, plan.resampling),
         "gbx:tms": gbx_tms_attr(plan.tms, plan.levels),
-        "gbx:cube": cube_descriptor(plan, mode=mode, source_info=source_info),
+        "gbx:cube": cube_descriptor(
+            plan, mode=mode, source_info=source_info, build_id=build_id, name=name
+        ),
     }

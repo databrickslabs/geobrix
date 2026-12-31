@@ -28,7 +28,7 @@ import pyarrow as pa
 
 from databricks.labs.gbx.pyrx.core.budget import ZARR_READ_UNIT_TARGET
 from databricks.labs.gbx.tiles import _time
-from databricks.labs.gbx.zarr import _meta, _read
+from databricks.labs.gbx.zarr import _catalog, _meta, _read
 from databricks.labs.gbx.zarr._geozarr import (  # noqa: F401
     coarse_method,
     cube_descriptor,
@@ -1313,10 +1313,11 @@ def _group(attrs: dict) -> bytes:
 
 
 def _documents_of(
-    plan, arrays, coordinates, source_info, mode, build=None
+    plan, arrays, coordinates, source_info, mode, build=None, identity=None
 ) -> dict[str, bytes]:
     """Every document of the store: the arrays', each level's group (its ``proj:`` and ``spatial:`` attributes), and
-    the root's, whose attributes carry the layout, the tile offsets and the descriptor.
+    the root's, whose attributes carry the layout, the tile offsets and the descriptor. ``identity`` is
+    ``(build_id, name)``, which the descriptor records for the catalog.
     """
     docs = {
         f"{a.name}/zarr.json": json.dumps(a.meta.doc).encode() for a in arrays.values()
@@ -1325,7 +1326,10 @@ def _documents_of(
         docs[f"{path}/zarr.json"] = json.dumps(doc).encode()
     for lv in plan.levels:
         docs[f"{lv.name}/zarr.json"] = _group(_level_geo(lv))
-    attrs = root_attributes(plan, mode=mode, source_info=source_info)
+    build_id, name = identity or (None, None)
+    attrs = root_attributes(
+        plan, mode=mode, source_info=source_info, build_id=build_id, name=name
+    )
     if build is not None:
         attrs["gbx:build"] = build
     docs["zarr.json"] = _group(attrs)
@@ -2498,6 +2502,52 @@ def _append_arrays(plan, root: str, total: int, tpos: int, budget: int, slots: i
     return out
 
 
+def _identity(cube: dict | None, to: str, name: str | None) -> tuple[str, str]:
+    """``(build_id, name)`` of a build: a create mints the id and names the pyramid (``name``, else the last segment
+    of ``to``); an append keeps the create's, and a ``name`` that is not the pyramid's own is refused (a pyramid with
+    two names would be two lines of the catalog)."""
+    if cube is None:
+        return uuid.uuid4().hex, name or _catalog.default_name(to)
+    held = cube.get("name")
+    if name is not None and held is not None and name != held:
+        raise ValueError(
+            f"name {name!r} is not the pyramid's name, {held!r}: an append adds to the same pyramid. "
+            f"Fix: leave name out, or pass name={held!r}; build a new pyramid at a new path with mode='create' to name it differently."
+        )
+    return cube.get(
+        "build_id"
+    ) or uuid.uuid4().hex, held or name or _catalog.default_name(to)
+
+
+def _catalog_row_after(
+    spark, table, plan, result, *, identity, mode, labels, descriptor, root
+) -> dict:
+    """The catalog row of a build that is whole: made and added, after its documents (an append: its commit). A
+    failure here is the pyramid whole and the row missing, so it says so and rolls nothing back.
+    """
+    try:
+        row = _catalog.catalog_row(
+            plan,
+            result,
+            name=identity[1],
+            build_id=identity[0],
+            mode=mode,
+            labels=labels,
+            descriptor=descriptor,
+            source_kind=_catalog.source_kind(spark, plan),
+            built_by=_catalog.current_user(spark),
+        )
+        _catalog.append_row(spark, table, row)
+    except Exception as exc:  # noqa: BLE001
+        raise ZarrError(
+            f"the pyramid at {root} is whole and reads as it should, but its row was not added to {table}: "
+            f"{type(exc).__name__}: {exc}.",
+            fix="fix the table (its schema, or your privileges on it), then add the row by hand from the pyramid's "
+            "root gbx:cube, which is what the descriptor column holds; or build again at a new path",
+        ) from exc
+    return row
+
+
 def _append(
     spark,
     source,
@@ -2509,6 +2559,9 @@ def _append(
     access,
     time,
     given,
+    catalog_table=None,
+    name=None,
+    labels=None,
 ):
     """``gbx_zarr_pyramid(mode="append")``: see there. One append at a time (its lease), and one that stopped is
     restored from its journal before this one reads anything (``_append_guard``)."""
@@ -2519,6 +2572,8 @@ def _append(
     _read_pyramid(
         to, root
     )  # refused before the lease is taken at a path that holds no pyramid
+    if catalog_table is not None:
+        _catalog.check_table(spark, catalog_table)  # refused before anything is read
     lease = guard.acquire(spark, root, source=source)
     try:
         guard.recover(root)
@@ -2534,6 +2589,9 @@ def _append(
             access=access,
             time=time,
             given=given,
+            catalog_table=catalog_table,
+            name=name,
+            labels=labels,
         )
     finally:
         lease.release()
@@ -2552,8 +2610,12 @@ def _append_held(
     access,
     time,
     given,
+    catalog_table=None,
+    name=None,
+    labels=None,
 ):
-    """The append, with the lease held and the pyramid at ``root`` whole."""
+    """The append, with the lease held and the pyramid at ``root`` whole. With ``catalog_table`` its row is added
+    after the commit, so a row never names an append that did not happen."""
     import zarr
 
     from databricks.labs.gbx.zarr import _append_guard as guard
@@ -2561,6 +2623,7 @@ def _append_held(
     from databricks.labs.gbx.zarr._write_plain import write_documents
 
     attrs, cube = _read_pyramid(to, root)
+    identity = _identity(cube, to, name)
     kw = _same_settings(attrs, cube, **given)
     time_block = cube.get("time")
     if not time_block or not time_block.get("values"):
@@ -2628,6 +2691,11 @@ def _append_held(
             "source_version": pinned,
             "catalog_row": None,
         }
+    if catalog_table is not None:
+        # every refusal the catalog can make comes before the first write, as the build's do
+        _catalog.ensure_table(spark, catalog_table)
+        if labels is None:
+            labels = _catalog.inherited_labels(spark, catalog_table, identity[0])
     old_n = len(old_steps)
     total = old_n + len(new)
     tpos = plan.dims.index(time_dim)
@@ -2713,11 +2781,18 @@ def _append_held(
         )
         objects, size = _run_levels(spark, full, b)
         lease.check()
+        docs = _documents_of(
+            full,
+            arrays,
+            coordinates,
+            src_info,
+            "append",
+            attrs.get("gbx:build"),
+            identity,
+        )
         write_documents(
             root,
-            _documents_of(
-                full, arrays, coordinates, src_info, "append", attrs.get("gbx:build")
-            ),
+            docs,
             write_id,
         )
         # the root is written, the last of the writes: the append is whole. A journal found with this mark is not
@@ -2734,7 +2809,7 @@ def _append_held(
             _LOG.warning("could not restore %s from its append journal", root)
         raise
     guard.clear(root, write_id)
-    return {
+    result = {
         "path": root,
         "mode": "append",
         "tms": plan.tms,
@@ -2746,6 +2821,20 @@ def _append_held(
         "source_version": src_info["version"],
         "catalog_row": None,
     }
+    if catalog_table is not None:
+        # after the commit and outside the rollback above: the append is whole, whatever the table says
+        result["catalog_row"] = _catalog_row_after(
+            spark,
+            catalog_table,
+            full,
+            result,
+            identity=identity,
+            mode="append",
+            labels=labels,
+            descriptor=json.loads(docs["zarr.json"])["attributes"]["gbx:cube"],
+            root=root,
+        )
+    return result
 
 
 def gbx_zarr_pyramid(
@@ -2773,6 +2862,9 @@ def gbx_zarr_pyramid(
     timestamp_as_of=None,
     access: str = "auto",
     use_zarr_fill_value_as_mask: bool | None = None,
+    catalog_table: str | None = None,
+    name: str | None = None,
+    labels: dict | None = None,
 ) -> dict:
     """Build a GeoZarr multiscale pyramid of a Zarr cube at ``to`` (since 0.6.2).
 
@@ -2852,28 +2944,59 @@ def gbx_zarr_pyramid(
     - ``shards``: ``None`` (computed, cut so a task fits its memory), ``False`` (one object per chunk) or a dict of
       dimension to shard size. ``codecs``: a Zarr v3 codec chain for each chunk.
     - ``access``, ``use_zarr_fill_value_as_mask``: as ``gbx_zarr_read``.
+    - ``catalog_table`` (since 0.6.2): a Delta table, ``catalog.schema.table``, that lists the pyramids. It is created
+      on first use and gets one row per ``create`` or ``append`` (the columns are ``_catalog.CATALOG_SCHEMA``: the
+      name, path, build id, source and its version, extent in EPSG:4326, variables, dimensions, time range,
+      ``labels`` and the descriptor). The row is added after the pyramid is whole (its root document, or an append's
+      commit), so a build that fails or is killed adds none, and an append that adds no steps adds none. A table of
+      another schema is refused before anything is built.
+    - ``name`` (since 0.6.2): the logical pyramid (default: the last segment of ``to``); builds at new paths with
+      one name are its versions, and the newest is the one the catalog's ``CURRENT_BUILD_SQL`` returns. It is
+      recorded in the root ``gbx:cube`` as ``name``, with the build's ``build_id`` (an append keeps both).
+    - ``labels`` (since 0.6.2): a dict of strings (tag to value) stored in the row, for the row filters of the
+      table's governance. An append that gives none carries the labels of its build's latest row; ``{}`` clears them.
+      It needs ``catalog_table``.
 
     Returns a dict with ``path``, ``mode``, ``tms``, ``levels`` (level name to ``[rows, columns]``),
     ``steps_written``, ``objects``, ``bytes``, ``source``, ``source_version`` (``None`` for a path) and
-    ``catalog_row`` (``None``).
+    ``catalog_row``: the row dict that was added to ``catalog_table``, else ``None``.
 
     Refuses, each with a ``Fix:``: a ``mode`` that is not ``create`` or ``append``; a ``to`` that is not empty (a
     create), or that holds no GeoBrix pyramid (an append); a setting an append changes, or ``retain`` with it; a
     source that is not the pyramid's, or whose grid is not the one it was built on; ``ZarrStoreDrift`` (above);
     an unknown ``tms``, or ``min_zoom``/``max_zoom``/``levels`` for the other kind; ``max_zoom`` finer than the
     data; variables on different grids or CRS; a grid with no regular cells or no CRS; a ``resampling`` that is
-    unknown or that a categorical variable cannot take; ``time`` or ``retain`` with no time dimension;
+    unknown or that a categorical variable cannot take; a ``catalog_table`` that exists with another schema;
+    ``labels`` that is not a dict of strings, or given with no ``catalog_table``; a ``name`` that is not the
+    pyramid's own on an append; ``time`` or ``retain`` with no time dimension;
     ``wrap_longitude=False`` for a tile matrix set on longitudes past 180; ``wrap_longitude=True`` for a projected
     grid; longitudes that cross 180 without covering the globe on ``"native"``, or that pass 360; a lead
     dimension with no CF duration units.
 
-    A build writes files, so it runs in a notebook or a job and not in a SQL warehouse. A warehouse reads the
-    pyramid's files through the tables built over it: the descriptor, with its roles and values, reaches SQL in
-    the catalog's ``descriptor`` and ``dims`` columns.
+    A build writes files, so it runs in a notebook or a job and not in a SQL warehouse. The warehouse reads tables:
+    ``catalog_table`` is a plain Delta table, so warehouse queries, dashboards and Genie read it, table grants and
+    governed tags apply to it, and an ABAC row filter over ``labels`` (with a mapping table of principal to
+    entitlement) gates its rows. The descriptor, with its roles and values, reaches SQL in the ``descriptor`` and
+    ``dims`` columns. The files keep Volume privileges, so the layout that matches an entitlement is one Volume per
+    tier. The current build of each name::
+
+        SELECT * FROM <catalog_table>
+        QUALIFY row_number() OVER (PARTITION BY name ORDER BY built_at DESC, path DESC, mode DESC) = 1
+
+    The row comes after the documents, so a driver killed between the last document and the row leaves a whole
+    pyramid the catalog does not list (add the row from the root ``gbx:cube`` by hand, or build again at a new path);
+    a row that fails while the driver lives is a ``ZarrError`` that says so, and nothing is rolled back.
     """
     if mode not in _MODES:
         raise ValueError(
             f"mode {mode!r} is not a pyramid mode. Fix: pass mode='create' or mode='append'."
+        )
+    _catalog.check_labels(labels)
+    _catalog.check_name(name)
+    if labels is not None and catalog_table is None:
+        raise ValueError(
+            "labels are stored in the catalog's rows, and there is no catalog_table. "
+            "Fix: pass catalog_table='catalog.schema.zarr_pyramids', or leave labels out."
         )
     if mode == "append":
         return _append(
@@ -2901,7 +3024,14 @@ def gbx_zarr_pyramid(
                 codecs=codecs,
                 retain=retain,
             ),
+            catalog_table=catalog_table,
+            name=name,
+            labels=labels,
         )
+    if catalog_table is not None:
+        _catalog.check_table(
+            spark, catalog_table
+        )  # refused before anything is read or written
     tms = "WebMercatorQuad" if tms is None else tms
     min_zoom = 0 if min_zoom is None else min_zoom
     from databricks.labs.gbx.zarr._register import _local_root
@@ -2935,6 +3065,10 @@ def gbx_zarr_pyramid(
     coordinates = _coordinate_arrays(plan)
     source_info = _source_info(spark, source, plan.src, version_as_of)
     build = _build_record(sel, grid_crs, wrap_longitude, use_zarr_fill_value_as_mask)
+    identity = _identity(None, to, name)
+    if catalog_table is not None:
+        # the table is made, or refused, before the first object: a build never ends at a table it cannot write
+        _catalog.ensure_table(spark, catalog_table)
     existed = os.path.isdir(root)
     written = [a.name for a in arrays.values()] + list(coordinates)
     written += [lv.name for lv in plan.levels]
@@ -2953,15 +3087,14 @@ def gbx_zarr_pyramid(
         )
         objects, size = _run_levels(spark, plan, _build_of(plan, arrays, root, budget))
         _write_coordinates(root, coordinates)
-        write_documents(
-            root,
-            _documents_of(plan, arrays, coordinates, source_info, mode, build),
-            write_id,
+        docs = _documents_of(
+            plan, arrays, coordinates, source_info, mode, build, identity
         )
+        write_documents(root, docs, write_id)
     except BaseException:
         discard(root, written, remove_root=not existed)
         raise
-    return {
+    result = {
         "path": root,
         "mode": mode,
         "tms": plan.tms,
@@ -2973,3 +3106,17 @@ def gbx_zarr_pyramid(
         "source_version": source_info["version"],
         "catalog_row": None,
     }
+    if catalog_table is not None:
+        # the root is down, the last of the writes: the pyramid is whole, and only now does the catalog list it
+        result["catalog_row"] = _catalog_row_after(
+            spark,
+            catalog_table,
+            plan,
+            result,
+            identity=identity,
+            mode=mode,
+            labels=labels,
+            descriptor=json.loads(docs["zarr.json"])["attributes"]["gbx:cube"],
+            root=root,
+        )
+    return result

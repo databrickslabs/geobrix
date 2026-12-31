@@ -1198,3 +1198,10 @@ def update_hour(spark, table, hour):
     ds = _box_dataset(hour, 1)
     ds["mean_sea_level_pressure"] = ds["mean_sea_level_pressure"] + 1.0
     return gbx_zarr_write(ds, table, mode="update", spark=spark)
+
+
+def unique_table(prefix):
+    """A table name no other test uses: ``default.<prefix>_<uuid8>`` (a test drops it)."""
+    import uuid
+
+    return f"default.{prefix}_{uuid.uuid4().hex[:8]}"

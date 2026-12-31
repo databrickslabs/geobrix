@@ -119,11 +119,19 @@ class FakePipelines:
         self.update_state = "COMPLETED"  # what the pipeline reports for its latest update
 
     def get(self, pipeline_id):
+        if getattr(self, "old_update", None) is not None:  # a pipeline whose latest update is an earlier one
+            self.gets = getattr(self, "gets", 0) + 1
+            if self.gets > getattr(self, "new_after", 10**9):
+                return NS(latest_updates=[NS(update_id="u-new", state=NS(value="COMPLETED"))])
+            return NS(latest_updates=[NS(update_id=self.old_update, state=NS(value="COMPLETED"))])
         state = "FAILED" if self.update_state == "FAILED" else "COMPLETED"
         return NS(latest_updates=[NS(update_id=f"u{len(self.updates)}", state=NS(value=state))] if self.updates else [])
 
     def start_update(self, pipeline_id, full_refresh=False):
         self.updates.append(pipeline_id)
+        if getattr(self, "no_id", False):
+            self.full_refresh = getattr(self, "full_refresh", []) + [full_refresh]
+            return NS(update_id=None)
         self.full_refresh = getattr(self, "full_refresh", []) + [full_refresh]
         for n, s in list(self.pg.synced.items()):
             if "OFFLINE" in s:
@@ -376,3 +384,25 @@ def test_a_refresh_is_a_full_refresh_so_a_rewritten_source_reaches_postgres():
     lbk.poll_s = 0
     lbk.ensure_synced({"site_x": SOURCES["site_x"]}, timeout_s=5, refresh=True)
     assert w.pipelines.full_refresh == [True]
+
+
+def _no_id_workspace():
+    w = workspace(synced={"site_x": "SYNCED_TABLE_STATE_ONLINE"})
+    w.pipelines.no_id = True  # start_update answers without an update id
+    w.pipelines.old_update = "u-old"  # and the pipeline's latest update is an earlier, COMPLETED one
+    lbk = lakebase.Lakebase(w, "proj", "cat", pg_schema="serve", log=lambda *a: None)
+    lbk.poll_s = 0
+    return w, lbk
+
+
+def test_an_old_completed_update_is_not_the_refresh_when_start_update_returns_no_id():
+    w, lbk = _no_id_workspace()
+    with pytest.raises(RuntimeError, match="no new update.*Fix"):
+        lbk.ensure_synced({"site_x": SOURCES["site_x"]}, timeout_s=0.2, refresh=True)
+
+
+def test_without_an_id_the_refresh_waits_for_an_update_that_started_after_the_request():
+    w, lbk = _no_id_workspace()
+    w.pipelines.new_after = 3  # the third look at the pipeline shows a new update, COMPLETED
+    states = lbk.ensure_synced({"site_x": SOURCES["site_x"]}, timeout_s=5, refresh=True)
+    assert "ONLINE" in states["site_x"] and w.pipelines.full_refresh == [True]

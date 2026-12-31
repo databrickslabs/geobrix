@@ -8,7 +8,7 @@ sidebar_label: Chicago Transport
 
 A notebook series on where trucks park and electric vehicles charge in Chicago and a 250-mile ring around it. It uses [GeoBrix](https://databrickslabs.github.io/geobrix/) with the Databricks built-in H3, ST, vector search and Lakebase features. It builds one inventory of truck stops, truck parking, rest areas, charging sites, fuel and warehouses from public sources that you fetch yourself. It resolves the same site seen by several providers into one. It does this first by brute force, then with the search engines Databricks ships, and measures each engine against the exact search. It then profiles the charging sites and looks at 50 DC fast-charging sites in aerial imagery. Last, it measures four inputs of a simulation: truck parking occupancy by hour of the week, charger queues, trip demand and storm weather. Then it builds the road network between the sites, with turns, travel times and pgRouting in Lakebase.
 
-![Chicago Transport overview: config_nb, notebooks 01 to 03 resolve the sites with the search engines and Lakebase, notebooks 06 and 07 read the sites, and notebook 08 builds the road network between them.](../../../resources/images/diagrams/chicago-transport/chicago-transport-overview.png)
+![Overview: config_nb, notebooks 01 to 03 resolve the sites, notebooks 06 and 07 read them, and notebook 08 builds the road network.](../../../resources/images/diagrams/chicago-transport/chicago-transport-overview.png)
 
 All the records of seven providers inside the ring, drawn by provider (notebook 01):
 
@@ -149,8 +149,8 @@ Each notebook says what it needs from the one before. `config_nb` holds the shar
 - **Joins are a simplification.** A freeway end of tier 2 joins the nearest freeway of tier 1 by a straight line driven at 30 mph. The 48 joins have a median of 0.54 km and a longest of 6.8 km. Points of entry 3638 and 3642 still lie about 30 km from a road.
 - **How connected tier 2 is.** The divided freeways of FAF5 are one-way links that meet only where the data joins them. Read as two-way, 93% of tier 2 is one piece. Driven as they are, 54% is. All 17 points of entry lie in the part that is connected both ways, for trucks too.
 - **Assumed free flow.** CMAP gives a peak factor for 7 to 9 am and 4 to 6 pm only. Every other period is free flow, at the speed Overture posts or the class default. `tod_speed_factor` holds the factor of CMAP period `p` at index `p - 1`.
-- **Travel times.** Each of 8,298 origin cells gets its nearest 20 sites of each class. Of these, 5,406 are electric-car cells and 2,892 are truck cells. Times are free flow and the two peaks, 981,793 rows over 5,487 cells and 2,354 sites. A cell more than 500 m from a road node of tier 1 has no rows. That leaves out 3,411 of 8,817 car cells and 723 of 3,615 truck cells. The morning peak takes 1.33 times the free-flow time on average. The run takes 6 min 12 s in 64 tasks.
-- **pgRouting in Lakebase.** `pgr_edges` (884,263 edges) syncs to Lakebase in 49 s. A 50 by 50 many-to-many `pgr_dijkstraCost` takes 22 s, against 17 s for the batch routine (scipy Dijkstra). The 2,500 costs agree exactly.
+- **Travel times.** Each of 8,298 origin cells gets its nearest 20 sites of each class. Of these, 5,406 are electric-car cells and 2,892 are truck cells. Times are free flow and the two peaks, 981,793 rows over 5,487 cells and 2,354 sites. A cell more than 500 m from a road node of tier 1 has no rows. That leaves out 3,411 of 8,817 car cells and 723 of 3,615 truck cells. The morning peak takes 1.33 times the free-flow time on average. The run takes 4 min 44 s in 128 tasks.
+- **pgRouting in Lakebase.** `pgr_edges` (884,263 edges) syncs to Lakebase in 49 s. A 50 by 50 many-to-many `pgr_dijkstraCost` takes 24 s, against 13 s for the batch routine (scipy Dijkstra). The 2,500 costs agree exactly.
 - **Terms.** Every table of the notebook derives from OpenStreetMap through Overture. So `edges`, `nodes`, `turns`, `tt_cell_site`, `pgr_edges` and its Lakebase copy stay in your schema and project.
 
 ## Labelling
@@ -166,7 +166,7 @@ The audit is 200 pairs: 140 calibrate the thresholds and 60 are held out. Twenty
 ## Terms notes
 
 - Fetch only what the provider's terms allow, and read them first. The data stays in your own schema and Volume; do not publish it.
-- OpenStreetMap data and anything derived from it (the Overture parking areas, and the road tables `edges`, `nodes`, `turns`, `tt_cell_site` and `pgr_edges`, with the copy of `pgr_edges` in Lakebase) is ODbL. Keep derived tables in your schema, and credit "© OpenStreetMap contributors" wherever you show them.
+- OpenStreetMap data and anything derived from it is ODbL. That covers the Overture parking areas and the road tables `edges`, `nodes`, `turns`, `tt_cell_site` and `pgr_edges`, with its Lakebase copy. Keep derived tables in your schema, and credit "© OpenStreetMap contributors" wherever you show them.
 - Pilot appears only as a brand in the Overture and All the Places data. The series does not call Pilot's own API.
 - The City of Chicago asks that anything built on its data shows this disclaimer: *This site provides applications using data that has been modified for use from its original source, www.cityofchicago.org, the official website of the City of Chicago. The City of Chicago makes no claims as to the content, accuracy, timeliness, or completeness of any of the data provided at this site. The data provided at this site is subject to change at any time. It is understood that the data provided at this site is being used at one's own risk.*
 

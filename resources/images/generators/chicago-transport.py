@@ -201,7 +201,10 @@ def render_overview():
     gy = OV_ROW1_Y + OV_CARD_H + 32
     parts.append(om.arrow_xy(x03, OV_ROW1_Y + OV_CARD_H + 4, x03, OV_ROW2_Y - 4, color=eo.C_MUTED_3, dash="6 5", width=2.4))
     parts.append(cy._polyline([(x03 - 24, OV_ROW1_Y + OV_CARD_H + 4), (x03 - 24, gy), (x06, gy), (x06, OV_ROW2_Y - 4)], eo.C_MUTED_3, dash="6 5"))
-    parts.append(eo.text(x03 + 12, gy - 6, "sites_resolved", size=11, fill=eo.C_MUTED))
+    # and to 08 (elbow): the travel times end at the sites.
+    x08 = _col_x(4) + OV_CARD_W / 2
+    parts.append(cy._polyline([(x03 + 24, OV_ROW1_Y + OV_CARD_H + 4), (x03 + 24, gy), (x08, gy), (x08, OV_ROW2_Y - 4)], eo.C_MUTED_3, dash="6 5"))
+    parts.append(eo.text(x03 + 36, gy - 6, "sites_resolved", size=11, fill=eo.C_MUTED))
 
     fy = OV_H - OV_PAD - 50
     parts.append(eo.text(OV_PAD, fy + 16, "KEY TABLES", size=10, weight=700, fill=eo.C_MUTED_3, letter_spacing="1.6"))

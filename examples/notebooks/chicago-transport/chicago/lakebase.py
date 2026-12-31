@@ -229,6 +229,8 @@ class Lakebase:
         written again, and answers COMPLETED with the old rows in Postgres.
         """
         t0 = time.time()
+        seen = (self.w.pipelines.get(pipeline_id=pipeline).latest_updates or [None])[0]
+        before = getattr(seen, "update_id", None)  # the update that was latest before this request
         while True:
             try:
                 uid = getattr(self.w.pipelines.start_update(pipeline_id=pipeline, full_refresh=True), "update_id", None)
@@ -243,13 +245,20 @@ class Lakebase:
         while True:
             latest = (self.w.pipelines.get(pipeline_id=pipeline).latest_updates or [None])[0]
             run = str(getattr(getattr(latest, "state", None), "value", getattr(latest, "state", "")) or "")
-            if latest is not None and (uid is None or getattr(latest, "update_id", None) == uid):
+            lid = getattr(latest, "update_id", None)
+            # with no id from start_update, only an update that is not the one that was latest before counts as ours
+            if latest is not None and ((uid is not None and lid == uid) or (uid is None and lid != before)):
                 if run == "COMPLETED":
                     self.log(f"Lakebase sync: update {uid} completed in {time.time() - t0:.0f}s")
                     return
                 if run in ("FAILED", "CANCELED"):
                     raise RuntimeError(f"the sync update {uid} of pipeline {pipeline} failed ({run}). Fix: open the pipeline in Catalog Explorer and read its message.")
             if time.time() - t0 > timeout_s:
+                if uid is None:
+                    raise RuntimeError(
+                        f"no new update of pipeline {pipeline} appeared in {timeout_s}s after the request. "
+                        "Fix: open the pipeline in Catalog Explorer, start an update, and run this cell again."
+                    )
                 raise RuntimeError(f"the sync update {uid} of pipeline {pipeline} did not finish in {timeout_s}s")
             time.sleep(self.poll_s)
 

@@ -798,6 +798,43 @@ def era5_box_store(path, hours=6, lon0=-100.0, nx=100):
     return path
 
 
+def categorical_store(path, fill=255, *, flags=True, fill_attr=True, zarr_fill=None):
+    """``land_cover`` (uint8) over ``(latitude 30..20, longitude -95..-85)`` at 0.25 degrees: classes 1 to 4 in
+    10 x 10 blocks and ``fill`` in the first five rows. ``flags`` adds CF ``flag_values``, ``fill_attr`` the CF
+    ``_FillValue`` attribute, and ``zarr_fill`` is the Zarr ``fill_value`` of the array (default 0).
+    """
+    import zarr
+
+    g = zarr.open_group(str(path), mode="w", zarr_format=3)
+    lat = 29.875 - 0.25 * np.arange(40)
+    lon = -94.875 + 0.25 * np.arange(40)
+    for name, vals, units in (
+        ("latitude", lat, "degrees_north"),
+        ("longitude", lon, "degrees_east"),
+    ):
+        a = g.create_array(name, shape=(40,), chunks=(40,), dtype="f8", dimension_names=(name,), attributes={"units": units})  # fmt: skip
+        a[:] = vals
+    rows, cols = np.indices((40, 40))
+    data = (1 + (rows // 10 + cols // 10) % 4).astype("u1")
+    data[:5, :] = fill
+    attrs = {}
+    if flags:
+        attrs["flag_values"] = [1, 2, 3, 4]
+    if fill_attr:
+        attrs["_FillValue"] = fill
+    v = g.create_array(
+        "land_cover",
+        shape=(40, 40),
+        chunks=(20, 20),
+        dtype="u1",
+        fill_value=zarr_fill,
+        dimension_names=("latitude", "longitude"),
+        attributes=attrs,
+    )
+    v[:] = data
+    return path
+
+
 def meta_with(attrs=None, dtype="uint8", name="v", shape=(4, 4), dims=("y", "x")):
     """An ``ArrayMeta`` of a minimal v3 array with attributes ``attrs``: for a test that reads an array's
     metadata and never its cells."""

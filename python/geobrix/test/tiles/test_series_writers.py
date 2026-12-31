@@ -519,10 +519,12 @@ def _pm_writer(root, **opts):
     return PMTilesSeriesWriter(str(root), {"timeCol": "t", **opts}, False, SCHEMA)
 
 
-def test_xyz_abort_after_a_failed_publish_keeps_the_committed_steps(
+def test_xyz_abort_after_a_failed_publish_leaves_no_step_a_later_write_could_publish(
     tmp_path, monkeypatch
 ):
-    """PySpark runs commit and abort on separate unpickled copies of the writer: abort decides from the disk."""
+    """PySpark runs commit and abort on separate unpickled copies of the writer: abort decides from the disk. A publish
+    that failed leaves the steps its commit completed, with no root naming them: commit removes them, abort finds none.
+    """
     import pickle
 
     root = tmp_path / "f"
@@ -531,6 +533,7 @@ def test_xyz_abort_after_a_failed_publish_keeps_the_committed_steps(
         pickle.dumps(w)
     )  # the copy abort gets: it never saw commit run
     msgs = [w.write(iter(steps([0, 1])))]
+    real = S.publish
 
     def boom(*a, **k):
         raise RuntimeError("publish failed")
@@ -539,16 +542,48 @@ def test_xyz_abort_after_a_failed_publish_keeps_the_committed_steps(
     with pytest.raises(RuntimeError, match="publish failed"):
         w.commit(msgs)
     for_abort.abort(msgs)
+    assert not [n for n in os.listdir(root) if n.startswith("2026")]
+    monkeypatch.setattr(S, "publish", real)
+    later = _xyz_writer(root)  # the input changed: another step
+    later.commit([later.write(iter(steps([5])))])
+    doc = json.load(open(root / "tilejson.json"))
+    assert doc["time"]["tokens"] == ["20260601T05Z"]
+
+
+def _killed_xyz(root):
+    """A xyz write killed after its step markers and before its root: the steps are complete, no root names them."""
+    import unittest.mock as mock
+
+    dead = _xyz_writer(root)
+    msgs = [dead.write(iter(steps([0, 1])))]
+    with mock.patch.object(S, "publish", side_effect=SystemExit("killed")):
+        with mock.patch.object(dead, "_remove_own_steps"):  # a kill runs no cleanup
+            with pytest.raises(SystemExit):
+                dead.commit(msgs)
     for h in ("00", "01"):
-        step = root / f"20260601T{h}Z"
-        assert json.load(open(step / ".gbx-xyz.json"))["status"] == "complete"
-        assert (step / "0" / "0" / "0.png").is_file() and (
-            step / "1" / "1" / "0.png"
-        ).is_file()
-        assert (
-            json.load(open(step / "tilejson.json"))["gbx:time"]["token"]
-            == f"20260601T{h}Z"
-        )
+        assert (root / f"20260601T{h}Z" / ".gbx-xyz.json").exists()
+
+
+def test_the_complete_steps_of_a_killed_xyz_write_are_not_published_by_another_write(
+    tmp_path,
+):
+    root = tmp_path / "f"
+    _killed_xyz(root)
+    later = _xyz_writer(root)
+    later.commit([later.write(iter(steps([5])))])
+    assert json.load(open(root / "tilejson.json"))["time"]["tokens"] == ["20260601T05Z"]
+
+
+def test_a_rerun_of_a_killed_xyz_write_publishes_its_steps(tmp_path):
+    """The same input again: the dead write's complete steps hold the same bytes, and the rerun takes them over."""
+    root = tmp_path / "f"
+    _killed_xyz(root)
+    rerun = _xyz_writer(root)
+    rerun.commit([rerun.write(iter(steps([0, 1])))])
+    assert json.load(open(root / "tilejson.json"))["time"]["tokens"] == [
+        "20260601T00Z",
+        "20260601T01Z",
+    ]
 
 
 def test_xyz_abort_removes_the_leftovers_of_an_incomplete_step(tmp_path):
@@ -1310,13 +1345,22 @@ def _published(root):
     return json.load(open(os.path.join(root, "series.json")))["time"]["tokens"]
 
 
-def _kill(root, w):
-    """A driver that was killed: its mark stops being touched (and no abort runs)."""
-    stop = S._BEATS.pop((str(root), w.write_id), None)
-    if stop is not None:
-        stop.set()
+def _age(root, w, seconds):
+    """Make the mark of write ``w`` ``seconds`` old (a local file: ``os.utime`` is the test's, the package never calls it)."""
     mark = os.path.join(root, f".{w.write_id}{S._WRITING}")
-    os.utime(mark, (1000, 1000))
+    then = time.time() - seconds
+    os.utime(mark, (then, then))
+
+
+def _age_file(path, seconds):
+    then = time.time() - seconds
+    os.utime(path, (then, then))
+
+
+def _cut_short(root, name, from_name):
+    """A killed task's file: the first half of a complete archive, under ``name``."""
+    data = (root / from_name).read_bytes()
+    (root / name).write_bytes(data[: len(data) // 2])
 
 
 def test_a_failed_append_leaves_no_step_a_later_append_could_publish(tmp_path):
@@ -1325,7 +1369,8 @@ def test_a_failed_append_leaves_no_step_a_later_append_could_publish(tmp_path):
     first.commit([first.write(iter(steps([0, 1])))])
     failed = _whole(root)
     msg = failed.write(iter(steps([2, 3, 4])))  # the tasks put their steps in place
-    assert _on_disk(root) == _on_disk(root) and len(_on_disk(root)) == 5
+    assert len(_on_disk(root)) == 5  # 2 published, 3 of the failed write
+    assert _on_disk(root)[:2] == _published(root)
     failed.abort([msg])
     assert _on_disk(root) == _published(
         root
@@ -1365,20 +1410,51 @@ def test_a_step_a_failed_write_replaced_stays_and_is_checked(tmp_path):
 
 
 def test_the_steps_of_a_killed_write_are_not_published_by_a_later_one(tmp_path):
-    """No abort ran (a kill): the orphans are complete steps of a write whose mark went stale."""
+    """No abort ran (a kill): the orphans are complete steps of a write that is gone."""
     root = tmp_path / "s"
     first = _whole(root)
     first.commit([first.write(iter(steps([0, 1])))])
     dead = _whole(root)
     dead.write(iter(steps([2, 3])))
-    _kill(root, dead)
     later = _whole(root)
     later.commit([later.write(iter(steps([7])))])
     doc = _published(root)
     assert len(doc) == 3 and not any(t.endswith(("02Z", "03Z")) for t in doc)
     assert (
         len(_on_disk(root)) == 5
-    )  # young orphans stay on disk until they are a day old
+    )  # young orphans stay on disk until the write is a day old
+
+
+def test_a_kill_that_leaves_a_cut_short_file_does_not_wedge_the_root(tmp_path):
+    """The kill case: a stamped orphan and a file a killed task cut short. The input changed, so the rerun writes other
+    steps; each publish settles, publishes the right steps and never the orphan."""
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1])))])
+    dead = _whole(root)
+    dead.write(iter(steps([2, 3])))
+    _cut_short(root, "20260601T05Z.pmtiles", "20260601T02Z.pmtiles")
+    later = _whole(root)
+    later.commit([later.write(iter(steps([7])))])
+    doc = _published(root)
+    assert doc == sorted(doc) and len(doc) == 3
+    assert not any(t.endswith(("02Z", "03Z", "05Z")) for t in doc)
+    again = _whole(root)  # and the next append settles too
+    again.commit([again.write(iter(steps([8])))])
+    assert len(_published(root)) == 4
+
+
+def test_a_cut_short_file_a_killed_task_left_goes_after_the_stale_age(tmp_path):
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1])))])
+    _cut_short(root, "20260601T05Z.pmtiles", "20260601T00Z.pmtiles")
+    _cut_short(root, "20260601T06Z.pmtiles", "20260601T00Z.pmtiles")
+    _age_file(root / "20260601T05Z.pmtiles", 2 * 3600)  # untouched for two hours
+    later = _whole(root)
+    later.commit([later.write(iter(steps([7])))])
+    assert not (root / "20260601T05Z.pmtiles").exists()
+    assert (root / "20260601T06Z.pmtiles").exists()  # a task may still be writing it
 
 
 def test_a_stray_archive_in_the_root_is_not_published(tmp_path):
@@ -1397,33 +1473,191 @@ def test_a_stray_archive_in_the_root_is_not_published(tmp_path):
     assert stray.exists()  # not ours: left alone
 
 
-def test_the_steps_of_a_live_write_are_published_by_the_other_writer_that_ends_first(
-    tmp_path,
+def _interleave(
+    root, outer, outer_msg, inner, inner_msg, monkeypatch, hook="list_steps"
 ):
+    """Commit ``outer`` and, during its first listing, commit ``inner``: ``inner`` publishes between ``outer``'s export and
+    its marker write."""
+    real = getattr(S, hook)
+    fired = []
+
+    def spy(*a, **k):
+        if not fired:
+            fired.append(1)
+            monkeypatch.setattr(S, hook, real)
+            inner.commit([inner_msg])
+            monkeypatch.setattr(S, hook, spy)
+        return real(*a, **k)
+
+    monkeypatch.setattr(S, hook, spy)
+    try:
+        outer.commit([outer_msg])
+    finally:
+        monkeypatch.setattr(S, hook, real)
+    assert fired
+
+
+def test_two_writes_that_publish_in_turn_lose_no_step(tmp_path):
+    """B publishes after A's export and before A's publish: A's publish reads B's record and keeps B's steps."""
     root = tmp_path / "s"
     first = _whole(root)
     first.commit([first.write(iter(steps([0, 1])))])
-    slow = _whole(root)
-    msg = slow.write(iter(steps([2, 3])))  # still writing its root
-    fast = _whole(root)
-    fast.commit([fast.write(iter(steps([7])))])
-    assert len(_published(root)) == 5  # the live write's steps are kept
-    slow.commit([msg])
+    a = _whole(root)
+    a_msg = a.write(iter(steps([2, 3])))
+    b = _whole(root)
+    b_msg = b.write(iter(steps([7])))
+    b.commit([b_msg])
+    assert len(_published(root)) == 3  # B's: A's steps are no one's yet
+    a.commit([a_msg])
     assert len(_published(root)) == 5
 
 
-def test_orphans_a_day_old_are_removed_by_a_publish(tmp_path):
+def test_a_write_that_publishes_during_anothers_listing_is_not_overwritten(
+    tmp_path, monkeypatch
+):
+    """B publishes while A lists the root (after A read the record, before A writes it): A sees the record change and
+    merges, so neither write's steps are lost."""
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1])))])
+    a = _whole(root)
+    a_msg = a.write(iter(steps([2, 3])))
+    b = _whole(root)
+    b_msg = b.write(iter(steps([7])))
+    _interleave(root, a, a_msg, b, b_msg, monkeypatch)
+    assert len(_published(root)) == 5
+    assert len(_on_disk(root)) == 5
+
+
+def test_a_write_that_publishes_after_anothers_record_is_merged_not_lost(
+    tmp_path, monkeypatch
+):
+    """B reads the record, A publishes, then B writes: B's check after its write sees A's record gone and merges."""
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1])))])
+    a = _whole(root)
+    a_msg = a.write(iter(steps([2, 3])))
+    b = _whole(root)
+    b_msg = b.write(iter(steps([7])))
+    _interleave(root, b, b_msg, a, a_msg, monkeypatch)
+    assert len(_published(root)) == 5
+
+
+def test_the_publish_lock_is_exclusive_stale_ones_break_and_it_is_released(tmp_path):
+    root = tmp_path / "s"
+    root.mkdir()
+    lock = root / S._LOCK
+    with S._publish_lock(str(root)):
+        assert lock.exists()
+    assert not lock.exists()
+    with pytest.raises(RuntimeError):
+        with S._publish_lock(str(root)):
+            raise RuntimeError("fails inside")
+    assert not lock.exists()  # released on an exception
+    lock.write_text("")
+    _age_file(lock, S.LOCK_STALE + 10)  # a holder that was killed
+    with S._publish_lock(str(root)):
+        assert lock.exists()
+    lock.write_text("")  # a fresh lock of another write: wait, then refuse
+    old = S.LOCK_WAIT
+    S.LOCK_WAIT = 0.2
+    try:
+        with pytest.raises(ValueError, match="Fix"):
+            with S._publish_lock(str(root)):
+                pass
+    finally:
+        S.LOCK_WAIT = old
+    assert lock.exists()  # a lock that is not ours stays
+
+
+def test_writes_that_publish_at_once_lose_no_step(tmp_path):
+    """Six writes, each with steps of its own on disk, commit from six threads: the record names every one of them."""
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1])))])
+    writers = []
+    for k in range(6):
+        w = _whole(root)
+        writers.append((w, w.write(iter(steps([10 + 2 * k, 11 + 2 * k])))))
+    errors = []
+
+    def run(item):
+        try:
+            item[0].commit([item[1]])
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run, args=(i,)) for i in writers]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert errors == []
+    assert len(_published(root)) == 14
+    assert _published(root) == sorted(_published(root))
+    assert not (root / S._LOCK).exists()
+
+
+def test_orphans_of_a_write_that_began_a_day_ago_are_removed_by_a_publish(tmp_path):
     root = tmp_path / "s"
     first = _whole(root)
     first.commit([first.write(iter(steps([0, 1])))])
     dead = _whole(root)
     dead.write(iter(steps([2])))
-    _kill(root, dead)
+    _age(root, dead, 25 * 3600)
     old = root / "20260601T02Z.pmtiles"
-    os.utime(old, (1000, 1000))
     later = _whole(root)
     later.commit([later.write(iter(steps([7])))])
     assert not old.exists()
+    assert not [
+        n for n in os.listdir(root) if n.endswith(S._WRITING)
+    ]  # its mark goes too
+
+
+def test_an_orphan_of_a_write_under_a_day_old_stays(tmp_path):
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1])))])
+    dead = _whole(root)
+    dead.write(iter(steps([2])))
+    _age(root, dead, 23 * 3600)
+    later = _whole(root)
+    later.commit([later.write(iter(steps([7])))])
+    assert (root / "20260601T02Z.pmtiles").exists()
+
+
+def test_a_stamped_archive_copied_in_from_another_series_is_never_removed(tmp_path):
+    """Its write id was never seen at this root (no mark here): old or not, it is not ours to delete."""
+    root = tmp_path / "s"
+    first = _whole(root)
+    first.commit([first.write(iter(steps([0, 1])))])
+    other = _whole(tmp_path / "other")
+    other.write(iter(steps([9])))
+    copied = root / "20260601T09Z.pmtiles"
+    os.replace(tmp_path / "other" / "20260601T09Z.pmtiles", copied)
+    _age_file(copied, 40 * 24 * 3600)  # cp -p keeps an old time
+    later = _whole(root)
+    later.commit([later.write(iter(steps([7])))])
+    assert copied.exists()
+    assert "20260601T09Z" not in _published(root)
+
+
+def test_the_dotfiles_of_a_write_that_is_gone_are_swept(tmp_path):
+    """A kill leaves ``.{id}.writing`` and the task count files; a sweep removes those a day old and not a fresh one."""
+    root = tmp_path / "s"
+    root.mkdir()
+    old_mark = root / ".deadid000000.writing"
+    fresh_mark = root / ".freshid00000.writing"
+    old_count = root / ".gbx-progress.deadid000000.aaaa.json"
+    fresh_count = root / ".gbx-progress.freshid00000.bbbb.json"
+    for p in (old_mark, fresh_mark, old_count, fresh_count):
+        p.write_text("")
+    for p in (old_mark, old_count):
+        _age_file(p, 25 * 3600)
+    S._clean_orphans(str(root), None, {}, sorted(os.listdir(root)))
+    assert not old_mark.exists() and not old_count.exists()
+    assert fresh_mark.exists() and fresh_count.exists()
 
 
 def test_no_mark_of_a_write_stays_after_it_ends(tmp_path):
@@ -1434,3 +1668,23 @@ def test_no_mark_of_a_write_stays_after_it_ends(tmp_path):
     bad = _whole(tmp_path / "t")
     bad.abort([bad.write(iter(steps([0])))])
     assert not [n for n in os.listdir(tmp_path / "t") if n.endswith(S._WRITING)]
+
+
+def test_a_writer_that_cannot_be_made_leaves_no_mark_and_no_marker(tmp_path):
+    """``__init__`` raises after the mark was made (the task cannot name a step it holds): nothing stays behind."""
+    root = tmp_path / "s"
+    with pytest.raises(ValueError, match="Fix"):
+        _pm_writer(root, stepsWhole="true")  # no period, no timeUnit
+    assert os.listdir(root) == []
+
+
+def test_a_mark_is_a_file_any_process_can_remove(tmp_path):
+    """``commit`` and ``abort`` run in another process than ``__init__``: the mark is a file, nothing in memory."""
+    import pickle
+
+    root = tmp_path / "s"
+    w = _whole(root)
+    copy = pickle.loads(pickle.dumps(w))  # the copy commit gets
+    assert [n for n in os.listdir(root) if n.endswith(S._WRITING)]
+    copy.commit([copy.write(iter(steps([0])))])
+    assert not [n for n in os.listdir(root) if n.endswith(S._WRITING)]

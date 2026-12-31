@@ -36,7 +36,7 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
-from typing import Any, Callable, Iterable, Iterator, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, Optional, Tuple
 
 __all__ = [
     "step",
@@ -533,43 +533,37 @@ TASK_PROGRESS = ".gbx-progress."  # ``.gbx-progress.{write id}.{task tag}.json``
 
 
 class TaskProgress:
-    """The count of the steps one task has finished, kept in a small file of its own under the series root: a status adds
-    the files up, so the line shows the steps whose archives are whole (a name in the listing may be a file still being
-    written) and costs no ``stat`` of the archives. The file is rewritten at most every ``every`` seconds and at the end.
+    """The steps one task has finished, kept in a small file of its own under the series root: a status adds the files up,
+    so the line shows the steps whose archives are whole (a name in the listing may be a file still being written) and
+    costs no ``stat`` of the archives. The file names each step (token and bytes), so a step two attempts of a task both
+    wrote (a retry, a speculative copy) counts once. It is rewritten at most every ``every`` seconds and at the end.
     """
 
     def __init__(self, root: str, write: str, tag: str, every: float = 2.0) -> None:
         self._path = os.path.join(root, f"{TASK_PROGRESS}{write}.{tag}.json")
         self._every = every
         self._lock = threading.Lock()
-        self.done = 0
-        self.size = 0
-        self.first: Optional[float] = None
+        self.steps: Dict[str, int] = {}
         self._at = 0.0
 
-    def step_done(self, nbytes: int) -> None:
-        """One more step is whole on the Volume, ``nbytes`` long."""
+    def step_done(self, token: str, nbytes: int) -> None:
+        """The step ``token`` is whole on the Volume, ``nbytes`` long."""
         with self._lock:
             now = time.time()
-            self.done += 1
-            self.size += int(nbytes)
-            if self.first is None:
-                self.first = now
+            self.steps[token] = int(nbytes)
             if now - self._at >= self._every:
                 self._write(now)
 
     def close(self) -> None:
         with self._lock:
-            if self.done:
+            if self.steps:
                 self._write(time.time())
 
     def _write(self, now: float) -> None:
         self._at = now
         try:
             with open(self._path, "w") as fh:
-                json.dump(
-                    {"done": self.done, "bytes": self.size, "first": self.first}, fh
-                )
+                json.dump({"steps": self.steps}, fh)
         except OSError:  # a count is a courtesy: never stop the write
             pass
 
@@ -627,6 +621,9 @@ class _StepCount:
         self.unmeasured: set = set()  # names counted by the time they were listed
         self.held: Optional[set] = None
         self.counts: dict = {}  # task count file -> its last count that read
+        self.mark: Optional[Tuple[float, int]] = (
+            None  # (clock, steps) at the first count: the rate starts here
+        )
 
     def _new_names(self, rec: dict, pm: bool, clock: float) -> list:
         try:
@@ -666,10 +663,9 @@ class _StepCount:
                 self.seen[name] = (size, mtime)
                 del self.listed[name]
 
-    def _tasks(
-        self, write: Optional[str]
-    ) -> Optional[Tuple[int, int, Optional[float]]]:
-        """``(steps, bytes, first)`` summed over the task counts of ``write``, or None when no task has written one."""
+    def _tasks(self, write: Optional[str]) -> Optional[Tuple[int, int]]:
+        """``(steps, bytes)`` over the task counts of ``write`` (a step two attempts wrote counts once), or None when no
+        task has written one."""
         if not write:
             return None
         prefix = f"{TASK_PROGRESS}{write}."
@@ -696,13 +692,12 @@ class _StepCount:
             for name, doc in pool.map(read, files):
                 if isinstance(doc, dict):
                     self.counts[name] = doc
-        docs = [self.counts[n] for n in files if n in self.counts]
-        firsts = [d["first"] for d in docs if d.get("first")]
-        return (
-            sum(int(d.get("done", 0)) for d in docs),
-            sum(int(d.get("bytes", 0)) for d in docs),
-            min(firsts) if firsts else None,
-        )
+        steps: Dict[str, int] = {}
+        for n in files:
+            doc = self.counts.get(n)
+            if doc is not None:
+                steps.update(doc.get("steps") or {})
+        return len(steps), sum(int(v) for v in steps.values())
 
     def text(self, rec: dict) -> str:
         total = int(rec["total"])
@@ -712,25 +707,35 @@ class _StepCount:
         if (
             tasks is not None
         ):  # the tasks count their finished steps: exact, and no stat
-            done, nbytes, first = tasks
+            done, nbytes = tasks
             size = _size(nbytes)
-            window = clock - first if first else 0.0
         else:
-            done, size, window = self._from_listing(rec, phase, clock)
+            done, size = self._from_listing(rec, phase, clock)
         if done == 0:
             return f"0 of {total:,} steps written yet ({phase})"
+        if self.mark is None:
+            self.mark = (
+                clock,
+                done,
+            )  # where the rate starts: both numbers are this process's
         text = f"{done:,} of {total:,} steps written"
         if size:
             text += f", {size}"
-        # a rate from a few steps in a few seconds is a guess: no time left until there are enough of both
-        if done >= ETA_MIN_STEPS and window >= ETA_MIN_SECONDS and done < total:
-            text += f", ~{_approx((total - done) * window / done)} left"
+        # a rate from a few steps in a few seconds is a guess: no time left until there are enough of both. The rate is
+        # the steps counted since this status first saw a count, over the time of this process's own clock since then.
+        c0, d0 = self.mark
+        if (
+            done - d0 >= ETA_MIN_STEPS
+            and clock - c0 >= ETA_MIN_SECONDS
+            and done < total
+        ):
+            text += f", ~{_approx((total - done) * (clock - c0) / (done - d0))} left"
         if phase == PHASE_ROOT:
             text += f", {phase}"
         return text
 
     def _from_listing(self, rec: dict, phase: str, clock: float):
-        """``(steps, bytes text, seconds since the first)`` from the listing of the root, for a write whose tasks keep no
+        """``(steps, bytes text)`` from the listing of the root, for a write whose tasks keep no
         count. A name is a step when its file has not changed for a few seconds, which needs a ``stat``; a call
         measures ``STAT_PER_CALL`` of them, and the other new names count by name (a driver writes a few at a time, so
         few of them are still being written). The bytes are then an estimate and read ``about``.
@@ -749,5 +754,4 @@ class _StepCount:
         if pm and self.seen:
             mean = sum(v[0] for v in self.seen.values()) / len(self.seen)
             size = f"{'about ' if self.unmeasured else ''}{_size(int(mean * done))}"
-        window = clock - min(v[1] for v in self.seen.values()) if self.seen else 0.0
-        return done, size, window
+        return done, size

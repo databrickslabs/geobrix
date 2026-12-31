@@ -27,6 +27,7 @@ import os
 import re
 import shutil
 import time
+import uuid
 import zlib
 from dataclasses import dataclass, field
 from typing import Dict, Iterator, List, Optional
@@ -568,12 +569,21 @@ class XyzSeriesWriter(DataSourceWriter):
                 time_format=time_format,
                 scheme=self.scheme,
             )
-        # internal: how many steps a tile-table export writes, for the status line of a long export
-        total = opts.get("steptotal")
-        if total and str(total).isdigit():
-            from databricks.labs.gbx import progress
+        self.write_id = uuid.uuid4().hex[
+            :12
+        ]  # in the marker of every step this write completes
+        S.mark_write(self.root, self.write_id)
+        try:
+            # internal: how many steps a tile-table export writes, for the status line of a long export
+            total = opts.get("steptotal")
+            if total and str(total).isdigit():
+                from databricks.labs.gbx import progress
 
-            progress.export_started(self.root, int(total), "folder")
+                progress.export_started(self.root, int(total), "folder")
+        except BaseException:  # a write that never began leaves no mark
+            S.unmark_write(self.root, self.write_id)
+            S.end_unfinished(self.root)
+            raise
 
     def write(self, iterator: Iterator) -> WriterCommitMessage:
         from databricks.labs.gbx.ds._series_rows import row_value
@@ -771,6 +781,14 @@ class XyzSeriesWriter(DataSourceWriter):
         return merged
 
     def commit(self, messages: List[Optional[WriterCommitMessage]]) -> None:
+        from databricks.labs.gbx.tiles import _series as S
+
+        try:
+            self._commit(messages)
+        finally:
+            S.unmark_write(self.root, self.write_id)
+
+    def _commit(self, messages: List[Optional[WriterCommitMessage]]) -> None:
         from databricks.labs.gbx import __version__
         from databricks.labs.gbx.tiles import _contract as C
         from databricks.labs.gbx.tiles import _series as S
@@ -803,16 +821,28 @@ class XyzSeriesWriter(DataSourceWriter):
             return
         self.s.ext = self.s.ext or ext
 
+        recorded = (S.read_marker(self.root) or {}).get("steps", {})
+
         def complete(item):
             tok, rec = item
             step_dir = os.path.join(self.root, tok)
             # re-read: a concurrent writer may have completed this step since a task looked
-            if (
-                rec["complete"]
-                or not rec["paths"]
-                or S.folder_step(step_dir) is not None
+            have = S.folder_step(step_dir)
+            if not rec["paths"] or (
+                have is not None
+                and (tok in recorded or have.get("write") == self.write_id)
             ):
                 return None
+            if have is not None:
+                # complete, and no record names it: a write that failed or was killed after its step markers, or a
+                # concurrent one. The tiles are the same bytes (a task refuses others), so this write takes the step.
+                path = os.path.join(step_dir, MARKER)
+                with open(path) as fh:
+                    marker = json.load(fh)
+                marker["write"] = self.write_id
+                with open(path, "w") as fh:
+                    json.dump(marker, fh)
+                return tok, S.folder_step(step_dir)
             rows = [
                 {"z": z, "xmin": r[0], "xmax": r[1], "ymin": r[2], "ymax": r[3]}
                 for z, r in rec["rects"].items()
@@ -822,6 +852,7 @@ class XyzSeriesWriter(DataSourceWriter):
                 "tile_type": rec["tile_type"], "minzoom": min(rec["rects"]), "maxzoom": max(rec["rects"]),
                 "tiles": len(rec["paths"]), "bounds": list(C.leaf_bounds(rows)),
                 "gbx:time": {"value": rec["value"], "token": tok, "period": self.s.period},
+                "write": self.write_id,  # which write completed it: only that write publishes it from outside the record
             }  # fmt: skip
             # the step's own TileJSON first, the marker last: the marker is the commit point of the step
             with open(os.path.join(step_dir, "tilejson.json"), "w") as fh:
@@ -844,9 +875,31 @@ class XyzSeriesWriter(DataSourceWriter):
                 touched=touched,
                 retain=self.retain,
                 catalog=self.catalog,
+                write_id=self.write_id,
             )
+        except BaseException:
+            self._remove_own_steps(list(merged))
+            raise
         finally:
             self._end_progress()
+
+    def _remove_own_steps(self, tokens: List[str]) -> None:
+        """After a failure, remove the steps among ``tokens`` that this write completed and no record names: a later write
+        must not publish what this one could not. A step the record names stays."""
+        from databricks.labs.gbx.tiles import _series as S
+
+        try:
+            recorded = (S.read_marker(self.root) or {}).get("steps", {})
+        except ValueError:
+            return
+        for tok in tokens:
+            have = S.folder_step(os.path.join(self.root, tok))
+            if (
+                have is not None
+                and have.get("write") == self.write_id
+                and tok not in recorded
+            ):
+                S._delete_steps(self.root, self.s, [tok])
 
     def _end_progress(self) -> None:
         from databricks.labs.gbx import progress
@@ -859,7 +912,9 @@ class XyzSeriesWriter(DataSourceWriter):
         from databricks.labs.gbx.tiles import _series as S
 
         self._end_progress()
-
+        self._remove_own_steps(
+            [tok for m in messages if isinstance(m, XyzSeriesCommit) for tok in m.steps]
+        )
         for m in messages:
             if isinstance(m, XyzSeriesCommit):
                 for tok, rec in m.steps.items():
@@ -871,4 +926,5 @@ class XyzSeriesWriter(DataSourceWriter):
                             os.remove(p)
                     _prune_empty_dirs(step_dir)
                     self._drop_empty_step(step_dir)
+        S.unmark_write(self.root, self.write_id)
         S.end_unfinished(self.root)

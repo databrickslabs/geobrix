@@ -12,6 +12,7 @@ directory listing); only new or touched steps are opened.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -34,7 +35,8 @@ _MARKER_READS = 4
 _MARKER_WAIT = 0.05
 _DELETING = ".deleting"
 _REPLACING = ".replacing"
-_WRITING = ".writing"  # a live PMTiles write: ``.{write id}.writing``, an empty file
+_WRITING = ".writing"  # a write that began here: ``.{write id}.writing``, an empty file (see ``mark_write``)
+_CUT = "\0cut"  # ``ignored`` value of a PMTiles file that is no complete archive (a task is writing it, or was killed)
 _OWN_FILES = set(ROOT.values()) | {MARKER, "collection.json", "items.json"}
 
 
@@ -388,6 +390,9 @@ def folder_step(path: str) -> Optional[Dict[str, Any]]:
     return {
         "value": m["gbx:time"]["value"],
         "token": m["gbx:time"].get("token"),
+        "write": m.get(
+            "write"
+        ),  # the write that completed the step (None for one that carries no stamp)
         "minzoom": m["minzoom"],
         "maxzoom": m["maxzoom"],
         "bounds": m.get("bounds"),
@@ -431,9 +436,10 @@ def list_steps(
     ``stat`` to the tokens it names: a cached step outside it is trusted by its name, so the cost of an append does not
     grow with the steps on disk. A name not in the cache is opened. ``check=None`` checks every step.
 
-    ``adopt`` (PMTiles) names the writes whose archives a name outside the cache may bring in: an archive opened there is a
-    step only when it carries the stamp of one of them, so a complete archive a failed or killed write left (or a stray
-    file) is not published. ``ignored`` collects ``{token: write}`` of those it left out. ``adopt=None`` takes every one.
+    ``adopt`` names the writes whose steps a name outside the cache may bring in: an archive or folder opened there is a
+    step only when it carries the stamp of one of them, so a complete step a failed or killed write left (or a stray) is
+    not published. ``ignored`` collects ``{token: write}`` of what it left out (``write`` is None for an unstamped one,
+    ``_CUT`` for a PMTiles file that is no complete archive). ``adopt=None`` takes every complete one.
     """
     out: Dict[str, dict] = {}
     try:
@@ -482,7 +488,12 @@ def list_steps(
         pmap(open_of, to_open) if len(to_open) > 32 else [open_of(i) for i in to_open]
     )
     for (tok, e, sig), info in zip(to_open, infos):
-        if info is None or info.get("token") not in (None, tok):
+        if info is None:
+            # no complete step yet: a file a task is still writing, or one a killed task cut short
+            if ignored is not None and tok not in cache:
+                ignored[tok] = _CUT if s.layout == "pmtiles" else None
+            continue
+        if info.get("token") not in (None, tok):
             continue  # a copy under another name is not this step
         if _foreign(s, tok, info, cache, adopt):
             if ignored is not None:
@@ -496,12 +507,7 @@ def _foreign(
     s: Settings, tok: str, info: dict, cache: Dict[str, dict], adopt: Optional[Set[str]]
 ) -> bool:
     """Whether an archive outside the record is no step this publish may bring in (see ``list_steps``)."""
-    return (
-        adopt is not None
-        and s.layout == "pmtiles"
-        and tok not in cache
-        and info.get("write") not in adopt
-    )
+    return adopt is not None and tok not in cache and info.get("write") not in adopt
 
 
 def _guards(names) -> Dict[str, List[str]]:
@@ -514,62 +520,20 @@ def _guards(names) -> Dict[str, List[str]]:
     return out
 
 
-LIVE_AGE = 300.0  # a write whose mark has not been touched for this long is gone
-_BEAT_EVERY = 60.0  # seconds between two touches of the mark of a live write
-_BEATS: Dict[Tuple[str, str], Any] = (
-    {}
-)  # (root, write id) -> the event that stops its touching
-
-
-def register_writer(root: str, write_id: str) -> None:
-    """Mark a PMTiles write as live under ``root`` (``.{write id}.writing``, an empty file the driver touches every minute
-    until the write publishes or aborts): the archives stamped with its id may be published by another write that finishes
-    first. A killed driver stops touching, and its mark goes stale."""
-    import threading
-
+def mark_write(root: str, write_id: str) -> None:
+    """Record that write ``write_id`` began at ``root`` (``.{write id}.writing``, an empty file made once and never touched).
+    It is no sign of life: it says this root has seen that write, so a stamped archive is the root's own and may be swept
+    once the write is a day old (``publish`` does it); an archive stamped with an id the root never saw is not ours to
+    remove. The write removes it when it commits or aborts."""
     os.makedirs(root, exist_ok=True)
-    path = os.path.join(root, f".{write_id}{_WRITING}")
-    open(path, "w").close()
-    stop = threading.Event()
-
-    def beat() -> None:
-        while not stop.wait(_BEAT_EVERY):
-            try:
-                os.utime(path)
-            except OSError:
-                return
-
-    threading.Thread(target=beat, name="gbx-writer-mark", daemon=True).start()
-    _BEATS[(root, write_id)] = stop
+    open(os.path.join(root, f".{write_id}{_WRITING}"), "w").close()
 
 
-def unregister_writer(root: str, write_id: str) -> None:
-    stop = _BEATS.pop((root, write_id), None)
-    if stop is not None:
-        stop.set()
+def unmark_write(root: str, write_id: str) -> None:
     try:
         os.remove(os.path.join(root, f".{write_id}{_WRITING}"))
     except FileNotFoundError:
         pass
-
-
-def live_writers(root: str, names: Optional[List[str]] = None) -> Set[str]:
-    """The write ids of the PMTiles writes registered under ``root`` whose mark was touched in the last ``LIVE_AGE``
-    seconds."""
-    try:
-        names = os.listdir(root) if names is None else names
-    except FileNotFoundError:
-        return set()
-    cutoff = time.time() - LIVE_AGE
-    out: Set[str] = set()
-    for n in names:
-        if n.startswith(".") and n.endswith(_WRITING):
-            try:
-                if os.path.getmtime(os.path.join(root, n)) >= cutoff:
-                    out.add(n[1 : -len(_WRITING)])
-            except OSError:
-                pass
-    return out
 
 
 def begin_replace(root: str, token: str, write_id: str) -> Optional[str]:
@@ -779,6 +743,63 @@ def _clean_deleting(root: str, names: Optional[List[str]] = None) -> None:
             shutil.rmtree(os.path.join(root, name), ignore_errors=True)
 
 
+def _write_catalog(root: str, s: Settings, base: Dict[str, Any]) -> None:
+    """The STAC files of the steps the record names now, written under the publish lock: a write that published since
+    ours has its steps in the record, so the catalog never lacks one, and no older catalog is written over a newer one.
+    """
+    with _publish_lock(root):
+        now = (read_marker(root) or {}).get("steps", {})
+        if now:
+            _write_stac(root, s, _root_doc(s, now, base), now)
+            return
+        for name in (
+            "collection.json",
+            "items.json",
+        ):  # no step is left: a catalog of old ones names steps that are gone
+            if os.path.exists(os.path.join(root, name)):
+                os.remove(os.path.join(root, name))
+
+
+_LOCK = ".publish.lock"
+LOCK_STALE = 120.0  # a lock this old is its holder's, gone: it is broken
+LOCK_WAIT = 300.0  # how long a publish waits for another's lock before it refuses
+
+
+@contextlib.contextmanager
+def _publish_lock(root: str):
+    """Hold ``root``'s publish lock (an exclusive create, as the archives use) around the check of the record and the
+    write of the root, so two publishes never interleave there. It is held for the writes of the marker, the root and the
+    catalog, never for a listing. A holder that was killed leaves a lock that goes stale after ``LOCK_STALE`` seconds.
+    """
+    path = os.path.join(root, _LOCK)
+    deadline = time.time() + LOCK_WAIT
+    while True:
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.close(fd)
+            break
+        except FileExistsError:
+            try:
+                if os.path.getmtime(path) < time.time() - LOCK_STALE:
+                    os.remove(path)
+                    continue
+            except OSError:  # released, or broken by another, since the create
+                continue
+            if time.time() > deadline:
+                raise _refuse(
+                    f"another write held the publish lock of {root} for {LOCK_WAIT:.0f} s",
+                    f"rerun the write; if no other write is running, remove {path}",
+                )
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+
+
 def publish(
     root: str,
     s: Settings,
@@ -823,13 +844,14 @@ def publish(
     check = {t for t, v in touched.items() if not v.get("sig")} if touched else None
     guards: Dict[str, List[str]] = {}
     ignored: Dict[str, Optional[str]] = {}
-    adopt: Optional[Set[str]] = None
+    # a step outside the record comes in only from this write: a stray, or the leftovers of a write that failed or was
+    # killed, never. A write that names no id (a rebuild from the disk) takes every complete step.
+    adopt: Optional[Set[str]] = {write_id} if write_id is not None else None
     for _ in range(attempts):
-        if write_id is not None and s.layout == "pmtiles":
-            # an archive outside the record comes in only from this write or a live one: a stray, or the leftovers of a
-            # write that failed, never; the shared record is read again, so a step another write published meanwhile stays
-            adopt = {write_id} | live_writers(root)
-            cache = {**(read_marker(root) or {}).get("steps", {}), **cache}
+        # the shared record is read again each round, so a step another write published meanwhile stays in the root
+        on_record = (read_marker(root) or {}).get("steps", {})
+        recorded = set(on_record)
+        cache = {**on_record, **cache}
         ignored = {}
         steps = list_steps(root, s, cache, check, guards, adopt, ignored)
         if not explicit:  # after the (slow) listing, just before the marker is written
@@ -843,62 +865,95 @@ def publish(
         keep = {by_value[T.micros(v)]: steps[by_value[T.micros(v)]] for v in keep_v}
         dropped = sorted(by_value[T.micros(v)] for v in drop_v)
         doc = _root_doc(s, keep, base)
-        write_json(os.path.join(root, MARKER), {
-            "writer": "gbx", "version": _version(), **asdict(s), "retain": window,
-            "metadata": base, "steps": keep,
-        })  # fmt: skip
-        write_json(os.path.join(root, ROOT[s.layout]), doc)
+        with _publish_lock(root):
+            # the record is read and written under the lock: a write that published since this round began changed it,
+            # and this round lists again with that record merged; none can publish between the check and the write
+            if set((read_marker(root) or {}).get("steps", {})) != recorded:
+                continue
+            write_json(os.path.join(root, MARKER), {
+                "writer": "gbx", "version": _version(), **asdict(s), "retain": window,
+                "metadata": base, "steps": keep,
+            })  # fmt: skip
+            write_json(os.path.join(root, ROOT[s.layout]), doc)
         cache = {**cache, **steps}
         names = os.listdir(
             root
         )  # the settle check lists the names only: no stat, no open
         if step_names(names, s) - set(ignored) == set(steps) or set(
             list_steps(
-                root, s, steps, set(), adopt
+                root, s, steps, set(), None, adopt
             )  # a name this write has not seen is opened
         ) == set(steps):
             break
     else:
         raise _refuse(
-            f"the series at {root} kept changing: another writer added steps in each of {attempts} rounds, so the root may miss one",
+            f"the series at {root} kept changing: another writer published in each of {attempts} rounds, so the root may miss one",
             "rerun the write (another writer kept changing the series); every step written so far is on disk and the rerun lists it",
         )
-    if catalog == "stac":
-        if keep:
-            _write_stac(root, s, doc, keep)
-        else:  # no step is left: a catalog of the old ones would name steps that are gone
-            for name in ("collection.json", "items.json"):
-                if os.path.exists(os.path.join(root, name)):
-                    os.remove(os.path.join(root, name))
+    if (
+        catalog == "stac"
+    ):  # once, after the root settled, from the record as it stands (see ``_write_catalog``)
+        _write_catalog(root, s, base)
     for paths in guards.values():  # every guarded step was checked above
         for g in paths:
             if _own_or_stale(g, write_id):
                 end_replace(g)
     _clean_deleting(root, names)
     _clean_stale_partials(root, names)
-    _clean_orphans(root, ignored)
+    _clean_orphans(root, s, ignored, names)
     _delete_steps(root, s, dropped)
     return doc, dropped
 
 
 ORPHAN_AGE = (
     24 * 3600
-)  # a complete archive of a write that is gone goes after this long
+)  # the leftovers of a write that began this long ago and never ended are removed
 
 
-def _clean_orphans(root: str, ignored: Dict[str, Optional[str]]) -> None:
-    """Remove the archives a write that is gone left (a stamp, no live write, not in the record) once they are a day old.
-    One with no stamp is not ours to remove."""
-    cutoff = time.time() - ORPHAN_AGE
-    for tok, write in ignored.items():
-        if write is None:
-            continue
-        path = os.path.join(root, f"{tok}.pmtiles")
+def _clean_orphans(
+    root: str, s: Settings, ignored: Dict[str, Optional[str]], names: List[str]
+) -> None:
+    """Remove what a write that is gone left under ``root``. The write left a mark here (``mark_write``) and it is a day
+    old, so its stamped steps outside the record go with it (a stamp with no mark at this root is not ours: a copy from
+    another series stays); a PMTiles file no one has touched for the stale age and that is no complete archive (a killed
+    task cut it short) goes; so do the task count files of an export a day old. A step with no stamp is never removed.
+    """
+    from databricks.labs.gbx.pyrx.core.local_temp import DEFAULT_STALE_TTL_SECONDS
+
+    now = time.time()
+
+    def age(name: str) -> float:
         try:
-            if os.path.getmtime(path) < cutoff:
-                os.remove(path)
+            return now - os.path.getmtime(os.path.join(root, name))
         except OSError:
-            pass
+            return 0.0
+
+    gone = {
+        n[1 : -len(_WRITING)]
+        for n in names
+        if n.startswith(".") and n.endswith(_WRITING) and age(n) >= ORPHAN_AGE
+    }
+    for tok, write in ignored.items():
+        if write == _CUT:
+            if age(f"{tok}.pmtiles") >= DEFAULT_STALE_TTL_SECONDS:
+                _remove_quietly(os.path.join(root, f"{tok}.pmtiles"))
+        elif write in gone:
+            try:
+                _delete_steps(root, s, [tok])
+            except OSError:
+                pass
+    for n in names:
+        if n.startswith(".") and n.endswith(_WRITING) and n[1 : -len(_WRITING)] in gone:
+            _remove_quietly(os.path.join(root, n))
+        elif n.startswith(".gbx-progress.") and age(n) >= ORPHAN_AGE:
+            _remove_quietly(os.path.join(root, n))
+
+
+def _remove_quietly(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:  # another writer removed it first
+        pass
 
 
 def begin(
@@ -974,7 +1029,9 @@ def scheme_and_compression(opts: Dict[str, str]):
 
 
 def check_writer_options(layout: str, opts: Dict[str, str], kind: str) -> str:
-    """Every refusal of a series writer that needs no data, for its lower-cased ``opts``; returns the catalog. The writers
+    """Every refusal of a series writer that needs no data (catalog, period, retain, timeUnit; scheme and tileCompression
+    of a folder; shardZoom, tileType, tileCompression, bounds of PMTiles; metadata), for its lower-cased ``opts``; returns
+    the catalog. The writers
     call it first in ``__init__`` and the exporter calls it before it removes the steps of an overwritten series, so a
     write the writer would refuse never clears anything."""
     catalog = str(opts.get("catalog") or "none").lower()
@@ -983,8 +1040,16 @@ def check_writer_options(layout: str, opts: Dict[str, str], kind: str) -> str:
             f"a series catalog is none or stac, not {catalog!r}",
             "pass catalog='stac' or leave it unset",
         )
+    from databricks.labs.gbx.ds._series_rows import metadata_option
+
     if layout == "folder":
         scheme_and_compression(opts)
+        metadata_option("xyz_gbx", opts)
+    else:
+        from databricks.labs.gbx.ds.pmtiles import check_series_options
+
+        check_series_options(opts)
+        metadata_option("pmtiles_gbx", opts)
     check_options(
         kind,
         period=opts.get("period"),

@@ -307,21 +307,30 @@ def test_size_text(n, text):
     assert P._size(n) == text
 
 
-def test_series_status_counts_new_archives_with_rate_and_eta(tmp_path, monkeypatch):
+def test_series_status_counts_new_archives_with_rate_and_eta(tmp_path):
     import os
 
     root = str(tmp_path)
     P.export_started(root, 100, "pmtiles")
     started = P.read_export(root)["started"]
-    for i in range(20):
-        p = tmp_path / f"2015{i:04d}.pmtiles"
-        p.write_bytes(b"x" * 1000)
-        os.utime(p, (started + 1 + i, started + 1 + i))
+
+    def archives(lo, hi):
+        for i in range(lo, hi):
+            p = tmp_path / f"2015{i:04d}.pmtiles"
+            p.write_bytes(b"x" * 1000)
+            os.utime(p, (started + 1, started + 1))
+
+    archives(0, 10)
     (tmp_path / "series.json").write_text("{}")  # not a step
     (tmp_path / ".x.pmtiles.partial").write_bytes(b"x")  # not a step
-    status = P.series_status(root, now=lambda: started + 24)
-    # 20 steps in the 23 s since the first archive: 80 left at 0.87 step/s = 92 s
-    assert status() == "20 of 100 steps written, 20.0 KB, ~2 min left"
+    clock = [started + 10]
+    status = P.series_status(root, now=lambda: clock[0])
+    assert status() == "10 of 100 steps written, 10.0 KB"
+    archives(10, 20)
+    clock[0] = (
+        started + 40
+    )  # ten more steps in the 30 s since the first look: 1/3 step/s, 80 left
+    assert status() == "20 of 100 steps written, 20.0 KB, ~4 min left"
 
 
 def test_series_status_before_the_first_archive(tmp_path):
@@ -591,18 +600,41 @@ def test_series_status_shows_no_time_left_before_enough_steps_and_seconds(tmp_pa
         p = tmp_path / f"2015{i:04d}.pmtiles"
         p.write_bytes(b"x" * 1000)
         os.utime(p, (started + 1, started + 1))
-    early = P.series_status(root, now=lambda: started + 8)  # 7 s since the first
-    assert early() == "10 of 100 steps written, 10.0 KB"
-    later = P.series_status(root, now=lambda: started + 40)
-    assert later().startswith("10 of 100 steps written, 10.0 KB, ~")
+    clock = [started + 8]
+    status = P.series_status(root, now=lambda: clock[0])
+    assert status() == "10 of 100 steps written, 10.0 KB"
+    for i in range(10, 14):  # four more: still under five steps since the first look
+        p = tmp_path / f"2015{i:04d}.pmtiles"
+        p.write_bytes(b"x" * 1000)
+        os.utime(p, (started + 1, started + 1))
+    clock[0] = started + 40  # plenty of seconds, too few steps
+    assert status() == "14 of 100 steps written, 14.0 KB"
+    p = tmp_path / "20150014.pmtiles"
+    p.write_bytes(b"x" * 1000)
+    os.utime(p, (started + 1, started + 1))
+    clock[0] = started + 41  # five steps and 33 s since the first look
+    assert status().startswith("15 of 100 steps written, 15.0 KB, ~")
+    clock[0] = started + 9
+    fast = P.series_status(root, now=lambda: clock[0])
+    fast()
+    p = tmp_path / "20150015.pmtiles"
+    p.write_bytes(b"x" * 1000)
+    os.utime(p, (started + 1, started + 1))
+    for i in range(16, 21):
+        (tmp_path / f"2015{i:04d}.pmtiles").write_bytes(b"x")
+    clock[0] = started + 12  # steps enough, seconds too few
+    assert ", ~" not in fast()
 
 
-def _task_count(root, write, tag, done, size, first):
+def _task_count(root, write, tag, done, size, first=None, start=0):
+    """A task's count file: ``done`` steps of ``size // done`` bytes, ``2015{n}`` from ``start`` (the task clock is not
+    in it: a status uses its own)."""
     import json
     import os
 
+    steps = {f"t{start + i:06d}": size // done for i in range(done)}
     with open(os.path.join(root, f".gbx-progress.{write}.{tag}.json"), "w") as fh:
-        json.dump({"done": done, "bytes": size, "first": first}, fh)
+        json.dump({"steps": steps}, fh)
 
 
 def test_series_status_adds_up_the_counts_of_the_tasks(tmp_path):
@@ -614,19 +646,54 @@ def test_series_status_adds_up_the_counts_of_the_tasks(tmp_path):
         3
     ):  # three archives still being written: their names are in the listing, they are not counted
         (tmp_path / f"2015{i:04d}.pmtiles").write_bytes(b"x")
-    _task_count(root, "w1", "a", 100, 4_000_000, started + 5)
-    _task_count(root, "w1", "b", 50, 2_000_000, started + 8)
+    _task_count(root, "w1", "a", 100, 4_000_000, start=0)
+    _task_count(root, "w1", "b", 50, 2_000_000, start=1000)
     _task_count(
-        root, "other", "a", 999, 9, started
+        root, "other", "a", 999, 9, start=5000
     )  # another write's count: not this export's
-    status = P.series_status(root, now=lambda: started + 45)
+    clock = [started + 5]
+    status = P.series_status(root, now=lambda: clock[0])
+    assert status() == "150 of 8,760 steps written, 6.0 MB"
+    _task_count(root, "w1", "a", 400, 16_000_000, start=0)
+    clock[0] = started + 45  # 40 s on this clock, 300 steps more
     got = status()
-    assert got.startswith(
-        "150 of 8,760 steps written, 6.0 MB, ~"
-    )  # 40 s since the first task's first step
+    assert got.startswith("450 of 8,760 steps written, 18.0 MB, ~")
     assert "about" not in got
-    _task_count(root, "w1", "a", 400, 16_000_000, started + 5)
-    assert status().startswith("450 of 8,760 steps written, 18.0 MB")
+
+
+def test_a_step_two_attempts_of_a_task_wrote_counts_once(tmp_path):
+    """A retried or speculative task has a count file of its own that names the steps of the first: a union by token."""
+    root = str(tmp_path)
+    P.export_started(root, 100, "pmtiles", P.PHASE_ARCHIVES, write="w1")
+    _task_count(root, "w1", "first", 40, 40_000, start=0)
+    _task_count(
+        root, "w1", "retry", 50, 50_000, start=0
+    )  # the same 40 steps and ten more
+    assert P.series_status(root)().startswith("50 of 100 steps written, 50.0 KB")
+
+
+def test_the_time_left_comes_from_the_clock_of_the_status_alone(tmp_path):
+    """Task nodes keep their own clocks: nothing a task writes (a time) is read for the rate."""
+    import json
+
+    root = str(tmp_path)
+    P.export_started(root, 100, "pmtiles", P.PHASE_ARCHIVES, write="w1")
+    started = P.read_export(root)["started"]
+    steps = {f"t{i:03d}": 1000 for i in range(10)}
+    path = tmp_path / ".gbx-progress.w1.a.json"
+    path.write_text(
+        json.dumps({"steps": steps, "first": started - 10_000})
+    )  # a clock hours off
+    clock = [started + 5]
+    status = P.series_status(root, now=lambda: clock[0])
+    status()
+    path.write_text(
+        json.dumps({"steps": {**steps, **{f"u{i:03d}": 1000 for i in range(20)}}})
+    )
+    clock[0] = started + 35
+    assert status().endswith(
+        "~2 min left"
+    )  # 20 steps in 30 s on this clock: 70 left at 2/3 per s = 105 s
 
 
 def test_series_status_keeps_the_last_count_of_a_file_being_rewritten(tmp_path):
@@ -647,13 +714,12 @@ def test_task_progress_writes_a_count_every_few_seconds_and_at_the_end(tmp_path)
 
     root = str(tmp_path)
     tp = P.TaskProgress(root, "w1", "a", every=3600)
-    tp.step_done(10)  # the first write is at once
-    tp.step_done(20)  # the next waits for the interval
+    tp.step_done("a", 10)  # the first write is at once
+    tp.step_done("b", 20)  # the next waits for the interval
     path = tmp_path / ".gbx-progress.w1.a.json"
-    assert json.loads(path.read_text())["done"] == 1
+    assert json.loads(path.read_text())["steps"] == {"a": 10}
     tp.close()
-    doc = json.loads(path.read_text())
-    assert (doc["done"], doc["bytes"]) == (2, 30)
+    assert json.loads(path.read_text())["steps"] == {"a": 10, "b": 20}
     P.export_finished(root)
     assert not path.exists()
 

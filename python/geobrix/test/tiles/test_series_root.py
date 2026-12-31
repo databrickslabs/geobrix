@@ -216,19 +216,19 @@ def test_concurrent_publish_loses_no_step(tmp_path, monkeypatch):
     s = settings()
     publish(tmp_path, s, dict([archive(tmp_path, H[0], s)]))
     a = dict([archive(tmp_path, H[1], s)])
-    real = S.write_json
+    real = S.list_steps
     state = {"armed": True}
 
-    def interleaved(path, doc):
-        # B completes its step and publishes in full between A's listing and A's root write
-        if state["armed"] and path.endswith(os.sep + "series.json"):
+    def interleaved(*args, **kw):
+        # B completes its step and publishes in full while A lists the root: A's record check then sees a change
+        if state["armed"]:
             state["armed"] = False
             S.publish(
                 str(tmp_path), s, base=BASE, touched=dict([archive(tmp_path, H[2], s)])
             )
-        real(path, doc)
+        return real(*args, **kw)
 
-    monkeypatch.setattr(S, "write_json", interleaved)
+    monkeypatch.setattr(S, "list_steps", interleaved)
     publish(tmp_path, s, a)
     assert json.load(open(tmp_path / "series.json"))["time"]["tokens"] == [
         "20260601T00Z", "20260601T01Z", "20260601T02Z",
@@ -440,18 +440,18 @@ def test_a_retain_set_meanwhile_is_not_overwritten(tmp_path, monkeypatch):
     s = settings()
     publish(tmp_path, s, dict(archive(tmp_path, v, s) for v in H[:5]))
     a = dict([archive(tmp_path, H[5], s)])
-    real = S.write_json
+    real = S.list_steps
     state = {"armed": True}
 
-    def interleaved(path, doc):
-        if state["armed"] and path.endswith(os.sep + "series.json"):
+    def interleaved(*args, **kw):
+        if state["armed"]:
             state["armed"] = False
             S.publish(
                 str(tmp_path), s, base=BASE, touched={}, retain=2
             )  # B sets the window
-        real(path, doc)
+        return real(*args, **kw)
 
-    monkeypatch.setattr(S, "write_json", interleaved)
+    monkeypatch.setattr(S, "list_steps", interleaved)
     doc, _ = publish(tmp_path, s, a)  # A names no window: it keeps B's
     assert doc["time"]["tokens"] == ["20260601T04Z", "20260601T05Z"]
     assert json.load(open(tmp_path / S.MARKER))["retain"] == 2
@@ -465,20 +465,20 @@ def test_stac_is_written_once_after_the_root_settles(tmp_path, monkeypatch):
     s = settings()
     publish(tmp_path, s, dict([archive(tmp_path, H[0], s)]), catalog="stac")
     a = dict([archive(tmp_path, H[1], s)])
-    real = S.write_json
+    real = S.step_names
     state = {"armed": True}
     calls = []
 
-    def interleaved(path, doc):
-        if state["armed"] and path.endswith(os.sep + "series.json"):
+    def interleaved(names, st):
+        if state["armed"]:  # after A wrote its record, before its settle check
             state["armed"] = False
             S.publish(
                 str(tmp_path), s, base=BASE, touched=dict([archive(tmp_path, H[2], s)])
             )
-        real(path, doc)
+        return real(names, st)
 
     real_stac = S._write_stac
-    monkeypatch.setattr(S, "write_json", interleaved)
+    monkeypatch.setattr(S, "step_names", interleaved)
     monkeypatch.setattr(S, "_write_stac", lambda *x: calls.append(1) or real_stac(*x))
     publish(tmp_path, s, a, catalog="stac")  # two rounds: the second sees B's step
     assert len(calls) == 1

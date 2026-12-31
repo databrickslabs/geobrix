@@ -111,6 +111,35 @@ def _tile_options(opts: Dict[str, str]):
     )
 
 
+def _series_bounds(opts: Dict[str, str]):
+    """The ``bounds`` option of a series writer (a JSON list of four numbers) as a tuple, or None when unset."""
+    if not opts.get("bounds"):
+        return None
+    try:
+        out = tuple(float(v) for v in json.loads(opts["bounds"]))
+    except (ValueError, TypeError) as exc:
+        raise ValueError(
+            f"pmtiles_gbx: bounds is not a JSON list of four numbers ({type(exc).__name__}). Fix: pass [west, south, east, north]"
+        ) from exc
+    if len(out) != 4:
+        raise ValueError(
+            f"pmtiles_gbx: bounds has {len(out)} values, not four. Fix: pass [west, south, east, north]"
+        )
+    return out
+
+
+def check_series_options(opts: Dict[str, str]) -> None:
+    """The refusals of a PMTiles series writer that need no data (shardZoom, tileType, tileCompression, bounds), for its
+    lower-cased options: ``S.check_writer_options`` runs it, so an overwrite is refused before it clears a step.
+    """
+    if str(opts.get("shardzoom", "0")) != "0":
+        raise ValueError(
+            "pmtiles_gbx: a series writes one archive per step, so shardZoom must be 0. Fix: leave shardZoom unset"
+        )
+    _tile_options(opts)
+    _series_bounds(opts)
+
+
 def _refuse_geojson(sample: bytes) -> None:
     """PMTiles has no GeoJSON tile type: a GeoJSON payload (gzip looked through) is refused with a Fix."""
     try:
@@ -455,7 +484,7 @@ class _TaskTiles:
 def _counted(counter, got: dict) -> dict:
     """Count a finished step for the status of the export (``counter`` is None when the tasks keep no count)."""
     if counter is not None:
-        counter.step_done((got.get("sig") or [0])[0])
+        counter.step_done(got["token"], (got.get("sig") or [0])[0])
     return got
 
 
@@ -533,10 +562,6 @@ class PMTilesSeriesWriter(DataSourceWriter):
         opts = {k.lower(): v for k, v in options.items()}
         self.time_col = opts["timecol"]
         self.idx, self.kind = series_columns("pmtiles_gbx", schema, self.time_col)
-        if str(opts.get("shardzoom", "0")) != "0":
-            raise ValueError(
-                "pmtiles_gbx: a series writes one archive per step, so shardZoom must be 0. Fix: leave shardZoom unset"
-            )
         self.root = to_local_path(path).rstrip("/")
         self.period = opts.get("period")  # declared by the user; never an inferred one
         # internal: the token unit of a tile-table export (its regular period when none was declared), see settings_for
@@ -546,11 +571,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
         self.retain = opts.get("retain")
         self.catalog = S.check_writer_options("pmtiles", opts, self.kind)
         self.metadata = metadata_option("pmtiles_gbx", opts)
-        self.bounds = (
-            tuple(float(v) for v in json.loads(opts["bounds"]))
-            if opts.get("bounds")
-            else None
-        )
+        self.bounds = _series_bounds(opts)
         self.tile_type_override, self.compression = _tile_options(opts)
         self.grid = SlippyGrid()
         if (
@@ -572,28 +593,33 @@ class PMTilesSeriesWriter(DataSourceWriter):
                 period=self.period,
                 time_format=self.time_format,
             )
-        S.register_writer(self.root, self.write_id)
-        self.scratch_dir = _scratch.new_scratch_dir(self.root)
-        _scratch.gc_stale_scratch(self.root)
-        # internal: the export cut its frame by step, so each task holds all the tiles of the steps it holds and writes
-        # their archives itself; the driver only publishes the root
-        self.whole = str(opts.get("stepswhole", "")).lower() == "true"
-        if self.whole and self.period is None and self.unit is None:
-            raise ValueError(
-                "pmtiles_gbx: a task cannot name a step it holds alone without the series unit. Fix: pass period or timeUnit"
-            )
-        # internal: how many steps a tile-table export writes, for the status line of a long export
-        total = opts.get("steptotal")
-        if total and str(total).isdigit():
-            from databricks.labs.gbx import progress
+        S.mark_write(self.root, self.write_id)
+        try:
+            self.scratch_dir = _scratch.new_scratch_dir(self.root)
+            _scratch.gc_stale_scratch(self.root)
+            # internal: the export cut its frame by step, so each task holds all the tiles of the steps it holds and writes
+            # their archives itself; the driver only publishes the root
+            self.whole = str(opts.get("stepswhole", "")).lower() == "true"
+            if self.whole and self.period is None and self.unit is None:
+                raise ValueError(
+                    "pmtiles_gbx: a task cannot name a step it holds alone without the series unit. Fix: pass period or timeUnit"
+                )
+            # internal: how many steps a tile-table export writes, for the status line of a long export
+            total = opts.get("steptotal")
+            if total and str(total).isdigit():
+                from databricks.labs.gbx import progress
 
-            progress.export_started(
-                self.root,
-                int(total),
-                "pmtiles",
-                progress.PHASE_ARCHIVES if self.whole else progress.PHASE_GATHERING,
-                write=self.write_id if self.whole else None,
-            )
+                progress.export_started(
+                    self.root,
+                    int(total),
+                    "pmtiles",
+                    progress.PHASE_ARCHIVES if self.whole else progress.PHASE_GATHERING,
+                    write=self.write_id if self.whole else None,
+                )
+        except BaseException:  # a write that never began leaves no mark
+            S.unmark_write(self.root, self.write_id)
+            S.end_unfinished(self.root)
+            raise
 
     def write(self, iterator: Iterator) -> WriterCommitMessage:
         from pmtiles.tile import zxy_to_tileid
@@ -733,7 +759,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
         finally:
             _scratch.remove_scratch_dir(self.scratch_dir)
             self._end_progress()
-            S.unregister_writer(self.root, self.write_id)
+            S.unmark_write(self.root, self.write_id)
             if not published:
                 S.end_unfinished(self.root)
 
@@ -839,7 +865,7 @@ class PMTilesSeriesWriter(DataSourceWriter):
                     "value": T.iso(values[k]),
                     "token": tok,
                     "period": period,
-                    "write": self.write_id,  # which write made it: only that write (or a live one) may publish it
+                    "write": self.write_id,  # which write made it: only that write may publish it from outside the record
                 },
             }
             info = build_header_info(
@@ -1034,5 +1060,5 @@ class PMTilesSeriesWriter(DataSourceWriter):
         self._end_progress()
         self._clean_partials(messages)
         self._remove_own_steps()
-        S.unregister_writer(self.root, self.write_id)
+        S.unmark_write(self.root, self.write_id)
         S.end_unfinished(self.root)

@@ -722,3 +722,39 @@ def test_a_refusal_the_writer_makes_leaves_the_old_series_whole(
     with pytest.raises(Exception, match="Fix"):
         export(spark, hourly_declared, root, time="all", mode="overwrite", **bad)
     assert tree() == before
+
+
+@pytest.mark.parametrize(
+    "layout,bad",
+    [
+        ("pmtiles", {"tileType": "bogus"}),
+        ("pmtiles", {"tileCompression": "bogus"}),
+        ("pmtiles", {"metadata": "not json"}),
+        ("pmtiles", {"metadata": "[1]"}),
+        ("pmtiles", {"bounds": "[1, 2]"}),
+        ("pmtiles", {"bounds": "nope"}),
+        ("pmtiles", {"shardZoom": "3"}),
+        ("folder", {"metadata": "not json"}),
+        ("folder", {"scheme": "bogus"}),
+    ],
+)
+def test_every_refusal_of_the_writer_comes_before_the_clear(
+    spark, hourly_declared, tmp_path, monkeypatch, layout, bad
+):
+    """The values a table's properties hand the writer (tile type, compression, bounds, metadata, shard zoom) are checked
+    by the same function before the cluster removes a step; the exporter's own options never reach them.
+    """
+    from databricks.labs.gbx.tiles import _pmtiles as PM
+
+    export = tf.gbx_tiles_to_pmtiles if layout == "pmtiles" else tf.gbx_tiles_to_folder
+    root = str(tmp_path / "s")
+    export(spark, hourly_declared, root, time="all", mode="overwrite")
+
+    def tree():
+        return sorted(os.path.join(d, f) for d, _, fs in os.walk(root) for f in fs)
+
+    before = tree()
+    monkeypatch.setattr(PM, "_PARALLEL_CLEAR_MIN", 3)
+    with pytest.raises(ValueError, match="Fix"):
+        PM._clear_old_steps(spark, root, layout, bad, "utc")
+    assert tree() == before

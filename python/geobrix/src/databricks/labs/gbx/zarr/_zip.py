@@ -267,13 +267,14 @@ def write_zip(
     a stream it passed; on an error nothing is cleaned up here.
 
     ``timings``, when a dict, gets ``read_wait_s`` (the writer blocked on a pool read: the time the reads are
-    the limit) and ``write_s`` (inside the zip write, which for a streamed object includes waiting for its next
-    part), so a slow export can be told apart by phase. The in-flight entries are at least ``MIN_AHEAD``
+    the limit), ``write_s`` (inside the zip write, which for a streamed object includes waiting for its next
+    part) and ``close_s`` (finishing the zip: the central directory, the flush and the pool shutdown), so a slow
+    export can be told apart by phase. The in-flight entries are at least ``MIN_AHEAD``
     unless the byte gate holds fewer: on a small budget a few large entries fill it.
     """
     if isinstance(to, (str, os.PathLike)):
         with open(to, "xb") as f:
-            return write_zip(f, entries, threads=threads)
+            return write_zip(f, entries, threads=threads, timings=timings)
     if getattr(to, "seekable", lambda: False)():
         to = _Sequential(to)
     n = size = 0
@@ -337,6 +338,7 @@ def write_zip(
                     size += _put(z, name, _overlapped(reader.parts(), streamer), True)
                     write_s += time.perf_counter() - t0
                 n += 1
+            t_loop_end = time.perf_counter()
         except BaseException:
             gate.close()  # a task waiting for room must not outlive the write
             for _, _, fut in ahead:
@@ -344,5 +346,9 @@ def write_zip(
                     fut.cancel()
             raise
     if timings is not None:
-        timings.update(read_wait_s=round(wait_s, 3), write_s=round(write_s, 3))
+        timings.update(
+            read_wait_s=round(wait_s, 3),
+            write_s=round(write_s, 3),
+            close_s=round(time.perf_counter() - t_loop_end, 3),
+        )
     return n, size

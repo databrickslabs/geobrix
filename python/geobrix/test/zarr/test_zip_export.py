@@ -688,3 +688,113 @@ def test_a_table_zip_has_the_same_bytes_on_one_thread_and_many(
         gbx_zarr_export(spark_delta, table, str(out), method="zip")
         outs[threads] = out.read_bytes()
     assert outs[1] == outs[32]
+
+
+def test_write_zip_to_a_path_fills_the_timings(tmp_path):
+    t = {}
+    _zip.write_zip(
+        str(tmp_path / "t.zip"),
+        [("a", lambda: b"1"), ("b", _zip.Streamed(1, lambda: iter([b"2"])))],
+        timings=t,
+    )
+    assert {"read_wait_s", "write_s", "close_s"} <= set(t) and all(
+        v >= 0 for v in t.values()
+    )
+
+
+def test_an_entry_is_freed_before_the_gate_releases_its_bytes(monkeypatch):
+    """R2: once an entry is written and its bytes are released to the gate, nothing holds them (the Future is dropped)."""
+    import weakref
+
+    class Payload(bytearray):
+        pass
+
+    refs, alive_at_release = [], []
+
+    def make(i):
+        def read():
+            b = Payload(b"x" * 64)
+            refs.append(weakref.ref(b))
+            return b
+
+        return (f"k/{i}", _zip.Sized(64, read))
+
+    real = _zip._ByteGate.release
+
+    def release(self, n):
+        alive_at_release.append(sum(r() is not None for r in refs))
+        real(self, n)
+
+    monkeypatch.setattr(_zip._ByteGate, "release", release)
+    # serial, so that "alive" counts only the entry being released and those read ahead (none are before it)
+    _zip.write_zip(NoSeek(io.BytesIO()), [make(i) for i in range(12)], threads=1)
+    assert len(alive_at_release) == 12
+    # the k-th release (k = 1..12) happens with its entry gone: at most the entries after it are still alive
+    for k, alive in enumerate(alive_at_release, start=1):
+        assert alive <= len(refs) - k, (k, alive, len(refs))
+
+
+def test_a_table_entry_that_joins_its_parts_counts_twice_in_the_gate(
+    spark_delta, drop, tmp_path, monkeypatch
+):
+    from test.zarr.test_export import _scenario
+
+    from databricks.labs.gbx.zarr import _export
+
+    monkeypatch.setattr(_zip, "INLINE", 1 << 30)  # every shard is a joined, Sized entry
+    table, _ = _scenario(spark_delta, drop, tmp_path, "managed")
+    props, src = _export._open_version(spark_delta, table, None)
+    units = _export._version_units(spark_delta, table, props, src)
+    sizes = {_export._entry_name(u["array"], u["key"]): u["size"] for u in units}
+    stores = []
+    try:
+        entries = _export._table_entries(src, units, stores)
+    finally:
+        for st in stores:
+            st.close()
+    sized = [(n, r) for n, r in entries if isinstance(r, _zip.Sized)]
+    assert sized and _export._JOIN_FACTOR == 2
+    assert all(r.size == _export._JOIN_FACTOR * sizes[n] for n, r in sized)
+
+
+def test_the_export_logs_its_phases_and_returns_them(spark_delta, tmp_path, caplog):
+    import logging
+
+    pyr = str(tmp_path / "p.zarr")
+    gbx_zarr_pyramid(
+        spark_delta,
+        str(H.era5_box_store(tmp_path / "s.zarr", hours=1)),
+        pyr,
+        tms="native",
+    )
+    with caplog.at_level(logging.INFO, logger="databricks.labs.gbx.zarr._export"):
+        got = gbx_zarr_export(spark_delta, pyr, str(tmp_path / "o.zip"), method="zip")
+    assert {"open_s", "list_s", "read_wait_s", "write_s", "close_s", "total_s"} <= set(
+        got["seconds"]
+    )
+    line = [r.getMessage() for r in caplog.records if "zip export" in r.getMessage()]
+    assert line and all(
+        w in line[0] for w in ("open", "list", "read wait", "write", "close", "total")
+    )
+
+
+def test_a_store_folder_that_cannot_be_read_fails_the_export_with_a_fix(
+    tmp_path, monkeypatch
+):
+    """A snapshot that silently lacked a folder of chunks would be worse than no snapshot."""
+    from databricks.labs.gbx.ds import _listing
+    from databricks.labs.gbx.zarr import _export
+    from databricks.labs.gbx.zarr.errors import ZarrError
+
+    root = H.era5_box_store(tmp_path / "s.zarr", hours=1)
+    real = os.scandir
+
+    def scandir(path):
+        if os.path.basename(path) == "mean_sea_level_pressure":
+            raise PermissionError(13, "denied", path)
+        return real(path)
+
+    monkeypatch.setattr(_listing.os, "scandir", scandir)
+    with pytest.raises(ZarrError, match="could not be listed") as e:
+        list(_export._plain_entries(str(root)))
+    assert "Fix:" in str(e.value) and e.value.fix

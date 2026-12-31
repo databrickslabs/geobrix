@@ -531,24 +531,67 @@ def test_a_parallel_listing_equals_the_serial_walk(deep, threads):
 
 
 def test_a_parallel_listing_reads_directories_at_the_same_time(deep, monkeypatch):
-    """Four directory reads in flight at once: a barrier that only opens when they are, no clock."""
+    """Every first-level folder is read while all the others are: a barrier with one party for each of them opens
+    only if they are in flight together, so a serial walk times out. No count, no clock, no race.
+    """
     import threading
 
-    gate = threading.Barrier(4, timeout=10)
+    root = str(deep)
+    first_level = [p for p in os.listdir(root) if os.path.isdir(os.path.join(root, p))]
+    expected = _listing.list_files(
+        root
+    )  # before the patch: the serial walk also reads through os.scandir
+    gate = threading.Barrier(len(first_level), timeout=10)
     real = os.scandir
-    first = []
 
     def scandir(path):
-        if (
-            path != str(deep) and len(first) < 4
-        ):  # the first four reads below the root meet; the rest go through
-            first.append(path)
+        if os.path.dirname(path) == root:
             gate.wait()
         return real(path)
 
     monkeypatch.setattr(_listing.os, "scandir", scandir)
-    got = _listing.list_files(str(deep), threads=16)
-    assert len(got) == len(_listing.list_files(str(deep))) and len(first) == 4
+    got = _listing.list_files(root, threads=16)
+    assert len(first_level) == 6 and got == expected
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"threads": 1},
+        {"threads": 8},
+        {"threads": 1, "recursive": False},
+        {"threads": 8, "recursive": False},
+    ],
+)
+def test_skip_is_honoured_in_every_branch(deep, kw):
+    """``skip`` leaves out the names it accepts and folders it accepts are never entered, serial, parallel or flat."""
+    dot = lambda name: name.startswith(".")  # noqa: E731
+    got = _listing.list_files(str(deep), skip=dot, raise_on_empty=False, **kw)
+    names = {os.path.relpath(p, str(deep)) for p in got}
+    assert ".hid/x" not in names and "d0/.dot" not in names
+    if kw.get("recursive", True):
+        assert got == _walk_listing(str(deep), dot) and "_us" in names
+    else:
+        assert names == {
+            "_us"
+        }  # the one file at the top, the underscore name kept: skip replaces skip_hidden
+
+
+def test_an_unreadable_folder_raises_at_once_and_is_not_retried(deep, monkeypatch):
+    """The parallel walk raises where ``os.walk`` skipped the folder, and a permission error is not retried."""
+    calls = []
+    real = os.scandir
+
+    def scandir(path):
+        if path.endswith(os.path.join("d1", "e2")):
+            calls.append(path)
+            raise PermissionError(13, "denied", path)
+        return real(path)
+
+    monkeypatch.setattr(_listing.os, "scandir", scandir)
+    with pytest.raises(PermissionError):
+        _listing.list_files(str(deep), threads=8)
+    assert len(calls) == 1  # tried once: a retry would have waited 22 s
 
 
 def test_a_missing_folder_lists_nothing_in_parallel(tmp_path):

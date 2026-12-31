@@ -793,13 +793,21 @@ def _plain_entries(root: str, timings: dict | None = None):
     from databricks.labs.gbx.zarr import _zip
 
     t0 = time.perf_counter()
-    found = list_files(
-        root,
-        recursive=True,
-        raise_on_empty=False,
-        skip=lambda name: name.startswith("."),
-        threads=_zip.READ_THREADS,
-    )
+    try:
+        found = list_files(
+            root,
+            recursive=True,
+            raise_on_empty=False,
+            skip=lambda name: name.startswith("."),
+            threads=_zip.READ_THREADS,
+        )
+    except OSError as exc:
+        raise ZarrError(
+            f"the store {root} could not be listed completely ({type(exc).__name__}: {exc}); a snapshot "
+            "made without one of its folders would silently lack chunks",
+            fix="make sure every folder of the store is readable and that nothing removes or renames "
+            "one while the export runs, then export again to a new path",
+        ) from exc
     keys = sorted(
         os.path.relpath(f, root).replace(os.sep, "/")
         for f in found
@@ -904,7 +912,7 @@ def _zip_export(spark, source: str, to: str, path: str, version_as_of, geozarr) 
             store.close()
     timings["total_s"] = round(time.perf_counter() - t_start, 3)
     _LOG.info(
-        "zip export %s: %d entries, %d bytes; open %.2fs, list %.2fs, read wait %.2fs, write %.2fs, total %.2fs",
+        "zip export %s: %d entries, %d bytes; open %.2fs, list %.2fs, read wait %.2fs, write %.2fs, close %.2fs, total %.2fs",
         to,
         entries_n,
         size,
@@ -912,6 +920,7 @@ def _zip_export(spark, source: str, to: str, path: str, version_as_of, geozarr) 
         timings.get("list_s", 0.0),
         timings.get("read_wait_s", 0.0),
         timings.get("write_s", 0.0),
+        timings.get("close_s", 0.0),
         timings["total_s"],
     )
     return {"path": to, "entries": entries_n, "bytes": size, "seconds": timings}
@@ -1025,7 +1034,7 @@ def gbx_zarr_export(
     consolidated metadata in the root ``zarr.json``, which is the last entry. ``zarr.storage.ZipStore`` opens
     the file, and GDAL opens it as ``ZARR:"/vsizip/<to>"``, in place; a snapshot of one file is a single value
     to share, to keep as a row of a ``FILE`` table or to put on a Volume. It returns
-    ``{"path": to, "entries": n, "bytes": b, "seconds": {...}}`` (``bytes`` is the content, before the zip's own headers; ``seconds`` has ``open_s``, ``list_s``, ``read_wait_s``, ``write_s`` and ``total_s``, also logged at INFO).
+    ``{"path": to, "entries": n, "bytes": b, "seconds": {...}}`` (``bytes`` is the content, before the zip's own headers; ``seconds`` has ``open_s``, ``list_s``, ``read_wait_s``, ``write_s``, ``close_s`` and ``total_s``, also logged at INFO; a folder of a plain store that cannot be read fails the export with a ``ZarrError`` and a ``Fix:`` rather than leaving its chunks out).
     The driver writes the file as one sequential stream with no seek, so it suits a Volume, and a thread
     pool reads the next objects while one is written; the speed is that of one writer, not of the cluster.
     A failure, or ``geozarr=True`` for a Zarr v2 store (``ValueError``), leaves no file. **On a SQL

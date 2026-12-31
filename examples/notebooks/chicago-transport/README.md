@@ -166,7 +166,7 @@ Each notebook says what it needs from the one before. `config_nb` holds the shar
 - **Two inventories.** Arms A2 to A4 see 2,175 resolved sites: 503 DC, 1,404 level 2, 175 public parking and 93 truck stops. Arms A0 and A1 see 1,919 records of one source, as that source lists them.
 - **Through trucks.** The FAF5 assignment of 2022 counts combination trucks at the links of the 17 points of entry. Where it counts more than the demand crosses, 7,002 through trips a day are added.
 - **Trips that cannot start.** 108,822 of 1,890,366 trips (5.8%) begin in a cell with no road node within 2 km. They are counted and not simulated.
-- **Calibration.** Four days of arm A3, with no load at the sites, fit the share of its driving limit that a long-haul truck has used at the cordon. The fit is 0.6. At the 31 fitting sites the agents then fill 65% of the stalls from 16:00 to 23:00, where TPIMS saw 61%. The load that the agents do not carry is 54% of the occupancy profile.
+- **Calibration.** Four days of arm A3 with no load at the sites fit the driving limit a long-haul truck has used at the cordon. The fit is 0.6. At the 31 fitting sites the agents then fill 65% of the stalls from 16:00 to 23:00, where TPIMS saw 61%. The load that the agents do not carry is 54% of the occupancy profile.
 - **A limit.** The evening build-up is not fitted. A day that starts with empty lots cannot show it, and no mean share reproduces it.
 - **Runtime.** The inputs take 6 minutes when they are not on the Volume. The four calibration days run at once and take 21 minutes. A run with the inputs stored took 23 minutes.
 

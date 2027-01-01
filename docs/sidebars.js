@@ -134,6 +134,8 @@ const sidebars = {
         'sample-data/csb-downloader',
         'sample-data/arcgis-downloader',
         'sample-data/arco-era5-downloader',
+        'sample-data/hrrr-zarr-downloader',
+        'sample-data/eia-pipelines-downloader',
       ],
     },
     {

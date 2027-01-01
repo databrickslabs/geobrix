@@ -18,6 +18,7 @@ from databricks.labs.gbx.sample.arcgis import ArcGisFeatureDownloader
 from databricks.labs.gbx.sample.arco_era5 import ArcoEra5Downloader, download_arco_era5
 from databricks.labs.gbx.sample.csb import CsbDownloader, download_csb_state
 from databricks.labs.gbx.sample.dem import DemDownloader, download_dem_aoi
+from databricks.labs.gbx.sample.eia_pipelines import EiaPipelinesDownloader
 from databricks.labs.gbx.sample.emit import EmitDownloader, download_emit_aoi
 from databricks.labs.gbx.sample.fetch import (
     FetchFailed,
@@ -34,6 +35,7 @@ from databricks.labs.gbx.sample.fire import (
 from databricks.labs.gbx.sample.grace import GraceDaDownloader, download_grace_aoi
 from databricks.labs.gbx.sample.gridmet import GridmetDownloader, download_gridmet
 from databricks.labs.gbx.sample.hls import HlsDownloader, download_hls_aoi
+from databricks.labs.gbx.sample.hrrr_zarr import HRRR_CRS, HrrrZarrDownloader
 from databricks.labs.gbx.sample.naip import NaipDownloader, download_naip_aoi
 from databricks.labs.gbx.sample.nasanex import NasaNexDownloader, download_nasanex_aoi
 from databricks.labs.gbx.sample.nclimgrid import (
@@ -55,12 +57,15 @@ __all__ = [
     "ArcoEra5Downloader",
     "CsbDownloader",
     "DemDownloader",
+    "EiaPipelinesDownloader",
     "EmitDownloader",
     "FetchFailed",
     "FirePerimeterDownloader",
     "GraceDaDownloader",
     "GridmetDownloader",
+    "HRRR_CRS",
     "HlsDownloader",
+    "HrrrZarrDownloader",
     "NasaNexDownloader",
     "NaipDownloader",
     "NclimgridDownloader",

@@ -69,6 +69,14 @@ GeoBrix 0.6.2 writes a time series of tiles for a web map. It builds the coarser
   - It needs the `zarr` extra, which is on DBR 19 and Serverless environment 6 only.
   - See [ERA5 Downloader](../../sample-data/arco-era5-downloader.mdx).
 
+## HRRR cube and EIA pipeline lines {#energy-downloaders}
+
+- **`HrrrZarrDownloader` stages hourly NOAA HRRR analysis stores as one Zarr cube on a Volume.**
+  - It reads the public `hrrrzarr` archive anonymously, cuts your box, and writes `time, y, x` arrays with the HRRR Lambert CRS in a CF `spatial_ref` variable.
+  - A rerun reads no hour the cube holds, and a longer range appends the new hours.
+  - See [HRRR Downloader](../../sample-data/hrrr-zarr-downloader.mdx).
+- **`EiaPipelinesDownloader` fetches the EIA crude oil and natural gas pipeline lines for a box as two GeoJSON files.** See [EIA Pipelines Downloader](../../sample-data/eia-pipelines-downloader.mdx).
+
 ## Time step tokens in SQL {#time-token}
 
 - **[`gbx_tiles_time_token`](../../api/tiles-functions.mdx#tiles_time_token) returns the path token of a time step in SQL, as the tile series writers name its archive or folder.**

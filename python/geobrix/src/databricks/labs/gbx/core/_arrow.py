@@ -10,6 +10,13 @@ Measured: classic PySpark 4.0.0 loses the rows; Serverless env 6 (Spark Connect,
 4.3 dev) keeps them. The helper is a cheap no-op where Spark is fixed, and the guard where it
 is not, so callers do not branch on the runtime.
 
+A second, separate loss: a Spark Connect session on PySpark 4.0.0 (client and server, e.g. a
+4.0-line Databricks Connect) keeps only the FIRST record batch of a multi-batch table, even
+when no batch is empty (SPARK-53342, fixed in 4.0.1 and 4.1.0). Classic sessions are not
+affected. Measured with a 4.0.0 client against a 4.0.0 server: 3 batches of 2 rows give 2
+rows; a 4.0.0 client against a 4.0.1 server gives all 6, so the defect is server-side.
+:func:`to_spark_df` therefore also hands Spark a single-chunk table.
+
 Light by design: no PySpark import, no ``sparkContext``/``_jvm``/``.rdd``/``spark.conf``,
 so it is safe on Serverless and Spark Connect. ``pyarrow`` is imported when a table is
 rebuilt, not at import time.
@@ -44,5 +51,15 @@ def to_spark_df(spark: Any, table: "pa.Table", schema: Any = None):
 
     ``schema`` is anything ``createDataFrame`` takes (a ``StructType``, a DDL string or a
     list of column names); ``None`` infers it from the Arrow schema.
+
+    Memory: a table of more than one record batch is combined into one (``combine_chunks``),
+    which copies its buffers, so peak memory is about twice the table while the copy lives.
+    A table of one chunk, after empty chunks are dropped, is passed as it is and copies
+    nothing. The combine needs every column below Arrow's 2 GiB-per-array offset limit
+    (``pa.ArrowInvalid`` otherwise); a table that large would exceed Spark Connect's
+    local-relation limit anyway.
     """
-    return spark.createDataFrame(drop_empty_chunks(table), schema=schema)
+    table = drop_empty_chunks(table)
+    if len(table.to_batches()) > 1:
+        table = table.combine_chunks()
+    return spark.createDataFrame(table, schema=schema)

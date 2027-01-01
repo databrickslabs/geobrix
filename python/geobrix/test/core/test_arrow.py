@@ -124,6 +124,50 @@ def test_to_spark_df_hands_spark_the_table_without_empty_chunks_and_the_schema()
     assert schema == "k BIGINT"
 
 
+def test_to_spark_df_hands_spark_one_record_batch():
+    """Spark 4.0.0's Connect server reads only the first record batch of a local relation
+    (SPARK-53342), so a multi-chunk table must reach ``createDataFrame`` as one chunk.
+    """
+    spark = _RecordingSpark()
+    table = pa.Table.from_batches(
+        [
+            pa.record_batch({"k": pa.array(v, pa.int64())})
+            for v in ([1, 2], [3, 4], [5, 6])
+        ]
+    )
+    assert _batch_sizes(table) == [2, 2, 2]
+    to_spark_df(spark, table)
+    ((data, _),) = spark.calls
+    assert _batch_sizes(data) == [6]
+    assert data.column("k").to_pylist() == [1, 2, 3, 4, 5, 6]
+
+
+def test_to_spark_df_one_batch_after_empty_chunks_are_dropped():
+    spark = _RecordingSpark()
+    to_spark_df(spark, pa.concat_tables([_ints(1, 2), _empty(), _ints(3)]))
+    ((data, _),) = spark.calls
+    assert _batch_sizes(data) == [3]
+
+
+def test_to_spark_df_keeps_the_schema_metadata_and_an_all_empty_table():
+    schema = pa.schema([pa.field("k", pa.int64())], metadata={b"origin": b"test"})
+    spark = _RecordingSpark()
+    to_spark_df(spark, pa.concat_tables([schema.empty_table(), schema.empty_table()]))
+    ((data, _),) = spark.calls
+    assert data.num_rows == 0
+    assert data.schema.equals(schema, check_metadata=True)
+    two = pa.concat_tables([pa.table({"k": [1]}, schema=schema)] * 2)
+    to_spark_df(spark, two)
+    assert spark.calls[1][0].schema.equals(schema, check_metadata=True)
+
+
+def test_to_spark_df_single_chunk_table_is_passed_as_it_is():
+    spark = _RecordingSpark()
+    table = _ints(1, 2, 3)
+    to_spark_df(spark, table)
+    assert spark.calls[0][0] is table  # nothing to combine, nothing copied
+
+
 def test_to_spark_df_schema_defaults_to_none_so_spark_infers_it():
     spark = _RecordingSpark()
     to_spark_df(spark, _ints(1))

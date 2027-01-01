@@ -35,6 +35,7 @@ import re
 import shutil
 import threading
 import uuid
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from typing import Callable, Iterator, List, Optional, Sequence, Tuple, TypeVar, Union
@@ -491,6 +492,31 @@ def _choose_resampling(name, kind, metas, warp):
     return "nearest" if kind == "categorical" else "bilinear"
 
 
+def _warn_sum_crs_change(name, metas, warp, target) -> None:
+    """Warn, once per mint call, that GDAL's ``sum`` can undercount a warp that changes the CRS.
+
+    GDAL's ``sum`` warp kernel clips each destination cell against the source cells it covers. A sort bug in that
+    clip (on 90-degree ties) makes the polygon cross itself, so a cell whose west edge lies exactly on a source cell
+    edge can count as little as half its sum. It needs the polygon-clip path, which only a warp that changes the CRS
+    takes; a warp inside one CRS is exact. GDAL reads the VRT lazily, so the result cannot be corrected here.
+    """
+    if name != "sum":
+        return
+    from databricks.labs.gbx.core.crs import crs_equal
+
+    if not any(w and not crs_equal(m["crs"], target) for m, w in zip(metas, warp)):
+        return
+    warnings.warn(
+        "resampling='sum' through a warp that changes the CRS can undercount cells: GDAL's sum kernel "
+        "(GDAL 3.13 and earlier) counts too little in a destination cell whose edge lies exactly on a source cell "
+        "edge, by up to half in a pyramid. Members in the same CRS as the mosaic are exact, and resampling='average' "
+        "is not affected. The VRT is read by GDAL, so GeoBrix cannot correct it. See "
+        "https://github.com/OSGeo/gdal/issues/15413.",
+        UserWarning,
+        stacklevel=3,
+    )
+
+
 def _fill_value(metas, warp, nodata):
     """``(mosaic NoData, [each source's own NoData])``. The mosaic's is the caller's, else the first source's that
     declares one: the value the warped members fill outside their footprint with. A source's own is that of its
@@ -626,6 +652,7 @@ def _warp_members(
     """
     target, res, warp = plan
     name = _choose_resampling(resampling, kind, metas, warp)
+    _warn_sum_crs_change(name, metas, warp, target)
     fill, own = _fill_value(metas, warp, nodata)
     for m, w in zip(metas, warp):
         if (

@@ -1,7 +1,8 @@
 """Robust writes of whole files to a Unity Catalog Volume, shared by every sample downloader.
 
 A Volume is a FUSE mount. A write at an offset can fail with ``EIO``, a file just written can be missing from a listing
-or a ``stat`` for a moment, and a copy can end short. So a file is always written whole:
+or a ``stat`` for a moment, and a copy can end short. So a file is written whole, and a failed write is not left under
+its final name (by default; ``in_place=True`` gives up the first guarantee, see below):
 
 1. the source is a finished file on local disk (never a stream into the Volume);
 2. it is copied front to back, in one pass with no ``seek``, to a scratch folder beside its destination; with
@@ -10,8 +11,13 @@ or a ``stat`` for a moment, and a copy can end short. So a file is always writte
    final name (in place: it is already there) and checked again with ``stat``;
 4. a transient error repeats steps 2 and 3 after a backoff; when the tries run out, ``VolumeWriteError`` is raised.
 
-In place saves the folder and the rename, two slow Volume operations for each file, but a reader can see a part-written
-file during the copy. Use it only for files no one reads until the whole run has landed.
+In place saves the folder and the rename, two slow Volume operations for each file. It gives up three things, so use it
+only in a folder that a stamp (or marker), written after every file, marks whole, and keep a file only by that stamp:
+
+- a reader can see a part-written file during the copy;
+- an existing good file at the name is overwritten without atomicity, so a reader of the old one can see a torn file;
+- when the last try fails, the file is removed, so nothing short or corrupt stays at the final name; the old good
+  file, if there was one, is gone with it.
 
 ``RunManifest`` records path, size, sha256 and status for each file of a run, in a JSON file of its own (one per part)
 in a folder next to the files, so parts that run at once never overwrite each other and a
@@ -178,7 +184,15 @@ def publish_file(
     The copy goes to a scratch folder beside ``dest`` and is renamed over it, so ``dest`` is never seen half written.
     ``in_place=True`` writes ``dest`` itself: for a file inside a folder whose own marker says whether it is whole (a
     stamp written after every file). A scratch folder and a rename are each a slow metadata step on a Volume, about
-    0.15 s a file on Serverless, so a folder of many small files costs far less in place.
+    0.15 s a file on Serverless, so a folder of many small files costs far less in place. In place gives up three
+    things:
+
+    1. a reader can see a part-written file while it is copied;
+    2. a good file already at ``dest`` is overwritten without atomicity (the rename path replaces it in one step);
+    3. when every try fails, ``dest`` is removed (best effort), so no short or corrupt file is left under the final
+       name, and a good file that was there is gone too. If the removal itself fails, the bad file stays: that is why
+       the caller's stamp, written after every file, is the only gate; never keep an in-place file by its name, its
+       presence or its size alone.
 
     ``expected_size`` and ``expected_sha256`` are what the source says the file is. The local file must match them
     before any copy (a mismatch is a bad download, raised at once, never retried here). The Volume copy must have the
@@ -224,6 +238,11 @@ def publish_file(
                 sleep(backoff * 2 ** (attempt - 1))
         finally:
             remove_scratch_dir(scratch)
+    if in_place:
+        try:
+            os.remove(dest)  # a short or corrupt file must not stay under the final name
+        except OSError:
+            pass  # not there, or not removable: the stamp still says it is not whole
     raise VolumeWriteError(
         f"{dest}: not written whole after {attempts} tries (last error: {type(last).__name__}: {last}). "
         "Fix: check the Volume path and your access to it, then run it again."

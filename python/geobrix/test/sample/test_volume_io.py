@@ -229,6 +229,52 @@ def test_in_place_writes_the_file_itself_checked_and_rewritten_when_short(tmp_pa
     assert sorted(os.listdir(vol)) == ["a.bin"]  # no scratch folder was made
 
 
+def test_in_place_leaves_no_file_at_the_final_name_when_every_try_fails(tmp_path):
+    """``in_place`` writes the final name itself, so a last failed try must not leave a short or corrupt file there: a
+    keep check that looks at the file alone could take it for good. A good file that was there before is overwritten
+    by the first try, so it goes too (the stamp is the gate, not the file)."""
+    src = make_src(tmp_path)
+    vol = tmp_path / "vol"
+    vol.mkdir()
+    for fail in ("short", "raises", "bad_hash"):
+        dest = str(vol / f"{fail}.bin")
+        with open(dest, "wb") as fh:
+            fh.write(b"an earlier good file")
+        tries = []
+
+        def copy(s, d, fail=fail, tries=tries):
+            tries.append(d)
+            if fail == "short":
+                with open(d, "wb") as fh:
+                    fh.write(open(s, "rb").read()[:1000])
+            elif fail == "bad_hash":
+                with open(d, "wb") as fh:
+                    fh.write(b"x" * 4096)  # the right size, the wrong bytes
+            else:
+                with open(d, "wb") as fh:
+                    fh.write(b"abc")
+                raise OSError(errno.EIO, "Input/output error")
+
+        with pytest.raises(V.VolumeWriteError, match="not written whole after 3 tries"):
+            V.publish_file(
+                src, dest, copy=copy, attempts=3, sleep=NO_SLEEP, in_place=True
+            )
+        assert len(tries) == 3, fail
+        assert not os.path.exists(dest), fail  # nothing left under the final name
+    assert os.listdir(vol) == []
+
+
+def test_in_place_failure_still_raises_when_there_is_nothing_to_remove(tmp_path):
+    src = make_src(tmp_path)
+    dest = str(tmp_path / "vol" / "a.bin")  # the folder does not exist: no copy can start
+
+    def never(s, d):
+        raise OSError(errno.EIO, "Input/output error")
+
+    with pytest.raises(V.VolumeWriteError, match="not written whole"):
+        V.publish_file(src, dest, copy=never, attempts=2, sleep=NO_SLEEP, in_place=True)
+
+
 def test_a_bad_hash_on_the_volume_is_caught(tmp_path):
     src = make_src(tmp_path)
     dest = str(tmp_path / "vol" / "a.bin")

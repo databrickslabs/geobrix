@@ -207,8 +207,10 @@ files at a median 119 MB/s through the Volume on Runtime 19. Direct to storage t
 80 MB/s. Direct runs ranged from 39 to 139 MB/s. On Serverless the median was 122 MB/s. See
 [Zarr performance](../api/zarr-performance).
 
-An `xarray.Dataset` and a DataFrame of tiles are planned on the driver from what they hold, so neither
-has a pass of this kind.
+An `xarray.Dataset` is planned on the driver from what it holds, so it has no pass of this kind. A
+DataFrame of tiles has one: a first pass reads each tile's header, grid and `dim_cols` values, and the write
+pass then decodes each tile. So a tile DataFrame made by a reader and raster functions is evaluated twice.
+Keep such tiles in a table first, with their pixels in the tile, as the blocks above.
 
 ### Values and the array's type
 

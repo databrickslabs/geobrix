@@ -2827,7 +2827,7 @@ Rows: `cellid` `BIGINT`, `raster` `BINARY`, `path` `STRING`, `path_mode` `STRING
 Powered by **rasterio**. Streams one band-tile row per band via streaming UDTF — O(1) worker memory regardless of band count.
 :::
 
-Split multi-band into array of bands.
+Split multi-band into array of bands. Each band tile holds its pixels as GTiff bytes, with no path, also when the input is a virtual tile. So a write of the band tiles opens the source no more.
 
 **SQL:**
 

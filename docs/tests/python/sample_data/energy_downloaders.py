@@ -16,6 +16,7 @@ cube = HrrrZarrDownloader().download(
     end=dt.datetime(2021, 2, 20, 23),  # both ends inclusive: 192 hourly stores
     bbox=(-104.0, 30.0, -100.0, 33.0),  # west, south, east, north, in degrees
     name="uri_hrrr.zarr",
+    spark=spark,  # the notebook's session
 )
 # cube is "/Volumes/main/geo/energy/uri_hrrr.zarr"; read it with zarr_gbx or gbx_zarr_read
 """

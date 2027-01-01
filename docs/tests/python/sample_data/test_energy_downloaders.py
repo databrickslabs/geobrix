@@ -77,19 +77,22 @@ def test_the_hrrr_example_runs(spark, tmp_path, monkeypatch):
             super().__init__(*a, _open=_fake_hour, **k)
 
         def download(self, *a, **k):
-            return super().download(*a, spark=spark, **k)
+            assert k["spark"] is spark  # the example passes the session
+            return super().download(*a, **k)
 
     monkeypatch.setattr(sample, "HrrrZarrDownloader", Offline)
     code = ex.HRRR_CUBE.replace("/Volumes/main/geo/energy", str(tmp_path))
     short = code.replace("dt.datetime(2021, 2, 20, 23)", "dt.datetime(2021, 2, 13, 2)")
     assert short != code  # the test runs three hours, not 192
     ns: dict = {}
+    ns["spark"] = spark
     exec(short, ns)
     assert ns["cube"] == str(tmp_path / "uri_hrrr.zarr")
     ds = xr.open_zarr(ns["cube"], consolidated=False)
     assert sorted(v for v in ds.data_vars if v != "spatial_ref") == ["TMP", "UGRD", "VGRD"]
     assert ds.sizes["time"] == 3 and ds["TMP"].dims == ("time", "y", "x")
     assert ds["TMP"].attrs["grid_mapping"] == "spatial_ref"
+    assert ds.y.values[0] > ds.y.values[-1]  # north-up
     assert "Lambert" in ds["spatial_ref"].attrs["crs_wkt"]
     read = ex.HRRR_READ.replace("/Volumes/main/geo/energy", str(tmp_path))
     exec(read, {})

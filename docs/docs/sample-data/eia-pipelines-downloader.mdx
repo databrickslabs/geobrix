@@ -46,7 +46,7 @@ EiaPipelinesDownloader().download(bbox, out_dir) -> dict
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `bbox` | `tuple` | `(west, south, east, north)` in EPSG:4326 degrees. Any other length raises with a `Fix:`. |
+| `bbox` | `tuple` | `(west, south, east, north)` in EPSG:4326 degrees. Another length, or west at or past east, or south at or past north, raises with a `Fix:`. |
 | `out_dir` | `str` | The folder that receives the files. It is made if it is missing. |
 
 The call writes `crude_oil_pipelines.geojson` and `natural_gas_pipelines.geojson`. It returns the feature count of each, for example `{"crude_oil_pipelines": 31, "natural_gas_pipelines": 1229}`.
@@ -68,6 +68,6 @@ Both layers name "U.S. Energy Information Administration" as the source and give
 
 > None (public use). Users are advised to thoroughly review the metadata to understand the appropriate use and limitations of the data. These data and related graphics, if available, are not legal documents and are not intended to be used as such. The information contained in these data is dynamic and may change over time. The U.S. Energy Information Administration gives no warranty, expressed or implied, as to the accuracy, reliability, or completeness of these data.
 
-EIA states that its publications are in the public domain. It asks for an acknowledgment with the publication date, such as "Source: U.S. Energy Information Administration (Jan 2020)".
+The services state "None (public use)". EIA's own site says its publications are in the public domain. The services sit on a DOT host, so read that statement as applying to them by inference. EIA asks for an acknowledgment with the publication date, such as "Source: U.S. Energy Information Administration (Jan 2020)".
 
 Serverless-safe: a driver-side fetch, with no runtime Spark-config mutation or JVM-bridge access.

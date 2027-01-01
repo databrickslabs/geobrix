@@ -72,8 +72,8 @@ GeoBrix 0.6.2 writes a time series of tiles for a web map. It builds the coarser
 ## HRRR cube and EIA pipeline lines {#energy-downloaders}
 
 - **`HrrrZarrDownloader` stages hourly NOAA HRRR analysis stores as one Zarr cube on a Volume.**
-  - It reads the public `hrrrzarr` archive anonymously, cuts your box, and writes `time, y, x` arrays with the HRRR Lambert CRS in a CF `spatial_ref` variable.
-  - A rerun reads no hour the cube holds, and a longer range appends the new hours.
+  - It reads the public `hrrrzarr` archive anonymously and cuts your box. It writes `time, y, x` arrays, north-up, with the HRRR Lambert CRS in a CF `spatial_ref` variable.
+  - A rerun reads no hour the cube holds, and a longer range appends the new hours after its last. It needs the `zarr` extra, as the ERA5 helper does.
   - See [HRRR Downloader](../../sample-data/hrrr-zarr-downloader.mdx).
 - **`EiaPipelinesDownloader` fetches the EIA crude oil and natural gas pipeline lines for a box as two GeoJSON files.** See [EIA Pipelines Downloader](../../sample-data/eia-pipelines-downloader.mdx).
 

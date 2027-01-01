@@ -214,24 +214,83 @@ def test_three_variables_share_one_cube(tmp_path, spark):
     )
 
 
-def test_a_wider_later_hour_is_cast_to_the_cube_type(tmp_path, spark, monkeypatch):
-    monkeypatch.setattr(mod, "_BATCH_HOURS", 1)
+def _mixed(path, t):
+    """The archive across its type change: float16 up to hour 0, float32 from hour 1."""
+    ds = _hour(path, t)
+    return ds.astype("f4") if t.hour >= 1 else ds
 
-    def mixed(path, t):
-        ds = _hour(path, t)
-        return (
-            ds.astype("f4") if t.hour >= 1 else ds
-        )  # the archive went from float16 to float32 in 2024
 
+def test_a_range_across_the_type_change_is_stored_wide_and_says_so(
+    tmp_path, spark, capsys
+):
     out = HrrrZarrDownloader(
-        variables=(("2m_above_ground", "TMP"),), _open=mixed
+        variables=(("2m_above_ground", "TMP"),), _open=_mixed
     ).download(
         str(tmp_path),
         start=dt.datetime(2021, 2, 13, 0),
+        end=dt.datetime(2021, 2, 13, 2),
+        spark=spark,
+    )
+    assert zarr.open_group(out, mode="r")["TMP"].dtype == np.float32
+    assert (
+        capsys.readouterr().out.count("changes type inside this range") == 1
+    )  # one line, not one a variable
+    cube = xr.open_zarr(out, consolidated=False)
+    assert cube["TMP"].isel(y=2, x=2).values.tolist() == [
+        270.0,
+        271.0,
+        272.0,
+    ]  # the float16 hour kept whole
+
+
+def test_float32_hours_are_refused_for_a_float16_cube(tmp_path, spark):
+    d = HrrrZarrDownloader(variables=(("2m_above_ground", "TMP"),), _open=_mixed)
+    d.download(
+        str(tmp_path),
+        start=dt.datetime(2021, 2, 13, 0),
+        end=dt.datetime(2021, 2, 13, 0),
+        spark=spark,
+    )
+    assert (
+        zarr.open_group(str(tmp_path / "hrrr_cube.zarr"), mode="r")["TMP"].dtype
+        == np.float16
+    )
+    with pytest.raises(
+        ValueError,
+        match="cube stores TMP as float16.*float32.*Fix:.*cannot change type in place",
+    ):
+        d.download(
+            str(tmp_path),
+            start=dt.datetime(2021, 2, 13, 0),
+            end=dt.datetime(2021, 2, 13, 2),
+            spark=spark,
+        )
+    assert (
+        xr.open_zarr(str(tmp_path / "hrrr_cube.zarr"), consolidated=False).sizes["time"]
+        == 1
+    )
+
+
+def test_float16_hours_go_into_a_float32_cube_without_loss(tmp_path, spark):
+    d = HrrrZarrDownloader(variables=(("2m_above_ground", "TMP"),), _open=_mixed)
+    d.download(
+        str(tmp_path),
+        start=dt.datetime(2021, 2, 13, 1),
         end=dt.datetime(2021, 2, 13, 1),
         spark=spark,
     )
-    assert zarr.open_group(out, mode="r")["TMP"].dtype == np.float16
+    out = HrrrZarrDownloader(
+        variables=(("2m_above_ground", "TMP"),), _open=_hour
+    ).download(
+        str(tmp_path),
+        start=dt.datetime(2021, 2, 13, 1),
+        end=dt.datetime(2021, 2, 13, 3),
+        spark=spark,
+    )
+    cube = xr.open_zarr(out, consolidated=False)
+    assert cube["TMP"].dtype == np.float32 and cube["TMP"].isel(
+        y=2, x=2
+    ).values.tolist() == [271.0, 272.0, 273.0]
 
 
 def test_hour_path():
@@ -381,3 +440,234 @@ def test_a_first_hour_the_archive_lacks_is_refused_with_a_fix(tmp_path, spark):
             spark=spark,
         )
     assert not list(tmp_path.iterdir())
+
+
+# --- north-up, the mapping in the first write, the repair of an older cube -----------------------------------------
+
+
+def _coded(ascending):
+    """A source whose value is its row counted from the north, listed north to south (as a test grid) or south to north."""
+
+    def open_(path, t):
+        ds = _hour(path, t)
+        var = path.rstrip("/").split("/")[-1]
+        rows = np.repeat(np.arange(NY, dtype="f2")[:, None], NX, axis=1)
+        ds = ds.assign({var: (ds[var].dims, rows, ds[var].attrs)})
+        return (
+            ds.isel(projection_y_coordinate=slice(None, None, -1)) if ascending else ds
+        )
+
+    return open_
+
+
+@pytest.mark.parametrize("ascending", [True, False])
+def test_the_cube_is_north_up_whatever_the_source_order(tmp_path, spark, ascending):
+    d = HrrrZarrDownloader(
+        variables=(("2m_above_ground", "TMP"),), _open=_coded(ascending)
+    )
+    out = d.download(
+        str(tmp_path),
+        start=dt.datetime(2021, 2, 13, 0),
+        end=dt.datetime(2021, 2, 13, 1),
+        spark=spark,
+    )
+    cube = xr.open_zarr(out, consolidated=False)
+    assert cube.y.values[0] > cube.y.values[-1]  # north first
+    assert cube["TMP"].isel(time=0, x=0).values[[0, -1]].tolist() == [
+        0.0,
+        NY - 1.0,
+    ]  # row 0 is the northern row
+    assert cube.y.values[0] == pytest.approx(1_587_306.0)
+    g = zarr.open_group(out, mode="r")
+    transform = g["TMP"].attrs["spatial:transform"]
+    assert transform[4] == pytest.approx(-3000.0) and transform[5] == pytest.approx(
+        1_587_306.0 + 1500.0
+    )
+    assert g["TMP"].attrs["spatial:bbox"][3] == pytest.approx(
+        1_587_306.0 + 1500.0
+    )  # the top edge, as drawn
+
+
+def test_a_north_up_cube_takes_more_hours_from_the_same_ascending_source(
+    tmp_path, spark, monkeypatch
+):
+    monkeypatch.setattr(mod, "_BATCH_HOURS", 1)
+    d = HrrrZarrDownloader(variables=(("2m_above_ground", "TMP"),), _open=_coded(True))
+    kw = dict(start=dt.datetime(2021, 2, 13, 0), spark=spark)
+    d.download(str(tmp_path), end=dt.datetime(2021, 2, 13, 1), **kw)
+    out = d.download(str(tmp_path), end=dt.datetime(2021, 2, 13, 3), **kw)
+    cube = xr.open_zarr(out, consolidated=False)
+    assert cube.sizes["time"] == 4 and cube.y.values[0] > cube.y.values[-1]
+    assert cube["TMP"].isel(time=3, x=0).values[[0, -1]].tolist() == [0.0, NY - 1.0]
+
+
+def test_the_first_write_holds_the_mapping_and_the_crs(tmp_path, spark, monkeypatch):
+    def refuse(self, out, grid):
+        raise AssertionError("the mapping is written with the data, not after it")
+
+    monkeypatch.setattr(HrrrZarrDownloader, "_add_grid_mapping", refuse)
+    out = _tmp().download(
+        str(tmp_path),
+        start=dt.datetime(2021, 2, 13, 0),
+        end=dt.datetime(2021, 2, 13, 0),
+        spark=spark,
+    )
+    g = zarr.open_group(out, mode="r")
+    assert g["spatial_ref"].shape == () and "Lambert" in g["TMP"].attrs["proj:wkt2"]
+    assert crs_equal(g["TMP"].attrs["proj:wkt2"], HRRR_CRS)
+
+
+def test_a_cube_of_an_earlier_version_without_its_mapping_gets_it_once(tmp_path, spark):
+    import shutil
+
+    out = _tmp().download(
+        str(tmp_path),
+        start=dt.datetime(2021, 2, 13, 0),
+        end=dt.datetime(2021, 2, 13, 1),
+        spark=spark,
+    )
+    shutil.rmtree(
+        f"{out}/spatial_ref"
+    )  # what a stop between the first write and the mapping left behind
+    g = zarr.open_group(out, mode="r+")
+    for k in [k for k in g["TMP"].attrs if k.startswith(("proj:", "spatial:"))]:
+        del g["TMP"].attrs[k]
+    again = _tmp().download(
+        str(tmp_path),
+        start=dt.datetime(2021, 2, 13, 0),
+        end=dt.datetime(2021, 2, 13, 3),
+        spark=spark,
+    )
+    assert again == out
+    g = zarr.open_group(out, mode="r")
+    assert (
+        "Lambert" in g["spatial_ref"].attrs["crs_wkt"]
+        and "Lambert" in g["TMP"].attrs["proj:wkt2"]
+    )
+    assert xr.open_zarr(out, consolidated=False).sizes["time"] == 4
+
+
+# --- threads, batches, the box margin, a missing obstore ------------------------------------------------------------
+
+
+def test_hours_are_read_on_several_threads(tmp_path, spark):
+    import threading
+    import time
+
+    lock, state = threading.Lock(), {"now": 0, "peak": 0}
+
+    def slow(path, t):
+        with lock:
+            state["now"] += 1
+            state["peak"] = max(state["peak"], state["now"])
+        time.sleep(0.15)
+        with lock:
+            state["now"] -= 1
+        return _hour(path, t)
+
+    d = HrrrZarrDownloader(variables=(("2m_above_ground", "TMP"),), _open=slow)
+    out = d.download(
+        str(tmp_path),
+        start=dt.datetime(2021, 2, 13, 0),
+        end=dt.datetime(2021, 2, 13, 5),
+        spark=spark,
+    )
+    assert state["peak"] >= 2 and state["peak"] <= mod._READ_THREADS + 1
+    assert xr.open_zarr(out, consolidated=False).sizes["time"] == 6
+
+
+def test_a_batch_is_sized_from_the_memory_budget(tmp_path, spark, monkeypatch):
+    from databricks.labs.gbx.zarr import _write
+
+    per_hour = NY * NX * 2  # float16, one variable
+    monkeypatch.setattr(
+        mod, "_budget_bytes", lambda: per_hour * mod._BATCH_COPIES * 2
+    )  # two hours a batch
+    calls = []
+    real = _write.gbx_zarr_write
+    monkeypatch.setattr(
+        _write,
+        "gbx_zarr_write",
+        lambda ds, *a, **k: calls.append(ds.sizes["time"]) or real(ds, *a, **k),
+    )
+    out = _tmp().download(
+        str(tmp_path),
+        start=dt.datetime(2021, 2, 13, 0),
+        end=dt.datetime(2021, 2, 13, 4),
+        spark=spark,
+    )
+    assert calls == [2, 2, 1]
+    assert xr.open_zarr(out, consolidated=False).sizes["time"] == 5
+
+
+def test_a_roomy_budget_writes_a_week_in_one_write(tmp_path, spark, monkeypatch):
+    from databricks.labs.gbx.zarr import _write
+
+    monkeypatch.setattr(mod, "_budget_bytes", lambda: 1 << 30)
+    calls = []
+    real = _write.gbx_zarr_write
+    monkeypatch.setattr(
+        _write,
+        "gbx_zarr_write",
+        lambda ds, *a, **k: calls.append(ds.sizes["time"]) or real(ds, *a, **k),
+    )
+    _tmp().download(
+        str(tmp_path),
+        start=dt.datetime(2021, 2, 13, 0),
+        end=dt.datetime(2021, 2, 14, 23),
+        spark=spark,
+    )
+    assert calls == [48]
+
+
+def test_a_cell_whose_footprint_touches_the_box_is_in_the_cut():
+    xmin, xmax, ymin, ymax = mod._box_rectangle(BOX)
+    cut = mod._window_of(BOX)
+    # On a 3000 m grid half a cell is 1500 m: a cell centre that far outside the rectangle still has its footprint in.
+    grid_x = np.arange(xmin - 6000.0, xmax + 6000.0, 3000.0) + 400.0
+    grid_y = np.arange(ymin - 6000.0, ymax + 6000.0, 3000.0) + 400.0
+    ys, xs = cut(grid_y, grid_x)
+    assert grid_x[xs][0] >= xmin - 1500.0 and grid_x[xs][-1] <= xmax + 1500.0
+    assert (
+        grid_x[xs.start - 1] < xmin - 1500.0 and grid_x[xs.stop] > xmax + 1500.0
+    )  # the next cells out are out
+    assert grid_y[ys][0] >= ymin - 1500.0 and grid_y[ys][-1] <= ymax + 1500.0
+    assert grid_y[ys.start - 1] < ymin - 1500.0 and grid_y[ys.stop] > ymax + 1500.0
+    # and the cut holds at least one cell whose centre is outside the rectangle, which the old cut left out
+    assert any(c < xmin or c > xmax for c in grid_x[xs]) or any(
+        c < ymin or c > ymax for c in grid_y[ys]
+    )
+
+
+def test_a_missing_obstore_says_how_to_install_it(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "obstore", None)
+    monkeypatch.setitem(sys.modules, "obstore.store", None)
+    with pytest.raises(ImportError, match=r"obstore.*Fix:.*\[zarr\] extra"):
+        mod._open_s3(
+            "s3://hrrrzarr/sfc/20210213/20210213_00z_anl.zarr/2m_above_ground/TMP"
+        )
+
+
+# --- live: opt in with --with-integration -----------------------------------------------------------------------
+
+
+@pytest.mark.integration
+def test_live_one_hour_of_the_archive_opens_and_cuts(tmp_path, spark):
+    t = dt.datetime(2021, 2, 15, 0)
+    ds = mod._open_s3(HrrrZarrDownloader.hour_path(t) + "/2m_above_ground/TMP")
+    assert ds["TMP"].dims == ("projection_y_coordinate", "projection_x_coordinate")
+    assert (
+        ds["projection_y_coordinate"].size == 1059
+        and ds["projection_x_coordinate"].size == 1799
+    )
+    out = HrrrZarrDownloader(variables=(("2m_above_ground", "TMP"),)).download(
+        str(tmp_path), start=t, end=t, bbox=(-104.0, 30.0, -100.0, 33.0), spark=spark
+    )
+    cube = xr.open_zarr(out, consolidated=False)
+    assert (
+        cube.y.values[0] > cube.y.values[-1]
+        and 240.0 < float(cube["TMP"].astype("f8").mean()) < 300.0
+    )
+    assert "Lambert" in zarr.open_group(out, mode="r")["TMP"].attrs["proj:wkt2"]

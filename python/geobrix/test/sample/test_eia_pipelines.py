@@ -101,3 +101,16 @@ def test_a_bad_box_is_refused_before_any_request(tmp_path):
     with pytest.raises(ValueError, match="bbox.*Fix:"):
         EiaPipelinesDownloader(_get=srv).download((-104, 30, -100), str(tmp_path))
     assert srv.calls == []
+
+
+@pytest.mark.parametrize(
+    "box", [(-100, 30, -104, 33), (-104, 33, -100, 30), (-104, 30, -104, 33)]
+)
+def test_a_box_that_is_not_west_south_east_north_is_refused_before_any_request(
+    tmp_path, box
+):
+    srv = _Server()
+    with pytest.raises(ValueError, match="bbox.*west.*Fix:"):
+        EiaPipelinesDownloader(_get=srv).download(box, str(tmp_path))
+    assert srv.calls == []
+    assert not list(tmp_path.iterdir())

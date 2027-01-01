@@ -240,7 +240,9 @@ def publish_file(
             remove_scratch_dir(scratch)
     if in_place:
         try:
-            os.remove(dest)  # a short or corrupt file must not stay under the final name
+            os.remove(
+                dest
+            )  # a short or corrupt file must not stay under the final name
         except OSError:
             pass  # not there, or not removable: the stamp still says it is not whole
     raise VolumeWriteError(

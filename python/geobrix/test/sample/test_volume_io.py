@@ -266,7 +266,9 @@ def test_in_place_leaves_no_file_at_the_final_name_when_every_try_fails(tmp_path
 
 def test_in_place_failure_still_raises_when_there_is_nothing_to_remove(tmp_path):
     src = make_src(tmp_path)
-    dest = str(tmp_path / "vol" / "a.bin")  # the folder does not exist: no copy can start
+    dest = str(
+        tmp_path / "vol" / "a.bin"
+    )  # the folder does not exist: no copy can start
 
     def never(s, d):
         raise OSError(errno.EIO, "Input/output error")

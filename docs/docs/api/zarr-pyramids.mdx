@@ -170,12 +170,16 @@ A plain path has no history, so an append from a path trusts the source. Build f
 
 `catalog_table=` lists each build in a Delta table, one row per `create` or `append`. The table is made on first use. A row is added after the pyramid is whole, so a failed or killed build adds none.
 
+- An append that adds no steps adds no row. If its `labels` differ from the row's, one row records them.
+- A driver killed after the root document and before the row leaves a whole pyramid with no row. The next append with the same `catalog_table`, `name` and `labels` adds the missing row first. That row has `NULL` `objects`, `bytes` and `built_by`.
+- The catalog is keyed on the build and the path, so a copied folder gets a row of its own.
+
 | Column | Holds |
 |---|---|
 | `name` | The logical pyramid: builds at new paths with one name are its versions. Default: the last part of `to` |
 | `path`, `build_id`, `mode`, `built_at`, `built_by` | This build, and the call that made the row |
 | `source`, `source_kind`, `source_version`, `source_tag` | What it was built from. `source_version` is `NULL` for a path |
-| `tms`, `crs`, `min_zoom`, `max_zoom`, `levels`, `bounds` | The grid. `bounds` is `[w, s, e, n]` in EPSG:4326 |
+| `tms`, `crs`, `min_zoom`, `max_zoom`, `levels`, `bounds` | The grid. `bounds` is `[w, s, e, n]` in EPSG:4326, moved from the `gbx:cube` extent in the pyramid's CRS |
 | `variables`, `dims`, `time_min`, `time_max`, `time_steps`, `time_period` | The content |
 | `objects`, `bytes` | What this row's call wrote |
 | `labels` | Your tags for row filters, `MAP<STRING, STRING>` |

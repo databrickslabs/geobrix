@@ -1,11 +1,11 @@
 {
   "written_by": "bash scripts/commands/gbx-native-verify-arches.sh",
   "checked_by": "python3 scripts/native/native_inputs.py check-stamp (CI: build_main.yml, job arch-gate)",
-  "native_inputs_sha256": "433b9496e94f6002a734f857c498adeeeea91f0c9dcd9ff3dd51f199a1ff06cc",
-  "date": "2026-12-28",
+  "native_inputs_sha256": "5f3f75ff5b6b98466da93a75fa232f685cd1cf55387ca06f721d673be9da6aae",
+  "date": "2027-01-01",
   "gdal_version": "3.13.3",
   "native_revision": "1",
-  "built_from": "1ad74726e356e899d0e744b793d21597f6f0b1c9",
+  "built_from": "3ab4f031fc9ea535053e9fc7de69e53bdc8d1f77",
   "results": {
     "aarch64": {
       "verify_native": {
@@ -38,13 +38,13 @@
   },
   "files": {
     "python/geobrix/envs/env5/base.txt": "e6a8a39240ebfcff7bcad165599e30e79ac724c716863f13297a422bcc9ddd6f",
-    "python/geobrix/envs/env5/core.txt": "5ad1f8e4bbc0f23f2ee050209d92585bcc43526aa53f81af494a477e5ed1fb32",
+    "python/geobrix/envs/env5/core.txt": "8ccfdc1607e3e6a360e90b8deeddd802dff3808a2787fa8537ba0ee3e3696704",
     "python/geobrix/envs/env5/extra-databricks.txt": "23b7190f5775558cff5e71cfd57a1ee05106a08b2330481285257dbe6fdc70ca",
     "python/geobrix/envs/env5/extra-stac.txt": "272d8bbd58780657db93b029774aa66262650ddc2d0f07e75936e5888276407f",
     "python/geobrix/envs/env5/extra-vizx.txt": "3e5d05ed1812a812b095d76b05e3f52fb80a9f093284016b6e86600c2192f1a6",
     "python/geobrix/envs/env5/vendor-pure.txt": "e86f3bd58ec4a214e91ad2babeb07e22447be05ee14d6caaf15bb222e138200d",
     "python/geobrix/envs/env6/base.txt": "18c2d331c30b61055d020549af37a6b96d4637c380be924244f583aefdc2b6e7",
-    "python/geobrix/envs/env6/core.txt": "7d9c9c3386a4661214dbf44efac4658ae30488c79d54b56fc882fd660a021a75",
+    "python/geobrix/envs/env6/core.txt": "1d31c774336b20d7818fdb274edd7e593d42983355c6f09a87014452cb9f3ed6",
     "python/geobrix/envs/env6/dcs-aarch64.lock": "68437c0d691f641b512bec722b6ea4ac6eaec8e0e665d46a4d71fdbc050f8941",
     "python/geobrix/envs/env6/dcs-base-aarch64.txt": "4d6ed29345ec52fa28429f1ab5b071192b3bb884b922de5846d2171ee6b62ec2",
     "python/geobrix/envs/env6/dcs-base-x86_64.txt": "2a2117e4a8e233686db859cd8006e4ac60046addbc6281d50991646dd3ceef95",
@@ -64,7 +64,7 @@
     "python/geobrix/envs/runtimes/env6.txt": "d6b970fefc50039a8a7349ec4d61ca4343281be5659eb29d514f84af246dcdfb",
     "python/geobrix/envs/runtimes/env6ml.txt": "56804a31edfefc62670d4b63ebe7606c13ed4151a8a912c2ff5fc340295f69ca",
     "python/geobrix/envs/size-budget.json": "cd25bf2adb67934327c5627eddd7dd3513d48dbc55c3671777060097fd2d8ad5",
-    "python/geobrix/pyproject.toml": "be95e3cb77f091241344f80f7a028aeffb34aed813bd4f10050ddb45f0c08902",
+    "python/geobrix/pyproject.toml": "59febeda40ea4709bbc3c08cf8f3c5c70407129c840bb826749ae8320e934a2d",
     "python/geobrix/requirements-build.txt": "6f62c3d236582984ee9a5df564200e94b97e5ce162aac12071c493abc708e45e",
     "python/geobrix/src/_gbx_native_path.py": "91439a475d1c3910874667efef67770407ddd5ff03854c40bfa85d0bb2ce0361",
     "python/geobrix/src/databricks/labs/gbx/_native/__init__.py": "b4c7570a75640fd57ab6d5e0eebcbdb7694fcb3b1df3e419570f7276ca1f4429",

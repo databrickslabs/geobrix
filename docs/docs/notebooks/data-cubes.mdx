@@ -53,7 +53,7 @@ Python helpers: `sample.AisDownloader`, `sample.AisDownloader.file_name`, `sampl
 Tested with GeoBrix 0.6.1.
 {/* END GENERATED what-this-shows */}
 
-## Notebook 01: University Lands wells and pipelines in Winter Storm Uri
+## Notebook 01: University Lands wells and EIA pipelines in Winter Storm Uri
 
 The notebook reads a week of hourly weather at each University Lands well and along each pipeline segment in a box on the Permian Basin. Winter Storm Uri brought a week of severe cold to Texas in mid-February 2021. The question is how cold it got at each asset, and for how many hours.
 
@@ -69,7 +69,7 @@ It takes the cube through seven steps:
 6. **Run two SQL recipes** on the tables. One finds wells below minus 10 degrees Celsius for six hours or more. The other gives the mean temperature along each pipeline segment.
 7. **Build two pyramids** of the cube with `gbx_zarr_pyramid`: one on the HRRR grid and one on the web map grid. Each is drawn on a map with `zarr_cube_layer`, with a slider for the hours.
 
-![University Lands wells and pipelines in Winter Storm Uri: stage HRRR, register and tag it, sample wells and pipeline segments, run two warehouse recipes, build two pyramids](../../../resources/images/diagrams/data-cubes/01-energy-assets-hrrr.png)
+![University Lands wells and EIA pipelines in Winter Storm Uri: stage HRRR, register and tag it, sample wells and pipeline segments, run two warehouse recipes, build two pyramids](../../../resources/images/diagrams/data-cubes/01-energy-assets-hrrr.png)
 
 :::tip View on GitHub
 **[examples/notebooks/data-cubes](https://github.com/databrickslabs/geobrix/tree/main/examples/notebooks/data-cubes)** — download `01_energy_assets_hrrr.ipynb` and `config_nb.ipynb`, and import both into your Databricks workspace to run.

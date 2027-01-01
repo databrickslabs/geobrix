@@ -181,7 +181,7 @@ guides:
     title: "Zarr data cubes: read, write, version and maintain Zarr stores"
     summary: >-
       Read and write Zarr arrays as tables, register stores in Unity Catalog and write them transactionally. Covers
-      versions, time travel, tags, retention, optimize and performance limits.
+      versions, time travel, tags, retention, optimize, pyramids, sampling and performance limits.
     docs:
       - readers/zarr
       - writers/zarr
@@ -192,6 +192,8 @@ guides:
       - api/zarr-versions
       - api/zarr-lifecycle
       - api/zarr-performance
+      - api/zarr-pyramids
+      - api/zarr-sampling
     datasources: [zarr_gbx]
     packages: [zarr]
     tags: [zarr, data-cube, array, netcdf, weather, climate, versions, time-travel, transactions]

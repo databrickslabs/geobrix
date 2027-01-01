@@ -953,6 +953,9 @@ class _Plan:
     single_pass: bool = False
     region: dict = field(default_factory=dict)
     store_labels: dict = field(default_factory=dict)  # decoded coordinates at the base
+    new_attrs: dict = field(
+        default_factory=dict
+    )  # create: attrs of the arrays it makes
     planned: dict | None = None  # name -> ArrayMeta as planned, before any rebase
     access: object = (
         None  # AccessConfig: how the tasks reach the files (holds credentials)
@@ -1473,6 +1476,87 @@ def _sizing_docs(plan: _Plan, docs: _Docs, name: str) -> None:
             plan.sizing.add(("array", source, _doc_keys(docs.arrays[source])[0]))
 
 
+# what the write sets on the arrays it creates; attrs may not set them (since 0.6.2)
+_OWNED_ATTRS = _CF_ATTRS + ("grid_mapping", "dtype")
+
+
+def _check_attrs(attrs, mode) -> None:
+    """``attrs`` is ``None`` or ``{array: {attribute: JSON value}}``, with ``mode="create"``."""
+    if attrs is None:
+        return
+    if not isinstance(attrs, dict) or not all(
+        isinstance(k, str) and isinstance(v, dict) for k, v in attrs.items()
+    ):
+        raise ValueError(
+            f"attrs must be a dict of array name to a dict of attributes, got {attrs!r}. "
+            "Fix: pass attrs={'lead_time': {'units': 'hours', 'standard_name': 'forecast_period'}}."
+        )
+    if mode != "create":
+        raise ValueError(
+            f"attrs sets the attributes of the arrays a create makes, and this write is "
+            f"mode={mode!r}: the store keeps the attributes of its arrays. Fix: drop attrs."
+        )
+    for name, given in attrs.items():
+        owned = [k for k in given if k in _OWNED_ATTRS or not isinstance(k, str)]
+        if owned:
+            raise ValueError(
+                f"attrs for {name!r} sets {owned}, which the write sets itself from the data. "
+                "Fix: leave them out of attrs."
+            )
+        try:
+            json.dumps(given, allow_nan=False)
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"attrs for {name!r} holds a value that is not a JSON value: {given!r}. "
+                "Fix: use strings, numbers, booleans, lists and dicts."
+            ) from None
+
+
+def _apply_attrs(inp: _Input, attrs) -> None:
+    """Add ``attrs`` to the attributes of the arrays of a create's input, before they are
+    laid out and CF-encoded. The coordinates of a blocks input (tiles, cells) are made at
+    the commit, from their blocks: ``_apply_coordinates`` adds theirs (``_Plan.new_attrs``).
+    """
+    if not attrs:
+        return
+    unknown = sorted(set(attrs) - set(inp.vars))
+    if unknown:
+        raise ValueError(
+            f"attrs names {unknown}, which this create does not make (it makes "
+            f"{sorted(inp.vars)}). Fix: name a dim_cols dimension or a variable."
+        )
+    for name, given in attrs.items():
+        var = inp.vars[name]
+        timed = [k for k in given if k in _TIME_ATTRS]
+        if timed and var.dtype.kind == "M":
+            raise ValueError(
+                f"attrs for {name!r} sets {timed}, and {name!r} holds times: the write sets "
+                "their CF units and calendar. Fix: leave them out of attrs."
+            )
+        var.attrs = {**dict(var.attrs or {}), **given}
+
+
+def _duration_numbers(labels: dict, docs: _Docs) -> dict:
+    """``labels`` with each CF duration coordinate as numbers in its own units: a tile's or a
+    cell's ``dim_cols`` value for it is such a number (the store holds the same)."""
+    from databricks.labs.gbx.zarr._meta import _duration_unit, is_duration_coord
+
+    out = dict(labels)
+    for name, values in labels.items():
+        meta = docs.arrays.get(name)
+        if (
+            meta is None
+            or not is_duration_coord(meta)
+            or np.asarray(values).dtype.kind != "m"
+        ):
+            continue
+        unit_ns = _duration_unit(meta) * 1000
+        ns = np.asarray(values).astype("timedelta64[ns]").astype("int64")
+        exact = ns % unit_ns == 0
+        out[name] = ns // unit_ns if exact.all() else ns / unit_ns
+    return out
+
+
 def _prepare_tiles(spark, data, tiles, mode, variables, append_dim, store, cells=None):
     """The plan and blocks of a DataFrame of tiles (``_write_tiles``) or of a table of cells
     (``_write_cells``); ``tiles`` is ``(tile column, dim_cols)`` with the column ``None`` for
@@ -1660,7 +1744,9 @@ def _plan_existing(
     if _is_xarray(data):
         inp = _xarray_input(data, variables)
     elif tiles is not None:
-        labels = _decoded_coords(spark, docs, base, root, base_root, sorted(coords))
+        labels = _duration_numbers(
+            _decoded_coords(spark, docs, base, root, base_root, sorted(coords)), docs
+        )
         prep = _prepare_tiles(
             spark,
             data,
@@ -2496,7 +2582,7 @@ def _apply_coordinates(plan: _Plan, coords: dict) -> None:
                 name,
                 (name,),
                 dtype,
-                attrs,
+                {**attrs, **plan.new_attrs.get(name, {})},
                 None,
                 (lo,),
                 (lo + len(values),),
@@ -3318,6 +3404,7 @@ def _plain_write(
     dim_cols,
     coords,
     complete=False,
+    attrs=None,
     chunks=None,
     shards=None,
     codecs=None,
@@ -3352,7 +3439,9 @@ def _plain_write(
     if mode == "create":
         check_absent(root)
         inp = _create_input(spark, data, tiles, variables, cells)
+        _apply_attrs(inp, attrs)
         plan = _plan_create(root, write_id, root, inp, chunks, shards, codecs)
+        plan.new_attrs = dict(attrs or {})
         plan.plain = True
         check_no_leftovers(root, plan.arrays)
     else:
@@ -3558,6 +3647,7 @@ def gbx_zarr_write(
     dim_cols=None,
     coords=None,
     complete: bool = False,
+    attrs=None,
     chunks="balanced",
     shards=None,
     codecs=None,
@@ -3642,6 +3732,18 @@ def gbx_zarr_write(
       be labels the store has.
     - ``update`` and ``overwrite`` look the ``dim_cols`` values up in the store's
       coordinates.
+
+    ``attrs`` (since 0.6.2) gives the CF attributes of arrays a ``create`` makes:
+    ``{array: {attribute: value}}``, where an array is a ``dim_cols`` dimension's coordinate
+    or a variable. A forecast from tiles needs it, as a column cannot say what its values
+    mean: ``{"init_time": {"standard_name": "forecast_reference_time"}, "lead_time":
+    {"units": "hours", "standard_name": "forecast_period"}}`` makes the run and the lead
+    (integer hours) the axes of ``valid_time``. An append's ``dim_cols`` value for a CF
+    duration is a number in the coordinate's units, as the create stored it. The write keeps
+    setting what it owns: ``_FillValue``, ``missing_value``, ``scale_factor``,
+    ``add_offset``, ``grid_mapping`` and ``dtype``, and the ``units`` and ``calendar`` of a
+    time, are refused in ``attrs``, as are an array the create does not make and any other
+    ``mode`` (the store keeps the attributes of its arrays). Values must be JSON values.
 
     Values keep the tile's type in a new store. In an existing array they are cast to the
     array's type (floats to integers round half to even) and the tile's NoData becomes the
@@ -3733,6 +3835,7 @@ def gbx_zarr_write(
     )
 
     check_geozarr_arg(geozarr)
+    _check_attrs(attrs, mode)
     if transactional and geozarr is True:
         raise ValueError(
             "geozarr=True applies to plain writes (transactional=False). Fix: drop "
@@ -3764,6 +3867,7 @@ def gbx_zarr_write(
             dim_cols=dim_cols,
             coords=coords,
             complete=complete,
+            attrs=attrs,
             chunks=chunks,
             shards=shards,
             codecs=codecs,
@@ -3865,7 +3969,9 @@ def gbx_zarr_write(
     )
     require_geobrix_files(target, fm, "write", new=True)  # before a marker is claimed
     inp = _create_input(spark, data, tiles, variables, cells)
+    _apply_attrs(inp, attrs)
     plan = _plan_create(target, write_id, data_root, inp, chunks, shards, codecs)
+    plan.new_attrs = dict(attrs or {})
     plan.access = _write_access(spark, plan, access)  # before anything is claimed
     new_props = M.StoreProps(
         kind="managed",

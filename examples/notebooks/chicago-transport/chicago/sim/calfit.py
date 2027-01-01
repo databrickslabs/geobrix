@@ -113,7 +113,7 @@ def fit(stager, spark, *, inp_dir, out_dir, run_params, cal_means, cal_bg, seed,
     print("... the evening level alone is met along a line of pairs. The load share that meets it, at each cordon share:")
     print(ridge.round(2).to_string())
     cordon, bg = float(best["m"]), float(best["b"])
-    print(f"... the least objective is at cordon share {cordon:.1f} and load share {bg:.2f}. The gaps are {best['gap_evening']:+.3f} and {best['gap_morning']:+.3f}.")
+    print(f"... the least objective is at cordon share {cordon:.2f} and load share {bg:.2f}. The gaps are {best['gap_evening']:+.3f} and {best['gap_morning']:+.3f}.")
     print("... that pair lies inside the grid." if interior else "... that pair lies on an edge of the grid, so the grid does not bracket the optimum.")
     best_dir = f"{cal_dir}/{cal_name(cordon, bg)}-A3-r00"
     held = None

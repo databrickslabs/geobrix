@@ -114,6 +114,21 @@ def test_apply_runs_returns_one_manifest_row_per_run_and_writes_the_tables(tmp_p
             assert (tmp_path / "out" / p.split("/")[-1] / f"{name}.parquet").exists()
 
 
+def test_the_timing_of_a_run_holds_its_cpu_time_and_the_machine_so_a_slow_run_can_be_told_from_a_busy_worker(tmp_path):
+    import json
+
+    inp = toy_inputs()
+    d = tmp_path / "in"
+    run.save_inputs(inp, str(d))
+    rows = grid.grid_rows(("A3",), ["none"], 1, 5)
+    for r in rows:
+        r.update(inputs_dir=str(d), out_dir=str(tmp_path / "out"), inputs_version="toy", hours=2.0, start_h=10.0)
+    out = grid.apply_runs(pd.DataFrame(rows))
+    t = json.load(open(f"{out['out_dir'].iloc[0]}/timing.json"))
+    assert {"inputs_s", "run_s", "rss_peak_mb", "cpu_s", "host", "ncpu", "load1"} <= set(t)
+    assert 0.0 <= t["cpu_s"] <= t["run_s"] * (t["ncpu"] or 1) + 1.0 and t["ncpu"] >= 1 and isinstance(t["host"], str)
+
+
 def test_a_wait_runs_from_the_first_arrival_at_a_site_to_the_service_and_only_the_served_have_one():
     from types import SimpleNamespace
 

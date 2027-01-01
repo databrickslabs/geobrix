@@ -51,6 +51,25 @@ def _rss_peak_mb():
     return int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
 
 
+def _cpu_s():
+    """The CPU seconds the process has used, user and system."""
+    import resource
+
+    u = resource.getrusage(resource.RUSAGE_SELF)
+    return u.ru_utime + u.ru_stime
+
+
+def _machine():
+    """`host`, `ncpu`, `load1`: the worker a run ran on, its cores and its load over the last minute (to tell a slow run from a busy worker)."""
+    import socket
+
+    try:
+        load1 = round(os.getloadavg()[0], 2)
+    except OSError:
+        load1 = None
+    return {"host": socket.gethostname(), "ncpu": os.cpu_count() or 1, "load1": load1}
+
+
 def _prepared(path, inventory="resolved"):
     """The inputs of a folder for one inventory, built once for every run of that inventory a process makes."""
     key = (path, inventory)
@@ -96,7 +115,7 @@ def apply_runs(pdf):
         try:
             t0 = time.time()
             prep = _prepared(row["inputs_dir"], run_mod.inventory_of(row["arm"]))
-            t_prep = time.time() - t0
+            t_prep, c0 = time.time() - t0, _cpu_s()
             os.makedirs(folder, exist_ok=True)
             params["heartbeat"] = f"{folder}/heartbeat.json"
             spill = tempfile.mkdtemp(prefix="gbx-sim-")  # the tables of the day are written in parts here as the run goes, then to the Volume
@@ -104,7 +123,8 @@ def apply_runs(pdf):
             try:
                 out = run_mod.run_one(params, prep)
                 with open(f"{folder}/timing.json", "w") as f:
-                    json.dump({"inputs_s": round(t_prep, 1), "run_s": round(time.time() - t0 - t_prep, 1), "rss_peak_mb": _rss_peak_mb()}, f)
+                    json.dump({"inputs_s": round(t_prep, 1), "run_s": round(time.time() - t0 - t_prep, 1), "cpu_s": round(_cpu_s() - c0, 1), "rss_peak_mb": _rss_peak_mb(),
+                               **_machine()}, f)
                 _write_run(row, out, folder)
             finally:
                 shutil.rmtree(spill, ignore_errors=True)

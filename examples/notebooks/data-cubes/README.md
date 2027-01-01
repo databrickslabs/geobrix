@@ -113,7 +113,7 @@ Only `default` has been run and timed on Serverless. `ladder1` was run once on a
 | `default` | `gec00` and `gep01` to `gep05`, 6 members | 126 |
 | `ladder1` | `gec00` and `gep01` to `gep30`, all 31 members | 651 |
 
-The runs, the leads and the box are the same at both sizes. Only `default` has been run and timed on Serverless. `ladder1` was run once on a local Spark: 5,859 tiles of the three runs and 9,114 port rows, with every check passed. Its viewer draws the first six members, since the full product is 1,302 frames.
+The runs, the leads and the box are the same at both sizes. Only `default` has been run and timed on Serverless. `ladder1` was run once on a local Spark, from an empty Volume: 5,859 tiles of the three runs and 9,114 port rows, with every check passed. Its viewer draws the first six members, since the full product is 1,302 frames.
 
 ## What it writes
 

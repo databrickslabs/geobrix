@@ -466,3 +466,19 @@ def test_each_step_of_notebook_04_is_gated_on_its_stamp():
     assert (
         'persist(ensemble_table, port_ensemble, stamp("ensemble", ports_stamp)' in code
     )
+
+
+def test_notebook_04_checks_times_in_utc_in_any_session_zone():
+    """The checks compare UTC wall times, so a session in another zone runs them unchanged; nothing refuses it."""
+    code = _code_of(NOTEBOOK_04)
+    assert "return F.expr(f\"convert_timezone('UTC', `{column}`)\")" in code
+    assert "spark.sql.session.timeZone is UTC" not in code  # no refusal
+    for where in (
+        'utc("init_time").alias("init_time"), "lead_time", "member").collect()',  # check_tiles
+        'groupBy(utc("init_time").alias("init_time"), lead_hours',  # the valid-hour pairs
+        'hour_rows.select(utc("init_time").alias("init_time"), lead_hours',
+    ):  # after the append
+        assert where in code, where
+    assert (
+        'F.unix_micros("init_time") == widest["init_us"]' in code
+    )  # the widest hour found by instant

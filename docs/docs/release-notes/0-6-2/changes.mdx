@@ -35,7 +35,7 @@ This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0
   - A `blocks` task checks only its own arrays, their coordinates and the group for changes since the plan.
   - Read tasks use the plan the driver made, and do not read the store's metadata again.
   - Planning reads the metadata of up to 64 arrays at once, which took about 4 s off planning a 270-array store.
-  - On Serverless, a warm count of the blocks of a 270-array store took 9 s. In an earlier session, the 0.6.1 way took 108 s against 12 s.
+  - On Serverless, two warm counts of the 540 blocks of a 270-array store took 8.7 and 9.4 s. In an earlier session, one array to a task took 108 s, and shared tasks 12 s.
 
 ## Zarr cubes: reads {#zarr-cubes}
 
@@ -44,6 +44,7 @@ This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0
 - **A dimension's coordinate is found in the nearest ancestor group, not only the array's own group and the root.** It differs only for a store with a 1-D array of the same name in a group between. The public HRRR archive now reads at its root.
 - **A store with GeoZarr multiscales reads its finest level by default; pass `level=` or name the arrays by path for another.** Before, a default read returned each level's arrays as separate variables, and a default sample was refused.
 - **New options `level`, `resolution`, `bbox`, `bboxCrs`, `gridCrs` and `validTime` on `zarr_gbx`, and the same parameters on `gbx_zarr_read` and the sampling functions.** A tile-matrix pyramid level read as tiles adds `z`, `x` and `y` columns. Other reads keep their columns. See [Levels, areas and forecasts](../../readers/zarr.mdx#levels-areas-and-forecasts).
+- **A `grid_crs` that names another CRS than the store's `grid_mapping` is refused for every output, blocks and tables included.** `grid_crs` gives the CRS of a store that has none; it never overrides one.
 - **A `sel` slice across the seam of a descending global longitude wraps, as it does on an ascending one.** On an axis from 359.5 down to 0.5, `slice(10, -10)` is the 20 labels across the seam. Before, it read one side only. `slice(-10, 10)` is now the long way round, 340 labels, where before it read nothing.
 
 ## Zarr cubes: writes and sampling {#zarr-cubes-writes}

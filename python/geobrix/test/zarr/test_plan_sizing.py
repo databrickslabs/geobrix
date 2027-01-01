@@ -260,9 +260,18 @@ def test_the_time_slabs_cover_every_step_once(meta, monkeypatch):
     assert cols.tolist() == list(range(30)) and len(slabs) == 3
 
 
-def _connect_session(confs, refuse=False):
+def _not_available(key):
+    return RuntimeError(
+        "[CONFIG_NOT_AVAILABLE.WITHOUT_SUGGESTION] Configuration "
+        f"{key} is not available.  SQLSTATE: 42K0I"
+    )  # the text Serverless sends
+
+
+def _connect_session(confs, refuse=False, refused=()):
     """A stand-in Spark Connect session: its type's module names ``connect``, and its client
-    answers a Config call as the server would (``calls`` counts them)."""
+    answers a Config call as the server would (``calls`` counts them). ``refuse`` refuses
+    every call without naming a key; ``refused`` are keys refused as Serverless refuses them.
+    """
     calls = []
 
     class Client:
@@ -270,11 +279,16 @@ def _connect_session(confs, refuse=False):
             calls.append(op)
             if refuse:
                 raise RuntimeError("CONFIG_NOT_AVAILABLE")
+            for p in op.get_with_default.pairs:
+                if p.key in refused:
+                    raise _not_available(p.key)
             pairs = [(p.key, confs.get(p.key)) for p in op.get_with_default.pairs]
             return types.SimpleNamespace(pairs=pairs)
 
     def get(key, default=None):
         calls.append(key)
+        if key in refused:
+            raise _not_available(key)
         return confs.get(key, default)
 
     Session = type("SparkSession", (), {"__module__": "pyspark.sql.connect.session"})
@@ -303,3 +317,27 @@ def test_a_connect_session_that_refuses_the_call_is_asked_conf_by_conf():
     spark, calls = _connect_session({"spark.master": "local[3]"}, refuse=True)
     assert _read._task_slots(spark) == 3
     assert "spark.master" in calls
+
+
+def test_a_serverless_session_learns_its_refused_confs_once():
+    """Serverless refuses every slot conf (CONFIG_NOT_AVAILABLE, each a round trip): the first
+    read learns them from the refusals, and later reads of the session ask for none."""
+    pytest.importorskip("pyspark.sql.connect.proto")
+    spark, calls = _connect_session({}, refused=set(_read._SLOT_CONFS))
+    assert _read._slots_and_source(spark) == (1, "fallback")
+    assert len(calls) == len(
+        _read._SLOT_CONFS
+    )  # one refusal a key, then nothing to ask
+    calls.clear()
+    assert _read._slots_and_source(spark) == (1, "fallback")
+    assert calls == []
+
+
+def test_a_refused_conf_is_left_out_and_the_rest_read_in_one_call():
+    pytest.importorskip("pyspark.sql.connect.proto")
+    spark, calls = _connect_session(
+        {"spark.master": "local[5]"}, refused={"spark.default.parallelism"}
+    )
+    assert _read._task_slots(spark) == 5
+    calls.clear()
+    assert _read._task_slots(spark) == 5 and len(calls) == 1

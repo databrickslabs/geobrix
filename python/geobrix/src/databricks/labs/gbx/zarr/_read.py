@@ -36,6 +36,7 @@ import logging
 import math
 import os
 import re
+import weakref
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -265,10 +266,34 @@ _SLOT_CONFS = (
 )
 
 
-def _connect_confs(spark, keys) -> dict | None:
-    """``keys`` of a Spark Connect session in one Config call (a key that is not set is
-    ``None``), as ``spark.conf.get(key, None)`` gives each; ``None`` on any other session, or
-    when the session refuses the call. Each ``spark.conf.get`` is a round trip of its own.
+# session -> the slot confs its server refuses to read (_refused_confs)
+_REFUSED_CONFS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+_NOT_AVAILABLE = re.compile(
+    r"CONFIG_NOT_AVAILABLE.*?Configuration (\S+) is not available"
+)
+
+
+def _refused_confs(spark) -> set | None:
+    """The slot confs this session's server refuses to read (Serverless refuses every one
+    of them, ``CONFIG_NOT_AVAILABLE``), learned once a session so that a later read asks for
+    none of them: an allow-list does not change while a session lives. ``None`` for a
+    session that takes no weak reference (nothing can be kept for it)."""
+    from databricks.labs.gbx._gdal_policy import real_session
+
+    try:
+        return _REFUSED_CONFS.setdefault(real_session(spark), set())
+    except TypeError:
+        return None
+
+
+def _connect_confs(spark, keys, refused: set) -> dict | None:
+    """``keys`` of a Spark Connect session in one Config call, as ``spark.conf.get(key,
+    None)`` gives each (a key that is not set is ``None``); ``None`` on any other session.
+    Each ``spark.conf.get`` is a round trip of its own.
+
+    The server refuses the whole call when it refuses one key, and names the key: that key
+    joins ``refused`` and the call is made again without it. A refusal that names no key
+    returns ``None``, and each conf is then asked for on its own.
     """
     try:
         from databricks.labs.gbx.manager.capabilities import is_connect
@@ -276,26 +301,47 @@ def _connect_confs(spark, keys) -> dict | None:
         if not is_connect(spark):
             return None
         from pyspark.sql.connect import proto
-
-        pairs = [proto.KeyValue(key=k) for k in keys]
-        op = proto.ConfigRequest.Operation(
-            get_with_default=proto.ConfigRequest.GetWithDefault(pairs=pairs)
-        )
-        got = dict(spark.client.config(op).pairs)
-    except Exception:  # noqa: BLE001 - then each conf is asked for on its own
+    except Exception:  # noqa: BLE001
         return None
-    return {k: got.get(k) for k in keys}
+    asked = [k for k in keys if k not in refused]
+    while asked:
+        op = proto.ConfigRequest.Operation(
+            get_with_default=proto.ConfigRequest.GetWithDefault(
+                pairs=[proto.KeyValue(key=k) for k in asked]
+            )
+        )
+        try:
+            got = dict(spark.client.config(op).pairs)
+        except Exception as e:  # noqa: BLE001 - learn the refused key, or give up
+            named = _NOT_AVAILABLE.search(str(e))
+            if named is None or named.group(1) not in asked:
+                return None
+            refused.add(named.group(1))
+            asked.remove(named.group(1))
+            continue
+        return {k: got.get(k) for k in keys}
+    return {k: None for k in keys}
 
 
 def _slots_and_source(spark) -> tuple[int, str]:
-    batch = _connect_confs(spark, _SLOT_CONFS)
+    kept = _refused_confs(spark)
+    refused = set() if kept is None else kept
+    # one Config call on Spark Connect, where each conf is a round trip; not where the
+    # refusals it learns could not be kept (it would learn them again at every read)
+    batch = None if kept is None else _connect_confs(spark, _SLOT_CONFS, refused)
 
     def conf(key: str):
+        if key in refused:
+            return None
         if batch is not None and key in batch:
             return batch[key]
         try:
             return spark.conf.get(key, None)
-        except Exception:  # noqa: BLE001 - a conf the session refuses is just not there
+        except (
+            Exception
+        ) as e:  # noqa: BLE001 - a conf the session refuses is just not there
+            if "CONFIG_NOT_AVAILABLE" in str(e):
+                refused.add(key)
             return None
 
     def count(text) -> int:

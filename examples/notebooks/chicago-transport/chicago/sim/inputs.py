@@ -235,6 +235,58 @@ def place_ends(cells, nodes, in_part, near_m, far_m, centres=cell_centres):
     return pd.DataFrame({"node": node, "km": km, "far": (node >= 0) & (km * 1000.0 > near_m)}, index=cells)
 
 
+def snap_distances(demand, nodes, centres, core_m, lon0, lat0, skip_cells=()):
+    """How far each trip end was moved onto the graph: one row per trip end (`mode`, `end`, `part`, `km`, `trips`).
+
+    `demand` has `segment`, `origin_h3_r9`, `dest_h3_r9`, `origin_node`, `dest_node` (node ids) and `trips`; `nodes` has `id`,
+    `lon`, `lat`; `centres` turns cells into `(lon, lat)`. The distance is from the centre of the cell to its node; `part` is the
+    core (the cell centre within `core_m` of `(lon0, lat0)`) or the ring. An end that was not placed, and the cells of
+    `skip_cells` (the points of entry, which start at their own node), are left out; so is a cell with no centre (`centres` gives
+    NaN for an id that is no valid cell), whose trips are in `attrs["no_centre_trips"]`.
+    """
+    nd = nodes.drop_duplicates("id").set_index("id")
+    out, no_centre = [], 0.0
+    for end, cc, nc in (("origin", "origin_h3_r9", "origin_node"), ("destination", "dest_h3_r9", "dest_node")):
+        d = demand[demand[cc].notna() & demand[nc].notna()]  # a trip with no destination cell (origin-only demand) has no end there
+        d = d[(d[nc].astype("int64") >= 0) & ~d[cc].astype("int64").isin(list(skip_cells))]
+        if d.empty:
+            continue
+        cells = d[cc].to_numpy(np.int64)
+        u, inv = np.unique(cells, return_inverse=True)
+        ulon, ulat = centres(u)
+        lon, lat = np.asarray(ulon, float)[inv], np.asarray(ulat, float)[inv]
+        has = np.isfinite(lon) & np.isfinite(lat)
+        no_centre += float(d["trips"].to_numpy(float)[~has].sum())
+        d, lon, lat = d[has], lon[has], lat[has]
+        n = nd.reindex(d[nc].to_numpy(np.int64))
+        kx = np.cos(np.deg2rad(lat)) * 111.32
+        km = np.hypot((lon - n["lon"].to_numpy(float)) * kx, (lat - n["lat"].to_numpy(float)) * 110.57)
+        r_km = np.hypot((lon - lon0) * kx, (lat - lat0) * 110.57)
+        out.append(pd.DataFrame({"mode": np.where(d["segment"].astype(str).str.startswith("T"), "truck", "ev"), "end": end,
+                                 "part": np.where(r_km * 1000.0 <= core_m, "core", "ring"), "km": km, "trips": d["trips"].to_numpy(float)}))
+    res = pd.concat(out, ignore_index=True) if out else pd.DataFrame(columns=["mode", "end", "part", "km", "trips"])
+    res.attrs["no_centre_trips"] = no_centre
+    return res
+
+
+def _wquantile(x, w, q):
+    o = np.argsort(x)
+    x, c = np.asarray(x, float)[o], np.cumsum(np.asarray(w, float)[o])
+    return float(x[np.searchsorted(c, q * c[-1])]) if len(x) else float("nan")
+
+
+def snap_summary(ends, limits_km=(2, 5, 10, 25)):
+    """`snap_distances` by mode and part, weighted by trips: the trip ends, the median and 90th and 95th percentile km, and the share over each limit."""
+    rows = {}
+    for (mode, part), g in ends.groupby(["mode", "part"]):
+        w, km = g["trips"].to_numpy(float), g["km"].to_numpy(float)
+        r = {"trip_ends": float(w.sum()), "median_km": _wquantile(km, w, 0.5), "p90_km": _wquantile(km, w, 0.9), "p95_km": _wquantile(km, w, 0.95)}
+        for lim in limits_km:
+            r[f"over_{lim}_km"] = float(w[km > lim].sum() / w.sum()) if w.sum() else 0.0
+        rows[(mode, part)] = r
+    return pd.DataFrame(rows).T
+
+
 def hour_weights(demand):
     """The share of the day's trips that depart in each hour, from the periods of the demand rows (`tod`, `trips`)."""
     return st._hour_weights(demand)

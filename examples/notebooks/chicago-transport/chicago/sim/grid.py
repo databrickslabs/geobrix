@@ -107,7 +107,9 @@ def apply_runs(pdf):
     The inputs are read and built once per process; a failed run is a manifest row with status `failed` and an `error.txt`.
     """
     out_rows = []
+    prep = out = None
     for _, r in pdf.iterrows():
+        prep = out = None  # the last run's inputs and tables: let go of them before `_prepared` builds the next set (a task holds one)
         row = r.to_dict()
         params = {k: row[k] for k in ("arm", "shock", "seed", "hours", "start_h") if k in row and pd.notna(row[k])}
         params.update(json.loads(row["params_json"]) if row.get("params_json") else {})
@@ -137,6 +139,7 @@ def apply_runs(pdf):
             status, peak = "failed", 0
         out_rows.append({"run_id": row["run_id"], "shock": row["shock"], "arm": row["arm"], "rep": int(row["rep"]), "seed": int(row["seed"]),
                          "status": status, "n_agents_peak": peak, "out_dir": folder})
+    del prep, out
     return pd.DataFrame(out_rows, columns=RUN_COLS)
 
 

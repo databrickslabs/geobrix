@@ -128,7 +128,7 @@ def evening_ridge(cands, observed_evening):
     return pd.Series(out, name="load share at the evening level")
 
 
-PIN_RISE = 4e-4  # a share is pinned when a step of the grid off its best raises the objective this much on each side: a gap of 2 points on one level
+PIN_RISE = 4e-4  # a convention, used when no pair is run twice: the objective of a gap of 2 points on one level
 
 
 def axis_profiles(table, rise=PIN_RISE, axes=("m", "b")):
@@ -175,3 +175,42 @@ def best_over(table, ax="m", other="b", steps=3, gaps=("gap_evening", "gap_morni
                 best = min(best, float(sum((k[0] * xb + k[1]) ** 2 for k in lines)))
         out[float(v)] = best
     return pd.Series(out).sort_index()
+
+
+def band(table, rise=PIN_RISE, floor=None, ax="m", other="b"):
+    """The cordon shares the data cannot tell apart, from the straight-line profile of `best_over` (not the raw least run of a row).
+
+    Returns `profile` (the least objective at each cordon share, the load share at its best), `best`, `supported` (the least and
+    the highest share of the grid whose profile lies within `rise` of the best; the shares between are all within it too only if
+    the profile is flat there), `next_above` (the grid share above the upper end, NaN at the top of the grid: the true upper edge
+    lies between the two), `at_floor` (the lower end is `floor`, the lowest share the grid runs, so it is no bound of the data) and
+    `pinned` (the best lies inside the grid and the profile rises by at least `rise` one step to each side of it).
+    """
+    prof = best_over(table, ax, other)
+    x, y = prof.index.to_numpy(float), prof.to_numpy(float)
+    i = int(np.argmin(y))
+    inside = x[y <= y[i] + rise]
+    lo_s, hi_s = float(inside.min()), float(inside.max())
+    above = x[x > hi_s]
+    lo = y[i - 1] - y[i] if i > 0 else np.nan
+    hi = y[i + 1] - y[i] if i < len(y) - 1 else np.nan
+    pinned = bool(np.isfinite(lo) and np.isfinite(hi) and lo >= rise and hi >= rise)
+    floor = float(x.min()) if floor is None else float(floor)
+    return {"profile": prof, "best": float(x[i]), "supported": (lo_s, hi_s), "next_above": float(above.min()) if len(above) else float("nan"),
+            "at_floor": bool(np.isclose(lo_s, floor)), "pinned": pinned, "rise_low": float(lo), "rise_high": float(hi)}
+
+
+def seed_noise(first, second, keys=("m", "b")):
+    """How much one seed moves the objective of a pair: `first` and `second` are runs of the same pairs with two seeds (`m`, `b`, `objective`).
+
+    Returns `n` (pairs run twice), `diffs` (the change of each), `rms` (their root mean square) and `threshold`, twice the rms: two
+    shares whose objectives differ by less cannot be told apart by one run each. With no pair run twice the threshold is `PIN_RISE`
+    and `basis` says it is a convention.
+    """
+    d = first.merge(second, on=list(keys), suffixes=("", "_2"))
+    if d.empty:
+        return {"n": 0, "diffs": [], "rms": float("nan"), "threshold": PIN_RISE, "basis": "convention"}
+    diffs = (d["objective_2"] - d["objective"]).to_numpy(float)
+    rms = float(np.sqrt(np.mean(diffs ** 2)))
+    return {"n": int(len(d)), "diffs": [round(float(v), 7) for v in diffs], "pairs": [(float(a), float(b)) for a, b in zip(d[keys[0]], d[keys[1]])],
+            "rms": rms, "threshold": 2.0 * rms, "basis": "seed"}

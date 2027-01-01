@@ -19,6 +19,7 @@ from collections import defaultdict
 import numpy as np
 import pandas as pd
 
+from .. import ring
 from . import arms as arms_mod
 from . import choice
 from . import inventory as inventory_mod
@@ -33,7 +34,7 @@ OPTIONAL_FILES = ("routes", "general")  # the paths of long trips, and the hourl
 SINGLE_ARMS = ("A0", "A1")  # the arms that read the records of one source; the others read the resolved sites
 HEARTBEAT_STEPS = 120  # a run writes its progress every hour of the simulated day
 COVER_M = 2000.0  # an agent mid-route uses the travel times of the nearest origin cell with rows if one lies within this
-CORE_M = 40 * 1609.344  # the core of Part 8 (config_nb CORE_MI): the travel-time table covers its cells, the ring beyond has none
+CORE_M = ring.CORE_MI * 1609.344  # the core of Part 8: the travel-time table covers its cells, the ring beyond has none
 COVER_CORE_M = 5000.0  # inside the core a road between the cells of the table reaches a cell this far (the holes are 2 to 3.4 km)
 ARRIVE_M = 800.0  # a trip ends when the vehicle is this close to its destination at the end of a step
 PEAK_HOURS = (12, 18)  # EV load peaks from noon to 6 pm
@@ -404,19 +405,21 @@ def cover_radius_m(r_m):
     return np.where(np.asarray(r_m) <= CORE_M, COVER_CORE_M, COVER_M)
 
 
-def loo_background(p, site_ids, site_class, loo_ids):
-    """The background profile `p` (hours by sites) with each site of `loo_ids` given the mean profile of the other sites of `loo_ids`.
+def loo_background(p, site_ids, site_class, loo_ids, pool_ids=None):
+    """The background profile `p` (hours by sites) with each site of `loo_ids` given the mean profile of other sites of `pool_ids`.
 
-    A site of `loo_ids` is a TPIMS site: its own profile holds its own TPIMS series, which the calibration fits against, so it takes
-    the mean of the other TPIMS sites of its class instead (of all the other TPIMS sites when its class has no other). Any other
-    site keeps its profile. Returns a new array.
+    A site of `loo_ids` is a TPIMS site: its own profile holds its own TPIMS series, so it takes the mean of the other sites of
+    `pool_ids` of its class instead (of all the other sites of `pool_ids` when its class has no other). `pool_ids` are the fitting
+    sites (all of `loo_ids` when not given), so a held-out site's series enters no background. Any other site keeps its profile.
+    Returns a new array.
     """
     out = np.array(p, dtype=float, copy=True)
     ids = np.asarray(site_ids, dtype=np.int64)
     cls = np.asarray(site_class).astype(str)
     member = np.isin(ids, np.asarray(list(loo_ids), dtype=np.int64))
+    in_pool = member & np.isin(ids, np.asarray(list(loo_ids if pool_ids is None else pool_ids), dtype=np.int64))
     for i in np.flatnonzero(member):
-        others = member & (np.arange(len(ids)) != i)
+        others = in_pool & (np.arange(len(ids)) != i)
         same = others & (cls == cls[i])
         pool = same if same.any() else others
         if pool.any():
@@ -463,7 +466,8 @@ class Sim:
         self.start_s = float(params.get("start_h", 0.0)) * 3600.0
         self.hours = float(params.get("hours", 24.0))
         self.bg_share = float(params.get("bg_share", 1.0))  # of the truck profile
-        self.bg_loo_ids = list(params.get("bg_loo_ids") or [])  # TPIMS sites: their background is the other TPIMS sites' profile, not their own
+        self.bg_loo_ids = list(params.get("bg_loo_ids") or [])  # TPIMS sites: their background is the fitting sites' profile, not their own
+        self.bg_pool_ids = params.get("bg_pool_ids")  # the fitting TPIMS sites the background is pooled over (all of bg_loo_ids when not given)
         self.ev_bg_share = float(params.get("ev_bg_share", 0.0))  # of the charging arrivals of Part 7: no EV source but the check itself
         self.patience = tuple(params.get("patience_min", PATIENCE_MIN))
         self.ring_margin_s = float(params.get("ring_margin_min", RING_MARGIN_MIN)) * 60.0
@@ -633,10 +637,10 @@ class Sim:
         self.active = np.concatenate([self.active, new[routed | np.isin(new, walk[ok])]])
 
     def _loo_background(self):
-        """The background of the run: the profile of the inputs, with the TPIMS sites of `bg_loo_ids` given the others' profile."""
+        """The background of the run: the profile of the inputs, with the TPIMS sites of `bg_loo_ids` given the fitting sites' profile."""
         if self.bg_loo_ids:
             s = self.prep.sites
-            self.bg_p = loo_background(self.prep.bg_p, s.out_id, s.site_class, self.bg_loo_ids)
+            self.bg_p = loo_background(self.prep.bg_p, s.out_id, s.site_class, self.bg_loo_ids, self.bg_pool_ids)
 
     def _hour_start(self, hour):
         """The trucks the profile puts at each site this hour; they never take a place an agent holds."""
@@ -735,7 +739,7 @@ class Sim:
         opened = ~np.isnan(ag.t_need[idx])
         self.ttp_agent.append(idx[opened].copy())
         self.ttp_s.append(np.maximum(t - ag.t_need[idx[opened]], 0.0))
-        ag.t_need[idx], ag.need_cov[idx], ag.offered[idx] = np.nan, False, False  # the need is closed: a later one opens anew
+        ag.t_need[idx], ag.need_cov[idx], ag.offered[idx], ag.none_why[idx] = np.nan, False, False, 0  # the need is closed: a later one opens anew
         dur = np.zeros(len(idx))
         if (~tr).any():
             e = np.flatnonzero(~tr)
@@ -1040,10 +1044,15 @@ class Sim:
         ag.need_edge[idx[new]] = ag.edge[idx[new]]
         ag.need_cov[idx] |= self.tt.covered(idx) >= 0  # a site can be offered only inside the table: was the vehicle there at some step of the need
         ag.needed[idx] = True
+        if len(getattr(self, "reach", ())) != len(ag):  # the sites of its kind in reach of each vehicle at its last look (the arms write it)
+            self.reach = np.full(len(ag), -1, np.int64)
+        self.reach[idx] = -1
         got = arms_mod.assign(self.arm, idx, self.prep.sites, self.tt, self, self.rng)
+        a = np.fromiter(got.keys(), np.int64, len(got))
+        left = idx[~np.isin(idx, a)]  # offered nothing this step: none of its kind in reach, or none with room (A0, A2: all tried)
+        ag.none_why[left] = np.where(self.reach[left] > 0, NONE_FULL, NONE_REACH)
         if not got:
             return
-        a = np.fromiter(got.keys(), np.int64, len(got))
         sidx = np.fromiter(got.values(), np.int64, len(got))
         tt_s = self._tt_pairs(a, sidx)
         s = self.prep.sites
@@ -1292,6 +1301,7 @@ def _episodes(sim):
 
 
 UNSERVED = ("overflow", "trip ended", "looking at the end", "stuck")
+NONE_REACH, NONE_FULL = 1, 2  # why a vehicle that looked was offered no site: none of its kind in reach, or none of them with room
 NO_DATA = "outside the table"  # a need never inside the travel-time table: no site could be offered, so it is neither served nor overflow
 
 
@@ -1397,6 +1407,10 @@ def _metrics(sim):
     # overflow: those that never looked inside the table, and those that drove on past the sites to leave the region
     ov = np.flatnonzero(real_over)
     summary["overflow_none_offered"] = int((~ag.offered[ov]).sum())
+    # never offered a site: at its last look no site of its kind was in reach (the 20 nearest of the cell, within its hours or charge),
+    # or some were and none had room (in A0 and A2 a site is offered whether or not it has room: there, every site in reach was tried)
+    summary["overflow_no_candidate"] = int((~ag.offered[ov] & (ag.none_why[ov] != NONE_FULL)).sum())
+    summary["overflow_all_full"] = int((~ag.offered[ov] & (ag.none_why[ov] == NONE_FULL)).sum())
     summary["overflow_offered_not_served"] = int(ag.offered[ov].sum())
     summary["overflow_outside_table_need"] = int((is_over & sought & ~ag.need_cov).sum())
     summary["overflow_past_sites"] = int((is_over & ~sought).sum())

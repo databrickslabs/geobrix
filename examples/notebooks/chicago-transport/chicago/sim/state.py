@@ -42,6 +42,7 @@ _FIELDS = {
     # the need of the current stop: whether the vehicle was inside the travel-time table at some step of it, whether a site was
     # offered since, and the arc it was on when it began to look
     "need_cov": ("?", False), "offered": ("?", False), "need_edge": ("i8", -1),
+    "none_why": ("i1", 0),  # why the last look offered no site: 1 none of its kind in reach, 2 some in reach and none with room (run.NONE_*)
 }
 ROUTED = SEGMENTS  # every trip follows the shortest path of its origin and destination nodes
 

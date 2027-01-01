@@ -77,6 +77,13 @@ def _within_detour(sim, sites, idx, pos, site, t, d, detour):
     return pos[keep], site[keep], t[keep], d[keep], detour[keep]
 
 
+def _note_reach(sim, idx, pos):
+    """Write the number of sites of its kind in reach of each agent of `idx` to `sim.reach` (when the run keeps it)."""
+    reach = getattr(sim, "reach", None)
+    if reach is not None and len(idx):
+        reach[idx] = np.bincount(pos, minlength=len(idx))
+
+
 def _unaware(idx, sites, sim, out):
     """Each agent goes to the nearest site in free flow, to its `tries`-th nearest after a full one."""
     if len(idx) == 0:
@@ -84,6 +91,7 @@ def _unaware(idx, sites, sim, out):
     ag = sim.agents
     b_s, b_m = sim.budgets(idx)
     pos, site, t, d = choice.candidates_flat(idx, sim.tt, sites, b_s, b_m, pidx=0)
+    _note_reach(sim, idx, pos)
     n = len(idx)
     cnt = np.bincount(pos, minlength=n)
     first = np.cumsum(cnt) - cnt
@@ -100,6 +108,7 @@ def _aware(idx, sites, sim, out, rng):
         return
     b_s, b_m = sim.budgets(idx)
     pos, site, t, d = choice.candidates_flat(idx, sim.tt, sites, b_s, b_m, pidx=sim.pidx)
+    _note_reach(sim, idx, pos)
     if len(pos) == 0:
         return
     n = len(idx)
@@ -142,6 +151,7 @@ def _optimal(idx, sites, sim, out):
         return
     b_s, b_m = sim.budgets(idx)
     pos, site, t, d = choice.candidates_flat(idx, sim.tt, sites, b_s, b_m, pidx=sim.pidx)
+    _note_reach(sim, idx, pos)
     if len(pos) == 0:
         return
     n = len(idx)

@@ -200,9 +200,11 @@ def test_the_faf5_line_stops_after_its_last_step_and_says_the_load_share_is_not_
 def test_a_pinned_cordon_share_is_the_fit_and_faf5_is_not_read(monkeypatch):
     fit, calls = _fake_fit(lambda m, b: (m - 0.2, b - 1.0))
     monkeypatch.setattr(calfit, "fit", fit)
+    monkeypatch.setattr(calfit, "held_at", lambda *a: None)
     cal = calfit.fit_pinned(None, None, out_dir="/o", cal_means=(0.1, 0.2, 0.4, 0.6), cal_bg=(0.75, 1.0, 1.25), cal_floor=0.01,
                             faf_share=lambda: pytest.fail("FAF5 read"), run_params={}, seed=1, sites_r=None, notebook="t", inp_dir="/i")
-    assert [c[0] for c in calls] == ["/o"] and cal["cordon_basis"] == "TPIMS" and cal["pinned_m"] and cal["cordon_mean"] == 0.2
+    # the coarse least pair is inside the grid: no finer grid, and the pairs of the second seed run on their own
+    assert [c[0] for c in calls] == ["/o", "/o/seed2"] and cal["cordon_basis"] == "TPIMS" and cal["pinned_m"] and cal["cordon_mean"] == 0.2
 
 
 def test_a_fit_row_keeps_how_its_cordon_share_was_found():
@@ -257,6 +259,7 @@ def test_the_next_run_of_a_task_reads_the_inputs_again_when_the_demand_was_freed
 def test_a_faf5_share_outside_the_cordon_shares_tpims_supports_is_not_used_and_the_tpims_best_is_kept(monkeypatch):
     fit, calls = _fake_fit(lambda m, b: (b - 1.0, (0.05 * max(m - 0.1, 0.0) + 1e-5 * max(0.1 - m, 0.0)) ** 0.5))
     monkeypatch.setattr(calfit, "fit", fit)
+    monkeypatch.setattr(calfit, "held_at", lambda *a: None)
     cal = calfit.fit_pinned(None, None, out_dir="/o", cal_means=(0.1, 0.2, 0.4, 0.6), cal_bg=(0.75, 1.0, 1.25), cal_floor=0.01,
                             faf_share=lambda: (0.37, pd.DataFrame()), run_params={}, seed=1, sites_r=None, notebook="t", inp_dir="/i")
     assert [c[0] for c in calls] == ["/o", "/o/fine"]              # no line at the FAF5 share: TPIMS rejects it

@@ -18,6 +18,7 @@ To migrate from 0.5.x, see the [migration guide](./migration-0-6.mdx). For the 0
 
 ### New {#v062-new}
 
+- **[Data cubes](./release-notes/0-6-2/new.mdx#data-cubes).** `gbx_zarr_pyramid` builds GeoZarr pyramids of a Zarr cube for web maps, appends new steps and lists each build in a catalog table for SQL. Sampling reads bilinear points, tracks at their own time, lines and zones into asset tables a SQL warehouse reads. Zip snapshots share a store as one file.
 - **[Overviews from children](./release-notes/0-6-2/new.mdx#overviews).** `gbx_tiles_build_overviews` builds the coarser zoom levels of a raster tile table from its finest zoom, so the source raster is read once. `gbx_rst_tileparent_agg` and `gbx_rst_tileparent` build one parent tile from up to four children, in SQL as well as Python. Terrain tiles average heights.
 - **[Tile series](./release-notes/0-6-2/new.mdx#tile-series).** A tile table keyed by time exports one PMTiles archive or one folder for each step, in one write job. A scheduled job appends the latest step and keeps a rolling window. `gbx_tiles_build_overviews` builds the levels of each step, and `pmtiles_series_layer` draws the series with a slider. [Data cubes](./data-cubes.mdx) shows how Zarr and NetCDF cubes feed it.
 - **[GeoJSON tiles](./release-notes/0-6-2/new.mdx#geojson-tiles).** `gbx_st_asgeojson_pyramid` encodes features as GeoJSON tiles, which a static `{z}/{x}/{y}.geojson` tree serves with no tile server.
@@ -25,6 +26,7 @@ To migrate from 0.5.x, see the [migration guide](./migration-0-6.mdx). For the 0
 
 ### Changes {#v062-changes}
 
+- **[Zarr cube reads](./release-notes/0-6-2/changes.mdx#zarr-cubes).** A forecast lead reads as `INTERVAL DAY TO SECOND`, text labels as `STRING`, and a multiscale store reads its finest level by default. Plain Zarr writes carry GeoZarr attributes.
 - **[Time of a tile table](./release-notes/0-6-2/changes.mdx#tile-tables).** A `datetime` with no zone, passed as `time=` on a TIMESTAMP table, is read as UTC. Before, it was read in the session time zone.
 - **[Vector tile times](./release-notes/0-6-2/changes.mdx#vector).** `gbx_st_asmvt` and `gbx_st_asmvt_pyramid` write DATE and TIMESTAMP properties as epoch milliseconds. A new `attrs_json` argument makes a TIMESTAMP exact in any session time zone.
 - **[Zarr store on Spark Connect 4.0.0](./release-notes/0-6-2/changes.mdx#zarr-connect).** The Zarr store functions hand Spark one Arrow record batch, so a PySpark 4.0.0 Spark Connect session keeps every row.

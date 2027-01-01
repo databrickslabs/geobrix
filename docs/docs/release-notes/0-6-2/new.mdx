@@ -1,12 +1,37 @@
 ---
 title: New in 0.6.2
 sidebar_label: New
-description: What GeoBrix 0.6.2 adds — time series of tiles, overviews built from child tiles, the XYZ folder writer, GeoJSON tiles and a time column for cubes.
+description: What GeoBrix 0.6.2 adds — Zarr data cubes with pyramids and asset sampling, time series of tiles, overviews built from child tiles, the XYZ folder writer, GeoJSON tiles and a time column for cubes.
 ---
 
 # New in 0.6.2
 
-GeoBrix 0.6.2 writes a time series of tiles for a web map. It builds the coarser zoom levels of a tile pyramid from the finest one, and writes a pyramid as a folder of `{z}/{x}/{y}` files. This page lists what is new.
+GeoBrix 0.6.2 makes Zarr a governed data cube on Databricks: transactional, versioned, queryable from SQL, and ready for web maps. It writes a time series of tiles for a web map. It builds the coarser zoom levels of a tile pyramid from the finest one, and writes a pyramid as a folder of `{z}/{x}/{y}` files. This page lists what is new.
+
+## Data cubes {#data-cubes}
+
+GeoBrix 0.6.2 turns a Zarr cube into a map-shaped copy for web maps and into the time series of your assets. A pyramid holds values, not images, so a client colours it and shows the value under the cursor. A catalog table lists every build for SQL, and sampling functions write asset tables that a SQL warehouse reads. Start at [Data Cubes](../../data-cubes.mdx), then see [Zarr Pyramids and GeoZarr](../../api/zarr-pyramids.mdx) and [Zarr Sampling at Assets](../../api/zarr-sampling.mdx).
+
+- **[`gbx_zarr_pyramid`](../../api/zarr-functions.mdx#gbx_zarr_pyramid) builds a GeoZarr multiscale pyramid of a cube.**
+  - The default tile matrix set is `WebMercatorQuad`, where one 256 x 256 chunk is one XYZ tile. `WorldCRS84Quad` and `"native"` are the others.
+  - Every non-spatial dimension is kept, with its role: time, a forecast's run and lead, members and scenarios.
+  - `mode="append"` adds the source's new steps at every level. An append from a store table refuses a source that changed a step the pyramid holds.
+  - One append runs at a time, through a lease in a Delta table at the pyramid. On Databricks the pyramid must be on a Volume to append to it.
+  - The same call gives the same bytes on any cluster and memory budget. `sum` is exact for a source in longitude and latitude.
+- **`catalog_table=` lists each build in a Delta table**, with its source version, extent, dimensions and time range. `CURRENT_BUILD_SQL` gives the current build of each name. `labels` feed row filters, so grants, governed tags and ABAC apply. See [The catalog](../../api/zarr-pyramids.mdx#the-catalog).
+- **Plain Zarr writes and export copies carry GeoZarr 1.0 `proj:` and `spatial:` attributes.** GDAL 3.13, QGIS and the GeoZarr web clients read the grid without GeoBrix. `geozarr=False` turns them off. See [GeoZarr metadata](../../api/zarr-pyramids.mdx#geozarr-metadata).
+- **`chunks="web"`** lays out an array in 256 x 256 cells and one step per chunk, so one chunk is one web map tile.
+- **`gbx_zarr_export(method="zip")` writes a store or a pyramid as one `.zip` snapshot.** `zarr.storage.ZipStore` and GDAL's `/vsizip/` open it, and zarrita reads it through HTTP range requests. See [Zip snapshots](../../api/zarr-pyramids.mdx#zip-snapshots).
+- **Reads choose a level, an area and a valid time.** `gbx_zarr_read` and `zarr_gbx` take `level`, `resolution`, `bbox`, `bbox_crs`, `grid_crs` and `valid_time`. A pyramid level read as tiles adds `z`, `x` and `y` columns. See [Levels, areas and forecasts](../../readers/zarr.mdx#levels-areas-and-forecasts).
+- **Sampling reaches every kind of asset.** See [Zarr Sampling at Assets](../../api/zarr-sampling.mdx).
+  - `gbx_zarr_sample(method="bilinear")` blends the four cells around a point.
+  - `at_cols` reads each row at its own time, for ship tracks and station observations, with `at_method` and `at_tolerance`.
+  - [`gbx_zarr_sample_lines`](../../api/zarr-functions.mdx#gbx_zarr_sample_lines) samples pipelines and roads, one sample per cell with its length.
+  - [`gbx_zarr_zonal_stats`](../../api/zarr-functions.mdx#gbx_zarr_zonal_stats) gives area-weighted statistics of fields and zones, with the share each zone covers.
+  - `version_col` records the store version each row came from. Five SQL recipes read the tables these functions write.
+- **`gbx_zarr_write` takes `attrs`**, the CF attributes of the arrays a create makes. A forecast ingested from tiles or cells can then say which columns are the run and the lead, so `valid_time` reads it. See [A forecast cube from tiles or cells](../../writers/zarr.mdx#a-forecast-cube-from-tiles-or-cells).
+- **[`zarr_cube_layer`](../../api/vizx-layers.mdx#zarr_cube_layer) draws a cube on a notebook map** with a slider for each dimension and a play button. Hover shows the value, and the layer picks the finest level that fits the embed budget.
+- **New sample downloaders for weather and assets:** HRRR, EIA pipelines, AIS ship positions and GEFS forecasts, below. The [data cubes notebooks](../../notebooks/data-cubes.mdx) use them with wells, pipelines, corn fields, ships and forecasts.
 
 ## Overviews from children {#overviews}
 

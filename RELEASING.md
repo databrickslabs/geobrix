@@ -10,6 +10,7 @@ Replace `X.Y.Z` with the release version. Switch to a GitHub account with write 
 - Step 2, the agent-facing surfaces, is done.
 - Run [`gbx:versions:bump --to X.Y.Z`](scripts/commands/gbx-versions-bump.md), then resolve its report. It lists every bare old version for you to judge.
 - The release notes have a summary on `docs/docs/release-notes.mdx` and detail pages under `docs/docs/release-notes/` for the release.
+- Check the GeoZarr convention tags: `git ls-remote --tags https://github.com/zarr-conventions/proj https://github.com/zarr-conventions/spatial https://github.com/zarr-conventions/multiscales`. If `v1` exists, move `CONVENTION_TAG` in `zarr/_geozarr.py`, update the vendored schemas, and add a `changed` note.
 
 ## 2. Agent-facing surfaces
 

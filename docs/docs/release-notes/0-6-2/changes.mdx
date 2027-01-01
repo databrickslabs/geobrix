@@ -1,7 +1,7 @@
 ---
 title: Changes in 0.6.2
 sidebar_label: Changes
-description: Behavior in GeoBrix 0.6.2 that differs from 0.6.1 — the time coordinate of the NetCDF reader, the time label of Zarr tiles and the Zarr read engine, the time of a tile table, the time properties of vector tiles, the name of a CRS, the first call of a Python function, the Zarr store on a PySpark 4.0.0 Spark Connect session and sum resampling in a VRT mosaic.
+description: Behavior in GeoBrix 0.6.2 that differs from 0.6.1 — the time coordinate of the NetCDF reader, the time label of Zarr tiles, Zarr leads, text labels, levels and the Zarr read engine, GeoZarr attributes on plain Zarr writes, Zarr sampling at the seam, the sample downloaders' retries, the time of a tile table, the time properties of vector tiles, the name of a CRS, the first call of a Python function, the Zarr store on a PySpark 4.0.0 Spark Connect session and sum resampling in a VRT mosaic.
 ---
 
 # Changes in 0.6.2
@@ -36,6 +36,35 @@ This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0
   - Read tasks use the plan the driver made, and do not read the store's metadata again.
   - Planning reads the metadata of up to 64 arrays at once, which took about 4 s off planning a 270-array store.
   - On Serverless, a warm count of the blocks of a 270-array store took 9 s. In an earlier session, the 0.6.1 way took 108 s against 12 s.
+
+## Zarr cubes: reads {#zarr-cubes}
+
+- **A CF `forecast_period` coordinate reads as `INTERVAL DAY TO SECOND` instead of its stored number.** `sel` takes an ISO 8601 duration such as `"PT24H"`, or a `datetime.timedelta`. A duration coordinate with neither `standard_name: forecast_period` nor a `timedelta64` type reads as before.
+- **A dimension labelled by text reads as a `STRING` column with its labels, and `sel` takes the labels.** Before, such a dimension had no readable labels. A number for it is now refused as "not a text label": pass the label as a string.
+- **A dimension's coordinate is found in the nearest ancestor group, not only the array's own group and the root.** It differs only for a store with a 1-D array of the same name in a group between. The public HRRR archive now reads at its root.
+- **A store with GeoZarr multiscales reads its finest level by default; pass `level=` or name the arrays by path for another.** Before, a default read returned each level's arrays as separate variables, and a default sample was refused.
+- **New options `level`, `resolution`, `bbox`, `bboxCrs`, `gridCrs` and `validTime` on `zarr_gbx`, and the same parameters on `gbx_zarr_read` and the sampling functions.** A tile-matrix pyramid level read as tiles adds `z`, `x` and `y` columns. Other reads keep their columns. See [Levels, areas and forecasts](../../readers/zarr.mdx#levels-areas-and-forecasts).
+- **A `sel` slice across the seam of a descending global longitude wraps, as it does on an ascending one.** On an axis from 359.5 down to 0.5, `slice(10, -10)` is the 20 labels across the seam. Before, it read one side only. `slice(-10, 10)` is now the long way round, 340 labels, where before it read nothing.
+
+## Zarr cubes: writes and sampling {#zarr-cubes-writes}
+
+- **Plain Zarr writes and export copies carry GeoZarr 1.0 `proj:` and `spatial:` attributes (Zarr v3 only).** Pass `geozarr=False` for the previous output. An `append` to a plain store made before 0.6.2 adds them. See [GeoZarr metadata](../../api/zarr-pyramids.mdx#geozarr-metadata).
+- **`gbx_zarr_write` writes an `xarray.Dataset` with a 0-d variable or coordinate**, such as a CF `spatial_ref` grid mapping. Before, the write failed in a task.
+- **`gbx_zarr_write` takes `attrs`** for the arrays a `create` makes. It refuses the attributes the write sets itself, attributes named `gbx:`, and any mode but `create`, each with a `Fix:`.
+- **`gbx_zarr_sample` takes `method="bilinear"`, `key_col`, `at_cols`, `at_method`, `at_tolerance` and `version_col`.** `method="nearest"` is the default and reads as before.
+- **A nearest tie goes to the label stored first, for `sel` and for sampling alike.** On an ascending global longitude, a point exactly between the last cell and the first now reads the first cell, index 0. Before, it read the last.
+- **A single `at_method="previous"` on a mix of time and text dimensions is refused.** Text has no order. Give a dict with `"previous"` for the time and `"exact"` or `"nearest"` for the text.
+- **Pyramid values are fixed per chunk.** A pyramid's coarse levels come from a warp of one chunk at a time, at the level's own scale. So `bilinear` and `average` edge values, and `sum` at cells that lie on an edge, can differ from one whole-raster GDAL warp. The values are the same on any cluster and memory budget.
+
+## Sample downloaders {#sample-downloaders}
+
+- **The sample downloaders try a dropped connection again.** A connection that drops or times out is tried 3 times in all, after pauses of 0.5 s and then 1 s. A dropped connection to a proxy is tried again too.
+  - A refused host, an HTTP error status (a proxy's 407 among them), a TLS failure and a failed size check are not tried again.
+  - The STAC downloads and the Overture asset fetches keep their own retry loops.
+- **[`CsbDownloader`](../../sample-data/csb-downloader.mdx) fetches the national zip as byte ranges, eight at a time, and clips the state through its box.** The clip reads only the state's box through the file's spatial index, and reads the whole layer again if the counts differ.
+  - A part that is longer than its range, or sent with a `Content-Encoding` other than identity, is refused before it is written.
+  - A server that answers a range with the whole file falls back to one download, capped at the probed size.
+- **The [ERA5](../../sample-data/arco-era5-downloader.mdx) and [GEFS](../../sample-data/gefs-downloader.mdx) helpers copy each file to its final name in place.** They skip the scratch folder and the rename, two slow Volume steps for each file. A marker or a stamp, written after the files, says which files are whole. See [Robust Volume writes](../../sample-data/overview.mdx#robust-volume-writes).
 
 ## CRS names {#crs-names}
 

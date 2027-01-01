@@ -182,6 +182,14 @@ A Volume is a FUSE mount. A write at an offset can fail with `EIO`, and a listin
 4. A transient error is tried again with a backoff. A 403 on a signed link is signed again once. When the tries run out, `VolumeWriteError` is raised.
 5. After the run, every file is checked by its own path, not by a listing, with a retry.
 
+The [ERA5](./arco-era5-downloader) and [GEFS](./gefs-downloader) helpers copy each file to its final name in place instead, with no scratch folder and no rename. That saves two slow Volume steps for each file, and gives up three things:
+
+- a reader can see a part-written file while the copy runs;
+- a good file already at the name is overwritten, so a reader of it can see a torn file;
+- when the last try fails, the file is removed, and an older good file goes with it.
+
+So each of them writes a marker or a stamp after the files, and keeps a file only by it. Read their output after the call returns.
+
 The folder `_gbx_manifest/` in the output folder records path, size, sha256 and status for each file. A re-run fetches only the files that are missing or fail the check. Each run, or each `part=`, writes its own file in that folder, and a re-run reads them all as one. So parts that run at once into one folder never overwrite each other.
 
 The folder `_gbx_manifest/` and a scratch folder `.gbx_scratch/` begin with `_` or `.`, so Spark and `file_gbx` skip them. A scratch folder that a killed run left behind is removed by the next run when it is over 6 hours old.

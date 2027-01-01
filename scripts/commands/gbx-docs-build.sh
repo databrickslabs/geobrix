@@ -200,6 +200,20 @@ if ! cd "$PROJECT_ROOT/docs"; then
     exit $EXIT_CODE
 fi
 
+# docs/node_modules is untracked, so a linked worktree has none. Link the main checkout's when both lock files are
+# the same; otherwise say how to install.
+if [ ! -e node_modules ]; then
+    NM="$(gbx_resolve_untracked docs/node_modules)" || NM=""
+    if [ -n "$NM" ] && cmp -s package-lock.json "$(dirname "$NM")/package-lock.json"; then
+        ln -s "$NM" node_modules
+    else
+        echo -e "${RED}PRECONDITION MISSING: docs/node_modules (run 'npm ci' in docs/); the docs build not run${NC}"
+        EXIT_CODE=1
+        restart_servers
+        exit $EXIT_CODE
+    fi
+fi
+
 # Clear stale Docusaurus cache + prior build so a corrupt cache can't break a
 # subsequent `gbx:docs:dev` (the user's port-3000 server). Both are gitignored.
 rm -rf "$PROJECT_ROOT/docs/.docusaurus" "$PROJECT_ROOT/docs/build"

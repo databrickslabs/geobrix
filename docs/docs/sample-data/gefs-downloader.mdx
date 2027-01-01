@@ -73,7 +73,7 @@ Returns the paths, with runs outermost, then members, then leads. Each file is `
 - Every piece must start with `GRIB` and end with `7777`. A GRIB2 piece must also be as long as its own section 0 says. A piece that fails raises with a `Fix:`, and no file is written.
 - A message the index lacks raises with a `Fix:`. It names the message, the run, the member and the lead. The same variable at two levels is two messages: `TMP` at `850 mb` is not `TMP` at `2 m above ground`.
 - A variable and level that the index lists twice, such as two averaging periods, raises. Name a message that is listed once.
-- A file that is there is kept only when it is whole and its stamp matches. The stamp is a hidden file beside it, `.<name>.stamp`, that holds the bucket, the messages the file was built from, in order, and its size. The helper writes it last.
+- A file that is there is kept only when it is whole and its stamp matches. The stamp is a hidden file beside it, `.<name>.stamp`, that holds the bucket, the messages the file was built from, in order, and its size. The helper writes it last. A download that stopped part way can be run again into the same folder. It keeps each file written whole, with its stamp, and fetches the others.
 - A changed bucket, a changed list of `messages`, or the same messages in another order builds the file again. A write that was cut off before its stamp is built again on the next run.
 - Every request goes through the GeoBrix HTTP guards. A server that answers a range with the whole file is refused, and so is a piece longer than its range.
 - A run or lead that is not on the bucket raises with a `Fix:` that names the file. Files already written stay.
@@ -82,12 +82,12 @@ Returns the paths, with runs outermost, then members, then leads. Each file is `
 
 ## Licence
 
-The AWS Registry of Open Data entry for [NOAA Global Ensemble Forecast System (GEFS)](https://registry.opendata.aws/noaa-gefs/) gives this licence. NOAA manages the data set.
+The AWS Registry of Open Data entry for [NOAA Global Ensemble Forecast System (GEFS)](https://registry.opendata.aws/noaa-gefs/) gives this licence. NOAA's National Centers for Environmental Prediction (NCEP) produce GEFS, and NOAA manages the data set.
 
 > NOAA data disseminated through NODD are open to the public and can be used as desired. NOAA requests attribution for the use or dissemination of unaltered NOAA data. However, it is not permissible to state or imply endorsement by or affiliation with NOAA. If you modify NOAA data, you may not state or imply that it is original, unaltered NOAA data.
 
 The entry asks for this citation: "NOAA Global Ensemble Forecast System (GEFS) was accessed on `DATE` from https://registry.opendata.aws/noaa-gefs."
 
-A file from this helper holds a few messages of the original, so it is modified data. Credit NOAA GEFS and do not call the files unaltered.
+A file from this helper holds a few messages of the original, so it is modified data. Credit NOAA NCEP GEFS, and do not call the files unaltered.
 
 Serverless-safe: driver-side reads, with no runtime Spark-config mutation or JVM-bridge access.

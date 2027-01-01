@@ -334,6 +334,45 @@ def test_a_stamp_cut_off_half_written_builds_the_file_again(tmp_path):
     assert len(calls) == n  # the stamp is whole again
 
 
+def test_a_fetch_stopped_part_way_then_run_again_fetches_only_the_missing_files(
+    tmp_path,
+):
+    # a dropped connection stops the download; the files written whole, with their stamps, are kept by the next call
+    import re
+
+    get, calls = _serve()
+    kw = dict(
+        runs=[dt.datetime(2024, 9, 24)],
+        members=["gec00", "gep01"],
+        leads=range(0, 13, 6),
+        workers=1,
+    )
+
+    def flaky(url, headers=None):
+        if "/gep01.t00z.pgrb2a.0p50.f006" in url:
+            raise OSError("connection reset")
+        return get(url, headers)
+
+    def file_of(url):  # the file a request is for
+        m = re.search(r"/(gec00|gep\d\d)\.t00z\.pgrb2a\.0p50\.f(\d{3})", url)
+        return GefsDownloader.file_name(
+            dt.datetime(2024, 9, 24), m.group(1), int(m.group(2))
+        )
+
+    with pytest.raises(OSError, match=r"gep01 f006.*run download again.*kept"):
+        GefsDownloader(_get=flaky).download(str(tmp_path), **kw)
+    stamped = {n[1:-6] for n in os.listdir(tmp_path) if n.endswith(".stamp")}
+    assert "gefs_2024092400_gep01_f006.grib2" not in stamped and len(stamped) >= 3
+    n = len(calls)
+    out = GefsDownloader(_get=get).download(str(tmp_path), **kw)
+    assert len(out) == 6
+    missing = {os.path.basename(p) for p in out} - stamped
+    assert {
+        file_of(u) for u, _ in calls[n:]
+    } == missing  # only the files with no stamp are fetched again
+    assert "gefs_2024092400_gep01_f006.grib2" in missing
+
+
 def test_another_bucket_builds_the_file_again(tmp_path):
     get, calls = _serve()
     GefsDownloader(_get=get).download(str(tmp_path), **KW)

@@ -228,7 +228,8 @@ class GefsDownloader:
             except OSError as exc:
                 raise OSError(
                     f"{where}: {redact_urls(exc)}. Fix: check that the run is on the "
-                    f"bucket ({self._host}); run it again, and the files already written are kept."
+                    f"bucket ({self._host}), then run download again into the same folder: each file that was written "
+                    "whole, with its stamp, is kept, and only the others are fetched."
                 ) from exc
             return dest
 

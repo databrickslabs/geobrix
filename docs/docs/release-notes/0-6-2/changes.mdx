@@ -52,12 +52,12 @@ This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0
 ## Zarr store on Spark Connect 4.0.0 {#zarr-connect}
 
 - **The [Zarr store functions](../../api/zarr-functions.mdx) hand Spark each internal table as one Arrow record batch.**
-  - A Spark Connect session on PySpark 4.0.0 keeps only the first record batch of a table made of several, and drops the other rows without an error ([SPARK-53342](https://issues.apache.org/jira/browse/SPARK-53342), fixed in Spark 4.0.1). Classic sessions and PySpark 4.0.1 and later are not affected.
+  - A Spark Connect session on PySpark 4.0.0 keeps only the first record batch of a table made of several. It drops the other rows without an error ([SPARK-53342](https://issues.apache.org/jira/browse/SPARK-53342), fixed in Spark 4.0.1). Classic sessions and PySpark 4.0.1 and later are not affected.
   - Before, a store function on such a session could lose rows of a table it built from more than one batch. GeoBrix now combines the batches first.
 
 ## VRT mosaics {#vrt-mosaic}
 
 - **[`mint_vrt`](../../api/vrt-mosaic.mdx) warns when `resampling="sum"` warps a member to another CRS.**
-  - GDAL's `sum` kernel can undercount a cell whose west edge lies exactly on a source cell edge, down to 0.78 of its true sum, and to 0.5 in an overview. GDAL 3.13 and earlier have the defect ([GDAL issue 15413](https://github.com/OSGeo/gdal/issues/15413)).
+  - GDAL's `sum` kernel can undercount a cell whose west edge lies exactly on a source cell edge. Such a cell can read as low as 0.78 of its true sum, and 0.5 in an overview. GDAL 3.13 and earlier have the defect ([GDAL issue 15413](https://github.com/OSGeo/gdal/issues/15413)).
   - A member in the same CRS as the mosaic is exact, and `average` and the other resamplings are not affected. GDAL reads the VRT when a window is read, so GeoBrix cannot correct the values.
   - The warning appears once per call.

@@ -283,7 +283,7 @@ class LidarGbxReader(DataSourceReader):
                 bounds = _header_bounds(reader.header)
             limit = _readable_points(reader.header, local, st.st_size, hook, table)
             yield from _checked_chunks(
-                laspy, local, reader, limit, self.chunk_size, _emit, hook
+                laspy, local, reader, limit, self.chunk_size, _emit, hook, table
             )
 
     def _skip(self, local: str, message: str) -> None:
@@ -1157,11 +1157,21 @@ class _Cursor:
             self._owned = None
 
 
-def _lost(hook, first, end, exc) -> None:
+def _lost(hook, first, end, exc, chunks=None) -> None:
+    """A bad record for points ``[first, end)``. ``chunks`` (first and last LAZ
+    chunk index, or None) is named in the message with the points lost."""
+    where = ""
+    if chunks is not None:
+        a, b = chunks
+        where = (
+            f" (LAZ chunk {a}"
+            + (f" to {b}" if b != a else "")
+            + f", {end - first} points lost)"
+        )
     hook(
         f"points={first}-{end - 1}",
         _quarantine.error_class(exc),
-        f"points {first} to {end - 1} could not be decoded: "
+        f"points {first} to {end - 1}{where} could not be decoded: "
         + _quarantine.describe(exc),
     )
 
@@ -1171,13 +1181,17 @@ class _Losses:
 
     def __init__(self, hook):
         self.hook, self.first, self.end, self.exc = hook, None, None, None
+        self.chunks = None
 
-    def add(self, first: int, end: int, exc) -> None:
+    def add(self, first: int, end: int, exc, chunks=None) -> None:
         if self.end == first:
             self.end = end
+            if chunks is not None:
+                lo = self.chunks[0] if self.chunks is not None else chunks[0]
+                self.chunks = (lo, chunks[1])
             return
         self.flush()
-        self.first, self.end, self.exc = first, end, exc
+        self.first, self.end, self.exc, self.chunks = first, end, exc, chunks
 
     def unread_before(self, at: int) -> int:
         """Points not read in a row up to ``at`` (0 when ``at`` was read)."""
@@ -1185,8 +1199,8 @@ class _Losses:
 
     def flush(self) -> None:
         if self.first is not None:
-            _lost(self.hook, self.first, self.end, self.exc)
-        self.first = self.end = None
+            _lost(self.hook, self.first, self.end, self.exc, self.chunks)
+        self.first = self.end = self.chunks = None
 
 
 def _raise_if_environment(exc: BaseException) -> None:
@@ -1242,10 +1256,71 @@ def _next_readable(cur, at: int, end: int) -> int:
     return at + hi * step
 
 
-def _narrow(cur, start: int, end: int, emit, lost):
-    """Re-read the failed chunk ``[start, end)`` in pieces: the points that
+def _laz_spans(table, limit: int):
+    """``[(first, end, index), ...]``: the points of each LAZ chunk of ``table``
+    below ``limit``, or None when there is no table (a LAS file, or laszip)."""
+    if table is None:
+        return None
+    spans, at = [], 0
+    for i, (points, _) in enumerate(table.entries):
+        n = table.chunk_size if table.chunk_size is not None else int(points)
+        if n <= 0:
+            continue
+        if at >= limit:
+            break
+        spans.append((at, min(at + n, limit), i))
+        at += n
+    return spans
+
+
+def _narrow_laz(cur, start: int, end: int, emit, lost, spans):
+    """Re-read the failed range ``[start, end)`` of a LAZ file one LAZ chunk at a
+    time. A chunk is decoded whole, from its first point, and its points are kept
+    only when that read succeeds. Otherwise the part of it in the range is lost,
+    as a unit, and the record names the chunk and the points lost.
+
+    Where damage starts is not known: after a seek lazrs 0.9.0 decodes a damaged
+    chunk without an error up to the damage and returns garbage after it, so a
+    read of a piece of a chunk proves nothing about the points around it. Every
+    chunk but the last holds exactly the LAZ chunk size, so a chunk that does not
+    decode whole is damaged. The last chunk holds fewer points, and a header can
+    declare more than the file holds; a failed whole read of it cannot be told
+    from that, so the last chunk is read in pieces (:func:`_narrow_pieces`): the
+    points that decode are kept. Returns True when any point was read."""
+    kept = False
+    last = spans[-1][2] if spans else None
+    for first, stop, index in spans:
+        a, b = max(start, first), min(end, stop)
+        if a >= b:
+            continue
+        points, err = _try(cur, first, stop - first)
+        if points is None:
+            if index == last:
+                kept |= yield from _narrow_pieces(cur, a, b, emit, lost, (index, index))
+            else:
+                lost.add(a, b, err, (index, index))
+            continue
+        kept = True
+        whole = (a, b) == (first, stop)
+        batch = emit(points if whole else points[a - first : b - first], a)
+        if batch is not None:
+            yield batch
+    return kept
+
+
+def _narrow(cur, start: int, end: int, emit, lost, spans=None):
+    """Re-read the failed chunk ``[start, end)``: a LAZ file (``spans``) one LAZ
+    chunk at a time (:func:`_narrow_laz`), any other file in pieces
+    (:func:`_narrow_pieces`). Returns True when any point was read."""
+    if spans is not None:
+        return (yield from _narrow_laz(cur, start, end, emit, lost, spans))
+    return (yield from _narrow_pieces(cur, start, end, emit, lost))
+
+
+def _narrow_pieces(cur, start: int, end: int, emit, lost, chunks=None):
+    """Re-read the failed range ``[start, end)`` in pieces: the points that
     decode are kept; a stretch that does not is skipped to where reading works
-    again and is a loss; the rest of the chunk is then tried in one read.
+    again and is a loss; the rest of the range is then tried in one read.
     Returns True when any point was read."""
     s, kept = start, False
     while s < end:
@@ -1253,11 +1328,11 @@ def _narrow(cur, start: int, end: int, emit, lost):
         points, err = _try(cur, s, m)
         if points is None:
             nxt = _next_readable(cur, s, end)
-            lost.add(s, nxt, err)
+            lost.add(s, nxt, err, chunks)
             s = nxt
             if s >= end:
                 break
-            points, _ = _try(cur, s, end - s)  # the rest of the chunk at once
+            points, _ = _try(cur, s, end - s)  # the rest of the range at once
             if points is None:
                 continue
             m = end - s
@@ -1269,7 +1344,7 @@ def _narrow(cur, start: int, end: int, emit, lost):
     return kept
 
 
-def _checked_chunks(laspy, local, reader, limit, chunk_size, emit, hook):
+def _checked_chunks(laspy, local, reader, limit, chunk_size, emit, hook, table=None):
     """Read points ``[0, limit)`` chunk by chunk. A chunk that fails (a LAZ
     decode error, a Rust panic included) is re-read in pieces of
     :data:`_SALVAGE_POINTS` to keep every point that decodes (see
@@ -1281,6 +1356,7 @@ def _checked_chunks(laspy, local, reader, limit, chunk_size, emit, hook):
     cur = _Cursor(laspy, local, reader)
     lost = _Losses(hook)
     give_up = max(_GIVE_UP_CHUNKS * chunk_size, _GIVE_UP_POINTS)
+    spans = _laz_spans(table, limit) if reader.header.are_points_compressed else None
     start = 0
     try:
         while start < limit:
@@ -1292,7 +1368,7 @@ def _checked_chunks(laspy, local, reader, limit, chunk_size, emit, hook):
                 if batch is not None:
                     yield batch
                 continue
-            yield from _narrow(cur, start, end, emit, lost)
+            yield from _narrow(cur, start, end, emit, lost, spans)
             start = end
             if lost.unread_before(start) >= give_up and start < limit:
                 lost.add(start, limit, err)

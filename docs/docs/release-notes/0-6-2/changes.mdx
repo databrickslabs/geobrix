@@ -68,5 +68,5 @@ This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0
   - A run of `0xFF` bytes in the GPS-time data, as erased storage or a failed copy leaves, overflowed the stack of `lazrs` 0.8.2 and earlier. No error reached Python, and the worker died.
   - Now `lazrs` raises a `LazrsError`. With `on_error` set to `skip` or `quarantine`, the reader keeps the chunks that decode and records each lost one. Otherwise the read fails with the error.
   - The reader no longer scans the compressed points for such a run before decoding, so they are not read a second time. With a `lazrs` before 0.9.0, or the `laszip` backend, it still does.
-  - A chunk garbled part way now gives the points before the damage. Before, the whole chunk was one lost record. The garbage after the damage is set aside when it lies outside the header bounds. A few garbage points can fall inside and be read.
+  - A LAZ chunk that does not decode is lost whole, as one record that names the chunk and the points lost. `lazrs` 0.9.0 decodes a damaged chunk without an error up to the damage, so no point of the chunk is kept. The last chunk of a file holds fewer points, so it is still read in pieces.
   - The decoded values of valid LAZ files are the same as with `lazrs` 0.8.2.

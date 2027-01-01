@@ -872,29 +872,24 @@ def _recorded_points(recs):
     return n
 
 
-# Points of a garbled chunk that decode to garbage inside the header bounds, so that
-# the bounds check reads them. Measured on the files below: 4 and 2 of about 37,000
-# and 45,000 (lazrs 0.9.0).
-_GARBAGE_INSIDE_BOUNDS = 20
-
-
 @pytest.mark.parametrize("at", [0.3, 0.5])
-def test_lidar_garbled_laz_chunk_keeps_the_points_before_the_garbling(tmp_path, at):
-    """Real garbled compressed data. lazrs 0.9.0 decodes the points of the chunk
-    before the garbling, and a read that starts after it returns garbage without an
-    error. The four sound chunks are read, and so are the points of the garbled
-    chunk that come before the damage. The garbage is a record (it lies outside
-    the header bounds); a handful of garbage points inside the bounds are read
-    as data. Every point is a row or recorded. (lazrs 0.8.2 failed the whole chunk
-    instead, 50,000 points lost and none read wrongly.)"""
+def test_lidar_garbled_laz_chunk_reads_no_point_that_is_not_in_the_file(tmp_path, at):
+    """Real garbled compressed data: the LAZ chunk that does not decode is lost
+    whole, as one record naming the chunk and the points lost, and every row is a
+    point of the file. lazrs 0.9.0 decodes a garbled chunk without an error up to
+    the damage after a seek and returns garbage after it, so no point of the chunk
+    is kept: where the damage starts is not known."""
     path, original = _garbled_laz(tmp_path, at)
     rows, recs = _read(tmp_path, path, "lidar_gbx", {"dimensions": "x,y,z"})
     assert rows and recs
-    assert (
-        len([r for r in rows if _raw_xyz(r) not in original]) <= _GARBAGE_INSIDE_BOUNDS
-    )
-    assert len(rows) >= 160_000
+    assert [r for r in rows if _raw_xyz(r) not in original] == []
+    assert len(rows) == 160_000  # the four sound chunks
     assert len(rows) + _recorded_points(recs) == 210_000
+    (rec,) = recs
+    first = int(rec["record_index"][len("points=") :].split("-")[0])
+    chunk = first // 50_000
+    assert rec["record_index"] == f"points={chunk * 50_000}-{chunk * 50_000 + 49_999}"
+    assert f"LAZ chunk {chunk}, 50000 points lost" in rec["error_message"]
 
 
 def test_lidar_garbled_laz_that_decodes_without_an_error_is_set_aside(tmp_path):
@@ -922,9 +917,7 @@ def test_lidar_all_zero_points_read_after_a_reopen_are_data(tmp_path):
     path, original = _garbled_laz(tmp_path, 0.5, zero_points=(1500, 1998, 1999))
     rows, recs = _read(tmp_path, path, "lidar_gbx", {"dimensions": "x,y,z"})
     assert len(_at_offset_corner(rows)) == 3
-    assert (
-        len([r for r in rows if _raw_xyz(r) not in original]) <= _GARBAGE_INSIDE_BOUNDS
-    )
+    assert [r for r in rows if _raw_xyz(r) not in original] == []
     assert len(rows) + _recorded_points(recs) == 210_000
 
 

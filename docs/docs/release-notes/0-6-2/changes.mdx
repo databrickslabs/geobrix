@@ -1,7 +1,7 @@
 ---
 title: Changes in 0.6.2
 sidebar_label: Changes
-description: Behavior in GeoBrix 0.6.2 that differs from 0.6.1 — the time coordinate of the NetCDF reader, the time label of Zarr tiles, the time of a tile table, the time properties of vector tiles and the first call of a Python function.
+description: Behavior in GeoBrix 0.6.2 that differs from 0.6.1 — the time coordinate of the NetCDF reader, the time label of Zarr tiles, the time of a tile table, the time properties of vector tiles, the first call of a Python function and the Zarr store on a PySpark 4.0.0 Spark Connect session.
 ---
 
 # Changes in 0.6.2
@@ -48,3 +48,9 @@ This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0
 - **Where SQL functions exist, the first Python call of `gbx_bng_eastnorthasbng`, `gbx_quadbin_distance`, `gbx_quadbin_kloop` and `gbx_quadbin_kring` registers the faster SQL expression level.**
   - Before, the first call ran at the Python level.
   - Serverless creates no SQL functions, so it keeps the Python level.
+
+## Zarr store on Spark Connect 4.0.0 {#zarr-connect}
+
+- **The [Zarr store functions](../../api/zarr-functions.mdx) hand Spark each internal table as one Arrow record batch.**
+  - A Spark Connect session on PySpark 4.0.0 keeps only the first record batch of a table made of several, and drops the other rows without an error ([SPARK-53342](https://issues.apache.org/jira/browse/SPARK-53342), fixed in Spark 4.0.1). Classic sessions and PySpark 4.0.1 and later are not affected.
+  - Before, a store function on such a session could lose rows of a table it built from more than one batch. GeoBrix now combines the batches first.

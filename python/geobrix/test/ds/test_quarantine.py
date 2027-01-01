@@ -1166,12 +1166,33 @@ def test_lidar_range_plan_is_fast_for_a_file_of_many_chunks():
     limit = 50_000 * 20_000
     spans = L._laz_spans(table, limit)
     t = time.perf_counter()
-    plan = L._plan_ranges(limit, 50_000, spans)
+    plan = list(L._plan_ranges(limit, 50_000, spans))
     elapsed = time.perf_counter() - t
     assert len(plan) == 20_000 and plan[0] == (0, 50_000) and plan[-1][1] == limit
     assert elapsed < 1.0, f"planning {len(plan)} ranges took {elapsed:.2f} s"
-    plan = L._plan_ranges(limit, 1_000_000, spans)
+    plan = list(L._plan_ranges(limit, 1_000_000, spans))
     assert len(plan) == 1000 and all(b - a == 1_000_000 for a, b in plan)
+
+
+def test_lidar_range_plan_is_lazy():
+    """A file with no chunk table is read chunkSize points at a time, as it was
+    before: a huge point count is no list of ranges in memory (924 MiB for 100
+    million points at chunkSize 10, when the plan was a list)."""
+    import inspect
+    import itertools
+    import tracemalloc
+
+    from databricks.labs.gbx.ds import lidar as L
+
+    plan = L._plan_ranges(10**12, 10, None)
+    assert inspect.isgenerator(plan)
+    tracemalloc.start()
+    first = list(itertools.islice(plan, 1000))
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert first[0] == (0, 10) and first[-1] == (9990, 10_000)
+    assert peak < 1 << 20
+    assert next(L._plan_ranges(10**12, 10, None)) == (0, 10)
 
 
 def _plain_read(path, options):

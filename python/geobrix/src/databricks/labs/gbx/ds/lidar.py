@@ -1440,17 +1440,18 @@ def _narrow_pieces(cur, start: int, end: int, emit, lost, chunks=None):
 
 
 def _plan_ranges(limit: int, chunk_size: int, spans):
-    """``[(start, end), ...]``: the read ranges that cover ``[0, limit)``, each about
-    ``chunk_size`` points, planned once per file. With a LAZ chunk table (``spans``)
+    """The read ranges ``(start, end)`` that cover ``[0, limit)``, each about
+    ``chunk_size`` points, one at a time (a generator: a file with no chunk table
+    and a huge point count holds no plan in memory). With a LAZ chunk table (``spans``)
     a range is cut back to the last LAZ chunk boundary at or below ``chunk_size``
     points on, and holds at least one chunk. lazrs 0.9.0 raises on a damaged chunk
     only where the decoder reaches its end, so a range that ended inside one would
     succeed and return garbage. A range of whole chunks fails whole. A range
     therefore holds at most ``max(chunk_size, the points of the biggest LAZ chunk)``
-    points. The chunk ends are searched by bisection, so planning costs
-    O(ranges x log chunks)."""
+    points. The list of chunk ends is built once, and searched by bisection, so
+    planning costs O(ranges x log chunks)."""
     stops = [stop for _, stop, _ in spans] if spans else None
-    plan, start = [], 0
+    start = 0
     while start < limit:
         end = min(start + chunk_size, limit)
         if stops is not None and end < limit:
@@ -1460,9 +1461,8 @@ def _plan_ranges(limit: int, chunk_size: int, spans):
                 if k >= 0 and stops[k] > start
                 else stops[bisect.bisect_right(stops, start)]
             )
-        plan.append((start, end))
+        yield start, end
         start = end
-    return plan
 
 
 def _chunk_names(spans, first: int, end: int):

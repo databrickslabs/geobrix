@@ -50,7 +50,7 @@ recursively and one partition per file is planned.
 | `classFilter` | _none_ | `points` | Comma-separated LAS classification codes to keep (e.g. `"2"` for ground, `"2,3,4,5"` for ground + low/medium/high vegetation). Points not matching the filter are dropped. Absent = keep all. |
 | `returnFilter` | _none_ | `points` | Integer return number to keep (1-based: `1` = first return, `2` = second, …). Absent = keep all returns. |
 | `decimate` | `"1"` | `points` | Keep every N-th point (e.g. `"10"` = 10 % density). `1` = no decimation. |
-| `chunkSize` | `"1000000"` | `points` | Points read per internal batch (controls per-task memory, not partition count). A LAZ file is read in whole LAZ chunks. A batch ends on a chunk boundary at or below `chunkSize` and holds at least one chunk. |
+| `chunkSize` | `"1000000"` | `points` | Points read per internal batch (controls per-task memory, not partition count). With `lazrs`, a LAZ file is read in whole LAZ chunks. A batch ends on a chunk boundary at or below `chunkSize` and holds at least one chunk. With `laszip`, a batch is `chunkSize` points. |
 | `dimensions` | _all_ | `points` | Comma-separated subset of the base point columns to return (e.g. `"x,y,z,classification"`), emitted in schema order. The reader reads only the requested dimensions — plus any needed by `classFilter`/`returnFilter` — so projecting to what you need cuts per-point I/O and memory. Absent = all base columns; an unknown name errors. |
 | `checkHeaderBounds` | `"true"` | `points` | Sets aside points far outside the bounds the file header declares, as `PointOutOfBounds` bad records. The bounds are widened on every side by their largest extent (of x, y and z) plus one scale step, so a header that was not updated after points were added or moved keeps those points, while garbage decoded from damaged LAZ data (which can decode without an error) or garbled point records, which land far away, are caught. `"false"` turns the check off. Applies where bad records are collected: [`read_paths`](../ingestion/read-paths#unreadable-files) with `on_error="skip"` and [`declare_ingest`](../ingestion/auto-loader#unreadable-data) quarantine; a plain read is not checked. |
 
@@ -203,8 +203,8 @@ Serverless:
   Metadata mode is columnar too.
 - **Bounded per-task memory.** Points are streamed about `chunkSize` at a time (default
   `1000000`), so peak memory per task is a single batch, independent of the total file size.
-  A LAZ file is read in whole LAZ chunks. A batch ends on a chunk boundary at or below `chunkSize`, and holds at least one chunk.
-  A batch therefore holds at most `max(chunkSize, the points of the largest LAZ chunk)` points.
+  With `lazrs`, a LAZ file is read in whole LAZ chunks. A batch ends on a chunk boundary at or below `chunkSize`, and holds at least one chunk.
+  A batch therefore holds at most `max(chunkSize, the points of the largest LAZ chunk)` points. With `laszip`, a batch is `chunkSize` points.
   A LAZ chunk decodes to at most 128 MiB, and the reader refuses a file whose chunk table declares a bigger one.
   A `chunkSize` below the LAZ chunk size (50,000 points in most files) gives batches of one LAZ chunk.
   Lower `chunkSize` for very large files or tighter memory; raise it to trade memory for throughput.

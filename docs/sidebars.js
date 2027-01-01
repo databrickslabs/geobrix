@@ -214,6 +214,8 @@ const sidebars = {
             'api/zarr-versions',
             'api/zarr-lifecycle',
             'api/zarr-performance',
+            'api/zarr-pyramids',
+            'api/zarr-sampling',
           ],
         },
         { type: 'ref', id: 'notebooks/zarr-weather-features', label: 'Zarr weather features notebook' },

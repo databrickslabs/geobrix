@@ -1,0 +1,177 @@
+---
+sidebar_position: 18
+title: "Zarr Sampling at Assets"
+sidebar_label: Sampling at assets
+---
+
+import CodeFromTest from '@site/src/components/CodeFromTest';
+import ZarrNav from '@site/src/components/ZarrNav';
+import cubes from '!!raw-loader!../../tests/python/api/zarr_cubes_examples.py';
+import recipes from '!!raw-loader!../../tests/python/api/zarr_cube_sql_examples.py';
+
+# Zarr Sampling at Assets
+
+<ZarrNav current="sampling" />
+
+_Since:_ **v0.6.2** (bilinear points, moving points, lines and zones; nearest points since v0.6.0) · _(Python level only; no JAR)_
+
+Sampling turns a cube into the time series of your assets: wells, fields, pipelines, ships. Each function returns a DataFrame with the asset's columns, a column for each dimension left in, and the variables. Write it to a Delta table and a SQL warehouse reads it.
+
+| Asset | Function | One row per |
+|---|---|---|
+| A point | [`gbx_zarr_sample`](./zarr-functions#gbx_zarr_sample) | Point and step |
+| A point that moves, or a row with its own time | `gbx_zarr_sample(at_cols=...)` | Row |
+| A line | [`gbx_zarr_sample_lines`](./zarr-functions#gbx_zarr_sample_lines) | Sample along the line and step |
+| A polygon | [`gbx_zarr_zonal_stats`](./zarr-functions#gbx_zarr_zonal_stats) | Zone and step |
+
+The examples use the names of [Zarr Pyramids](./zarr-pyramids) for what is yours, and run on the same sample cube. Every example on this page is run by the documentation tests.
+
+## Points
+
+A point reads the cell it lies in (`method="nearest"`, the default), in the variable's own type. `method="bilinear"` blends the four cell centres around the point, weighted in the store's CRS, as `DOUBLE`.
+
+<CodeFromTest code={cubes} language="python" functionName="sample_bilinear"
+  source="docs/tests/python/api/zarr_cubes_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cubes_examples.py"
+  outputConstant="SAMPLE_BILINEAR_output" />
+
+- A global longitude wraps across its seam.
+- A point within half a cell beyond the outermost centres takes the edge cell. Further out it is `NULL`.
+- A neighbour with no data drops out, and the other weights are renormalised. The value is `NULL` only when none has data.
+- A variable with CF `flag_values` (categories) is refused: sample it with `"nearest"`.
+
+On an ascending global longitude, a point exactly between the last and the first cell goes to the first cell, index 0.
+
+## Moving points and rows with their own time
+
+`at_cols` reads each row at its own label along a dimension, such as `{"time": "obs_time"}`. A row is not repeated for that dimension, so a track of N fixes is N rows. This is the way to sample a ship's positions, a station's observations or a field's harvest date.
+
+<CodeFromTest code={cubes} language="python" functionName="sample_at_own_time"
+  source="docs/tests/python/api/zarr_cubes_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cubes_examples.py"
+  outputConstant="SAMPLE_AT_OWN_TIME_output" />
+
+`at_method` says how a row's label is placed among the store's labels. Give one method, or a dict of dimension to method.
+
+| `at_method` | Reads | The dimension's column holds | Takes |
+|---|---|---|---|
+| `"nearest"` (default) | The nearest label. A tie goes to the label stored first | The store's label | Every kind of label |
+| `"previous"` | The label at or before the row's | The store's label | Times, durations, numbers |
+| `"linear"` | The two labels either side, blended by distance. A variable comes out `DOUBLE` | The row's own label | Times, durations, numbers |
+| `"exact"` | The row's label itself, or nothing | The store's label | Every kind of label |
+
+- The column's type must match the dimension. A time takes `TIMESTAMP` or `TIMESTAMP_NTZ`, and a forecast lead takes `INTERVAL DAY TO SECOND`. A number takes a numeric column and a text label a `STRING`.
+- A `TIMESTAMP_NTZ` is read as Spark reads `CAST(ntz AS TIMESTAMP)`, through `spark.sql.session.timeZone`.
+- A label outside the store's range reads the end label with `nearest` and `previous`, and `NULL` with `linear` and `exact`.
+- `at_tolerance` gives the furthest a label may lie from the one read: `{"time": "PT1H"}`, or a number for a numeric dimension. A row with no label in reach is `NULL` in the dimension and every variable.
+- With `linear`, a step with no data drops out and the other weight becomes one, as for `bilinear`.
+- `at_method="previous"` is refused on a text or boolean dimension, and a single `"previous"` on a mix of time and text dimensions too. Give a dict.
+
+## Lines
+
+`gbx_zarr_sample_lines` samples each line of a DataFrame, a LINESTRING or MULTILINESTRING. With `at="cells"` (the default) there is one sample for each cell the line passes through. `length_m` is the length of the line in that cell, so the length-weighted mean along a line is one SQL aggregate.
+
+<CodeFromTest code={cubes} language="python" functionName="sample_along_a_line"
+  source="docs/tests/python/api/zarr_cubes_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cubes_examples.py"
+  outputConstant="SAMPLE_ALONG_A_LINE_output" />
+
+| `at` | A sample | `length_m` | The line's length |
+|---|---|---|---|
+| `"cells"` (default) | At the middle of the line's part in a cell; a part off the grid is one sample with no value | That part's length | `SUM(length_m)` |
+| `"spacing"` | Every `spacing_m` metres along the geodesic, then the end point | `spacing_m`, the last one the rest | `MAX(distance_m)` |
+
+- The result adds `sample INT`, `distance_m DOUBLE`, `length_m DOUBLE` and `sample_geom BINARY` after the line's columns. `sample_geom` is a WKB point in EPSG:4326, longitude -180 to 180.
+- Lengths are geodesic metres on a geographic grid, and planar metres on a projected one.
+- A line in another CRS is densified to a quarter of a cell first. It is then moved to the grid's CRS, so it keeps its curve.
+- `method="bilinear"` takes `at="spacing"` only, since with `"cells"` a cell's value is the cell.
+- A line that crosses the antimeridian of a wrapping grid is one line. An edge of more than 180 degrees of longitude is taken the short way round.
+
+## Zones
+
+`gbx_zarr_zonal_stats` gives statistics of each polygon for each step: `<variable>_<stat>` columns, with `cells` (the cells the zone touches). The default `stats` are `mean`, `min`, `max` and `coverage`.
+
+<CodeFromTest code={cubes} language="python" functionName="zonal_stats"
+  source="docs/tests/python/api/zarr_cubes_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cubes_examples.py"
+  outputConstant="ZONAL_STATS_output" />
+
+Each cell is weighed by the share of its area inside the zone, times the cell's area. On a geographic grid the cell's area is on the sphere, so cells shrink toward the poles.
+
+| Stat | Is |
+|---|---|
+| `mean` | The weighted mean over the touched cells with data |
+| `min`, `max` | Over the touched cells with data |
+| `sum` | The share of each cell times its value, for a quantity per cell such as a count |
+| `count` | The touched cells with data, as `BIGINT` |
+| `coverage` | The share of the zone's whole area over cells with data: 0.5 for a zone half off the grid. Filter `coverage > 0.8` to keep the zones the store describes |
+
+- A zone much smaller than a cell touches one or a few cells. Its mean is those cells' weighted value, not a value at the zone.
+- A variable with CF `flag_values` refuses `mean` and `sum`. With `at_method="linear"` only `mean`, `sum` and `coverage` are defined.
+- A zone that is missing, empty or off the grid has `cells` 0. A zone with a vertex that cannot be moved to the grid's CRS has `cells` `NULL`.
+- A zone that crosses the antimeridian of a wrapping grid is one zone. An edge of more than 180 degrees is taken the short way round. A ring that goes once round a pole is the cap around that pole.
+
+## What the three share
+
+Every sampling function takes these, as [`gbx_zarr_read`](./zarr-functions#gbx_zarr_read) does:
+
+- `sel` for the dimensions the assets leave open, `level` or `resolution` for a pyramid, and `grid_crs` for a store with no `grid_mapping`;
+- `valid_time=True`, a `valid_time` column on a forecast cube, and `sel={"valid_time": ...}`;
+- `at_cols`, `at_method` and `at_tolerance`, for rows with their own labels;
+- `version_col`, a `BIGINT` column with the store version the result read: the version `version_as_of` pinned, or the latest. It is `NULL` for a plain store path.
+
+Up to 100,000 assets are collected to the driver. When they are few and their chunks small, the driver reads them with no Spark job. Otherwise Spark reads each chunk once for all its assets. Above 100,000 rows the DataFrame is read more than once, so it must be deterministic: write it to a table first.
+
+## Asset time-series tables
+
+Write a sample to a Delta table with liquid clustering by the asset and the time. A SQL warehouse reads the table; it cannot run the sampling itself.
+
+<CodeFromTest code={recipes} language="python" functionName="build_well_table"
+  source="docs/tests/python/api/zarr_cube_sql_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cube_sql_examples.py" />
+
+Pass `version_col="zarr_version"` to keep the store version each row came from.
+
+### SQL recipes
+
+Each recipe reads one table that a sampling function wrote. They run on a SQL warehouse as they stand.
+
+**Wells below freezing**: the runs of at least 6 hours under 263.15 K at each well.
+
+<CodeFromTest code={recipes} language="sql" functionName="WELLS_BELOW_FREEZING_SQL" />
+
+**Pipeline exposure**: the length-weighted mean of the temperature along each pipeline, for each hour, from [`gbx_zarr_sample_lines`](#lines).
+
+<CodeFromTest code={recipes} language="python" functionName="build_line_table"
+  source="docs/tests/python/api/zarr_cube_sql_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cube_sql_examples.py" />
+
+<CodeFromTest code={recipes} language="sql" functionName="PIPELINE_EXPOSURE_SQL" />
+
+**Field heat stress**: the days over 308.15 K for each field and season, where the store covers the field.
+
+<CodeFromTest code={recipes} language="python" functionName="build_field_table"
+  source="docs/tests/python/api/zarr_cube_sql_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cube_sql_examples.py" />
+
+<CodeFromTest code={recipes} language="sql" functionName="FIELD_HEAT_STRESS_SQL" />
+
+**Latest run for each valid hour**: from a forecast sample with `valid_time=True`, the newest run's value at each asset and hour.
+
+<CodeFromTest code={recipes} language="python" functionName="build_forecast_table"
+  source="docs/tests/python/api/zarr_cube_sql_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cube_sql_examples.py" />
+
+<CodeFromTest code={recipes} language="sql" functionName="LATEST_RUN_PER_VALID_HOUR_SQL" />
+
+**Steps to tokens**: `gbx_tiles_time_token` keys an asset row to the step of a [tile series](../writers/tile-series) or a pyramid.
+
+<CodeFromTest code={recipes} language="sql" functionName="STEPS_TO_TOKENS_SQL" />
+
+The sample cube is never below 263.15 K or above 308.15 K. So the documentation tests run the freezing and heat recipes on a copy of the table with the temperature shifted. The SQL is as shown.
+
+## Next Steps
+
+- [Zarr Pyramids and GeoZarr](./zarr-pyramids): a cube on a web map, its catalog and zip snapshots.
+- [Zarr Function Reference](./zarr-functions#gbx_zarr_sample): every parameter and error of the sampling functions.
+- [Data cubes notebooks](../notebooks/data-cubes): wells, pipelines, fields, ships and forecasts on real weather data.

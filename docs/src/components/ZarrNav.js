@@ -22,6 +22,13 @@ const ROWS = [
     ],
   },
   {
+    label: 'Cubes',
+    items: [
+      ['pyramids', 'Pyramids and GeoZarr', '/docs/api/zarr-pyramids'],
+      ['sampling', 'Sampling at assets', '/docs/api/zarr-sampling'],
+    ],
+  },
+  {
     label: 'How-to',
     items: [
       ['reader', 'Reader', '/docs/readers/zarr'],

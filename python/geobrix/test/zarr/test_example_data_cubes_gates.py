@@ -389,7 +389,15 @@ NOTEBOOK_04 = CONFIG_NB.parent / "04_forecast_gefs.ipynb"
         ("gefs", ["BUCKET", "f'{run:%Y-%m-%dT%H}'", "MEMBERS", "LEADS", "MESSAGES"]),
         (
             "cube",
-            ["[run_stamp(r) for r in RUNS]", "WINDOW", "VARIABLES", "CHUNKS", "ATTRS"],
+            [
+                "[run_stamp(r) for r in RUNS]",
+                "WINDOW",
+                "VARIABLES",
+                "DIMS",
+                "CHUNKS",
+                "ATTRS",
+                "FIRST",
+            ],
         ),
         (
             "tiles",
@@ -422,8 +430,18 @@ def test_each_step_of_notebook_04_is_gated_on_its_stamp():
     """
     code = _code_of(NOTEBOOK_04)
     assert (
-        "stamped_dir(run_dir(run), run_stamp(run), build)" in code
-    )  # each run's files
+        "resumable_dir(run_dir(run), run_stamp(run), build)" in code
+    )  # each run's files: a stopped fetch keeps its whole files
+    helper = code[code.index("def resumable_dir(") : code.index("def fetch_run(")]
+    assert (
+        "if FORCE_RELOAD or held is not None:" in helper
+    )  # only a folder of other input is emptied
+    call = "\n    build(path)"  # the call, not the comment
+    assert helper.index("os.remove(marker)") < helper.index(call)  # the old stamp first
+    assert helper.index(call) < helper.index('open(marker, "w")')  # and the stamp last
+    assert (
+        "n_new, new_bytes = run_shards(len(RUNS))" in code
+    )  # the append's shards counted from their folders
     assert "persist(table, lambda: gefs_tiles(runs), stamp(" in code  # a file read once
     assert (
         "tiles = tiles_of(tiles_table, ALL_RUNS)" in code

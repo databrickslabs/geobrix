@@ -205,7 +205,7 @@ The tables say only what the cube holds at each position. They say nothing about
 
 A forecast has two times. The run is when it starts, and the lead is how far ahead it looks. Their sum is the valid time. An ensemble adds a third axis: each member starts from slightly different conditions. The notebook keeps all three axes in one Zarr store.
 
-The forecast is NOAA's Global Ensemble Forecast System, GEFS, on a 0.5 degree grid. The default size takes the runs of 2024-09-24T00Z and 2024-09-25T00Z, then appends 2024-09-26T00Z. It takes leads of 0 to 120 hours every 6 hours, and the control and five perturbed members. The box, 98 W to 78 W and 18 N to 36 N, covers the Gulf of Mexico and the south-east US. The variables are mean sea level pressure and the 10 m wind.
+The forecast is the Global Ensemble Forecast System, GEFS, of NOAA's National Centers for Environmental Prediction (NCEP), on a 0.5 degree grid. The default size takes the runs of 2024-09-24T00Z and 2024-09-25T00Z, then appends 2024-09-26T00Z. It takes leads of 0 to 120 hours every 6 hours, and the control and five perturbed members. The box, 98 W to 78 W and 18 N to 36 N, covers the Gulf of Mexico and the south-east US. The variables are mean sea level pressure and the 10 m wind.
 
 It takes the forecast through six steps:
 
@@ -222,17 +222,17 @@ It takes the forecast through six steps:
 
 ### What the run measured
 
-On Serverless environment 6, a cold run of the whole notebook takes 10.6 minutes, 634 seconds. Downloads are included. A separate second run on the same Volume kept every step and took 216 seconds, the install included. Its outputs are not the ones in the notebook. Only the `default` size was run on Serverless.
+On Serverless environment 6, a cold run of the whole notebook takes 10.5 minutes, 633 seconds. Downloads are included. A separate second run on the same Volume kept every step and took 207 seconds, the install included. Its outputs are not the ones in the notebook. Only the `default` size was run on Serverless.
 
 | Step | Result |
 |---|---|
-| Fetch three runs | 24 to 26 s a run of 126 files. The first run read 92.4 MB of messages and indexes, 4.8% of its 1,919 MB of whole files. |
-| Read the GRIB files into tiles | 1,134 tiles in 225 s, the longest step. It is the first Spark step, so it includes the start of the Serverless workers. |
-| Write the store | 2 runs x 21 leads x 6 members x 3 variables in 36 s: 23 files, 3.8 MB. |
-| Build the pyramid | Zoom 0 to 2 in 38 s: 36 shard files, 7.8 MB. A shard file holds the 21 leads of one run and one member. |
+| Fetch three runs | 25 s a run of 126 files. The first run read 92.4 MB of messages and indexes, 4.8% of its 1,919 MB of whole files. |
+| Read the GRIB files into tiles | 1,134 tiles in 212 s, the longest step. It is the first Spark step, so it includes the start of the Serverless workers. |
+| Write the store | 2 runs x 21 leads x 6 members x 3 variables in 35 s: 23 files, 3.8 MB. |
+| Build the pyramid | Zoom 0 to 2 in 37 s: 36 shard files, 7.8 MB. A shard file holds the 21 leads of one run and one member. |
 | Draw the viewer | 252 frames, within `max_frames` of 256. The page embeds 2.4 MB. |
-| Sample the ports | 1,764 rows in 17 s, end to end, with no empty value. |
-| Append the next run | The store in 26 s. The pyramid in 33 s: 18 shard files. |
+| Sample the ports | 1,764 rows in 18 s, end to end, with no empty value. |
+| Append the next run | The store in 26 s. The pyramid in 35 s: 18 shard files. |
 
 Each GRIB file is opened over the Volume by the reader, then for each band's keys and for the split. Those opens, and the start of the workers, are most of the tile step.
 
@@ -241,10 +241,10 @@ Each GRIB file is opened over the Volume by the reader, then for each band's key
 The store keeps pressure in Pa, and the tables show hPa, Pa / 100. Wind is in m/s.
 
 - For 2024-09-26T18Z, the lowest pressure of any member in the box is 976.1 hPa in the 09-24 run. It is 978.4 hPa in the 09-25 run.
-- The control member's low moved about 230 km between the runs, from 29.5 N 84.5 W to 27.5 N 85.0 W.
-- Helene's central pressure at landfall was about 940 hPa. A 0.5 degree cell is about 55 km across, so the grid smooths the core and the lows are higher.
+- For that same hour, the two runs put the control member's low 228 km apart. The 09-25 run puts it to the south-southwest, at 27.5 N 85.0 W, not 29.5 N 84.5 W. Each position is a cell centre, good to about half a cell.
+- Helene's central pressure was about 940 hPa at landfall, about 9 hours after this hour. GEFS runs at about 25 km, and its output here is on a 0.5 degree grid. A model at that resolution does not deepen a major hurricane fully, so the lows are higher.
 - Of the seven ports, Tampa had the lowest ensemble-mean pressure, 992.8 hPa, and the strongest mean wind, 20.2 m/s. Both are valid at 2024-09-27T00Z, from the 09-25 run.
-- At that hour the Tampa members range from 978.4 to 1001.5 hPa, a spread of 23.1 hPa. One member, `gep01`, put the core near Tampa, with 34.9 m/s of wind.
+- Tampa's members disagree most at that hour: from 978.4 to 1001.5 hPa, a spread of 23.1 hPa. The lowest member there, `gep01`, has 34.9 m/s of wind, Tampa's strongest member wind in the latest runs.
 - At the other six ports the widest spread is 3.5 to 6.0 hPa. Houston, Lake Charles and Corpus Christi, far west of the track, stay above 1006 hPa.
 - After the append, 2024-09-26T18Z has three (run, lead) pairs: leads of 66, 42 and 18 hours.
 
@@ -283,11 +283,11 @@ The tables say what each member forecast at each port. They do not say which mem
 
 ### Notebook 04
 
-- **Forecast: NOAA GEFS.** The files are on the public `noaa-gefs-pds` bucket, in NOAA's Open Data Dissemination program. The AWS Registry of Open Data entry for [NOAA Global Ensemble Forecast System (GEFS)](https://registry.opendata.aws/noaa-gefs/) gives this licence:
+- **Forecast: NOAA GEFS.** NOAA's National Centers for Environmental Prediction (NCEP) produce it. The files are on the public `noaa-gefs-pds` bucket, in NOAA's Open Data Dissemination program. The AWS Registry of Open Data entry for [NOAA Global Ensemble Forecast System (GEFS)](https://registry.opendata.aws/noaa-gefs/) gives this licence:
 
   > NOAA data disseminated through NODD are open to the public and can be used as desired. NOAA requests attribution for the use or dissemination of unaltered NOAA data. However, it is not permissible to state or imply endorsement by or affiliation with NOAA. If you modify NOAA data, you may not state or imply that it is original, unaltered NOAA data.
 
-  The entry asks for this citation: "NOAA Global Ensemble Forecast System (GEFS) was accessed on `DATE` from https://registry.opendata.aws/noaa-gefs." The files hold three messages of each original, cut to a box, so they are modified data. See the [GEFS downloader](../sample-data/gefs-downloader#licence).
+  The entry asks for this citation: "NOAA Global Ensemble Forecast System (GEFS) was accessed on `DATE` from https://registry.opendata.aws/noaa-gefs." The files hold three messages of each original, and the store is cut to a box. So both are modified data. See the [GEFS downloader](../sample-data/gefs-downloader#licence).
 - **Ports: USDOT Bureau of Transportation Statistics.** The seven coordinates are from the Major Ports layer of the National Transportation Atlas Database. The layer states no terms, so credit the Bureau of Transportation Statistics.
 
 ## Sizes

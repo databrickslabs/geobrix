@@ -23,7 +23,7 @@
 #   repo_paths     folders of the repository that belong to the guide (optional)
 # assets[]
 #   Entries the catalog syncs from `resources/catalog/sage/assets.yaml` instead of from a report. They are not part
-#   of the 37 reports. `gbx:sage:gen --write` writes the manifest from the entries with `managed: true`.
+#   of the 39 reports. `gbx:sage:gen --write` writes the manifest from the entries with `managed: true`.
 #   external_ref        kebab-case, unique, never renamed
 #   managed             true to list the entry in the manifest; false (the default) keeps it out
 #   name                the asset name
@@ -251,6 +251,29 @@ examples:
       - Network access to the public ARCO-ERA5 store on Google Cloud Storage. The copy is about 3 MB at the default size.
       - A SQL warehouse that you can use, for the last step of notebook 02. The taxi notebooks read the public trip files in `/databricks-datasets`.
     tags: [era5, weather, time-series, pmtiles, tile-tables, raster-tiles, vector-tiles, mvt, geojson, h3, taxi, map-slider, unity-catalog]
+  data-cubes:
+    tagline: "Read a week of hourly weather at every well and pipeline, and keep it as SQL tables"
+    what:
+      - >-
+        A self-contained notebook that copies 192 hourly NOAA HRRR analyses of Winter Storm Uri over the Permian Basin
+        from the public hrrrzarr archive and writes them as one Zarr data cube on a Volume. It registers the cube as a
+        Unity Catalog table and tags the version.
+      - >-
+        It samples the cube at 28,753 Texas wells for every hour with the bilinear method, and along 1,475 pipelines
+        cell by cell, with the cube version on every row. Two SQL recipes then find the wells below minus 10 degrees
+        Celsius for six hours or more, and the mean temperature along each pipeline.
+      - >-
+        It reads one archive hour in place and checks that it agrees with the cube. It builds a native pyramid and a
+        web map pyramid of the cube, and draws each on a map with a slider for the hours.
+    reuse: needs adaptation
+    reuse_note: Change the box, the hours and the asset tables in the settings cells. Any cube GeoBrix reads works the same way.
+    business_user: No. A data engineer or analyst runs the notebook.
+    prerequisites:
+      - Serverless environment 6 on Python 3.12, with no JAR. The install cell adds the `zarr` and `vizx` extras of the environment 6 wheel.
+      - GeoBrix 0.6.2. The install cell takes the wheel from the GitHub release.
+      - A catalog you can write to. The notebook creates a schema and a Volume named `data` if they are missing, and writes two Unity Catalog tables and a cube.
+      - Network access to the public `hrrrzarr` bucket on AWS, and to the ArcGIS services of the wells and the pipelines. The cube is a few hundred MB at the default size.
+    tags: [zarr, data-cube, hrrr, weather, wells, pipelines, oil-and-gas, time-series, sampling, pyramid, unity-catalog]
   bigdata-formats:
     tagline: "Take open GeoParquet to governed tables, fast spatial queries and map tiles"
     what:

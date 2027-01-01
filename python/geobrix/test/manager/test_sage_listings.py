@@ -1,6 +1,6 @@
-"""The catalog listings: 37 reports and field files written by `gbx:sage:gen --out`, and the command's `--check` gate.
+"""The catalog listings: 39 reports and field files written by `gbx:sage:gen --out`, and the command's `--check` gate.
 
-The listings are the library, eleven example series and the 25 capability guides. A report holds only facts of the
+The listings are the library, thirteen example series and the 25 capability guides. A report holds only facts of the
 repository: every name comes from the manifest and the capability inventory, every link resolves to a docs page or a
 repository path, and nothing internal appears. These tests pin the headings, the fields, the tiers and the drift gate.
 """
@@ -156,12 +156,12 @@ def _resolves(url):
 
 
 def test_every_listing_has_a_unique_client_ref(built):
-    assert len(built) == 38
+    assert len(built) == 39
     refs = [x.client_ref for x in built]
-    assert len(set(refs)) == 38
+    assert len(set(refs)) == 39
     assert all(x.client_ref == x.id for x in built)
     assert sum(1 for x in built if x.id == "geobrix-library") == 1
-    assert sum(1 for x in built if x.id.startswith("geobrix-example-")) == 12
+    assert sum(1 for x in built if x.id.startswith("geobrix-example-")) == 13
     assert sum(1 for x in built if x.id.startswith("geobrix-guide-")) == 25
 
 
@@ -236,6 +236,7 @@ def test_types_and_industries(by_id, built):
         "xview": "horizontals",
         "zarr-weather-features": "horizontals",
         "tile-series": "horizontals",
+        "data-cubes": "oil-and-gas-upstream",
         "bigdata-formats": "horizontals",
         "uc-functions": "horizontals",
     }

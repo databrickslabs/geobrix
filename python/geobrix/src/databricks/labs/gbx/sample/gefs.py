@@ -182,6 +182,7 @@ class GefsDownloader:
         A file already there is kept when it is whole (it starts with ``GRIB`` and ends with ``7777``) and its stamp
         says it was built from these ``messages``, in this order, of this bucket, and has the size the stamp saw. The stamp is a hidden
         file beside it, ``.<name>.stamp``, written after the file lands, so a write that was cut off is never kept.
+        Both are written in place, with no scratch folder or rename: on a Volume those are slow metadata steps.
         A changed list of ``messages`` builds the file again.
         """
         runs_utc = [_utc_run(r) for r in runs]
@@ -269,7 +270,9 @@ class GefsDownloader:
             _drop_stamp(
                 dest
             )  # the old build's stamp goes first: a cut-off rewrite must not leave it vouching
-            publish_file(tmp, dest)
+            # in place: the stamp, written after it, says the file is whole, and a scratch folder and a rename per
+            # file serialise on a Volume
+            publish_file(tmp, dest, in_place=True)
             _write_stamp(
                 dest, messages, self.bucket
             )  # last: a file with no stamp is built again
@@ -317,7 +320,9 @@ def _write_stamp(path: str, messages, bucket: str) -> None:
                 },
                 fh,
             )
-        publish_file(tmp, _stamp_path(path))
+        publish_file(
+            tmp, _stamp_path(path), in_place=True
+        )  # a stamp cut off part way is not JSON, so it keeps nothing
     finally:
         shutil.rmtree(local, ignore_errors=True)
 

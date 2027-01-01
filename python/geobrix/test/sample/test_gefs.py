@@ -302,6 +302,38 @@ def test_a_rewrite_cut_off_in_the_file_write_is_not_kept_though_the_size_is_the_
     )  # the new order is built, not the old file kept under a new stamp
 
 
+def test_the_file_and_its_stamp_are_written_in_place(tmp_path, monkeypatch):
+    # a scratch folder and a rename per file serialise on a Volume; the stamp, written last, says a file is whole
+    from databricks.labs.gbx.sample import gefs as gefs_mod
+
+    get, _ = _serve()
+    real = gefs_mod.publish_file
+    seen = []
+
+    def recorded(src, dest, *args, **kw):
+        seen.append((os.path.basename(dest), kw.get("in_place", False)))
+        return real(src, dest, *args, **kw)
+
+    monkeypatch.setattr(gefs_mod, "publish_file", recorded)
+    GefsDownloader(_get=get).download(str(tmp_path), **KW)
+    assert seen == [(NAME, True), ("." + NAME + ".stamp", True)]
+
+
+def test_a_stamp_cut_off_half_written_builds_the_file_again(tmp_path):
+    get, calls = _serve()
+    (path,) = GefsDownloader(_get=get).download(str(tmp_path), **KW)
+    stamp = tmp_path / ("." + NAME + ".stamp")
+    stamp.write_bytes(
+        stamp.read_bytes()[:10]
+    )  # an in-place stamp write that stopped part way
+    n = len(calls)
+    GefsDownloader(_get=get).download(str(tmp_path), **KW)
+    assert len(calls) > n
+    n = len(calls)
+    GefsDownloader(_get=get).download(str(tmp_path), **KW)
+    assert len(calls) == n  # the stamp is whole again
+
+
 def test_another_bucket_builds_the_file_again(tmp_path):
     get, calls = _serve()
     GefsDownloader(_get=get).download(str(tmp_path), **KW)

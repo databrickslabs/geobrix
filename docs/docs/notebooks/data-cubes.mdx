@@ -164,7 +164,7 @@ It takes the positions and the cube through five steps:
 2. **Copy** hourly ERA5 `u10`, `v10` and `swh` for the box and the days with `ArcoEra5Downloader`. Register the cube with `gbx_zarr_register` and tag it with `gbx_zarr_tag`.
 3. **Sample** the cube at each position and its own time with `gbx_zarr_sample`. `at_cols` names the time column. The sample is linear in time and bilinear in space. The wind speed is the length of the wind vector.
 4. **Check** that every position has a value, or a reason. A position with no wave height has no wave cell around it, and its nearest cell is empty too.
-5. **Build a ship-hour table** and ask in SQL which ships met seas over 6 m.
+5. **Build a ship-hour table** and ask in SQL how many ships met seas over 2 m to 6 m, and which met the highest.
 
 :::tip View on GitHub
 **[examples/notebooks/data-cubes](https://github.com/databrickslabs/geobrix/tree/main/examples/notebooks/data-cubes)** — download `03_shipping_ais_era5.ipynb` and `config_nb.ipynb`, and import both into your Databricks workspace to run.
@@ -172,25 +172,26 @@ It takes the positions and the cube through five steps:
 
 ### What the run measured
 
-On Serverless environment 6, a cold run of the whole notebook takes 9.4 minutes, 563 seconds. Downloads and copies are included. A separate second run on the same Volume kept every step and took 156 seconds, the install included. Its outputs are not the ones in the notebook. Only the `default` size was run on Serverless.
+On Serverless environment 6, a cold run of the whole notebook takes 6.2 minutes, 369 seconds. Downloads and copies are included. A separate second run on the same Volume kept every step and took 159 seconds, the install included. Its outputs are not the ones in the notebook. Only the `default` size was run on Serverless.
 
 | Step | Result |
 |---|---|
-| Copy five days of AIS | 56 s. 42.4 million reports read, 508,043 positions of 1,270 ships kept. |
-| Copy 121 hours of 3 variables | 232 s, 0.64 s a chunk. The cube is 53 x 73 cells, in 382 files and 4.5 MB. |
-| Register the cube | 22 s. |
-| Sample each position at its own time | 508,043 positions in 82 s, about 6,200 a second. The time is end to end: the sample, the Delta write and the count. |
-| Build the ship-hours | 91,659 ship-hours in 5 s. |
+| Copy five days of AIS | 53 s. 42.4 million reports read, 508,043 positions of 1,270 ships kept. |
+| Copy 121 hours of 3 variables | 18 s. The cube is 53 x 73 cells, in 382 files and 4.5 MB. |
+| Register the cube | 26 s. |
+| Sample each position at its own time | 508,043 positions in 87 s, about 5,800 a second. The time is end to end: the sample, the Delta write and the count. Each of the 363 chunks it needs is read once. |
+| Build the ship-hours | 91,659 ship-hours in 6 s. |
 
-The ERA5 copy is 41% of the run. One chunk of the source holds one hour of the whole globe, so the copy reads 363 chunks whatever the box.
+One chunk of the source holds one hour of the whole globe, so the copy reads 363 chunks, 1,022 MB, whatever the box. That fetch takes about 3 seconds. Most of the copy is writing the 382 small files to the Volume, 16 at a time.
 
 ### What the storm shows
 
-- No ship met seas over 6 m. The cube has seas over 6 m somewhere in the box in 39 of its 121 hours.
+- No ship met seas over 6 m, or over 5 m. Ten ships met seas over 4 m, for 40 ship-hours, and 57 ships met seas over 3 m.
+- The cube has seas over 6 m somewhere in the box in 39 of its 121 hours. Ships are routed away from a hurricane, so they met its edges, not its core.
 - The cube's highest wave height is 10.97 m, at 27.00 N, 84.00 W, at 20:00 UTC on 2024-09-26.
 - The highest a ship met was 4.91 m, a cargo ship on the Atlantic side of Florida, at 07:00 UTC on 2024-09-27. Three of the ten ships that met the highest seas were on the Atlantic side.
 - The cube's highest wind is 33.5 m/s, and the ships' highest is 23.3 m/s. ERA5's grid smooths the storm's core, and Helene's peak wind was about 63 m/s.
-- 161,375 positions, 31.8%, of 500 ships have no wave cell around them. Of those positions, 150,956 move under 1 knot, as ships in port do.
+- 161,375 positions, 31.8%, of 500 ships have no wave cell around them. ERA5's wave model has no cells over land or near the coast. Of those positions, 93.0% move under 1 knot, as ships in port do.
 
 The tables say only what the cube holds at each position. They say nothing about why a ship was where it was.
 

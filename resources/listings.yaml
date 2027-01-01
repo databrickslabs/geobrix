@@ -273,7 +273,7 @@ examples:
       - >-
         A third notebook takes five days of AIS positions of cargo ships and tankers in the Gulf of Mexico during Hurricane
         Helene, 508,043 positions of 1,270 ships. It copies hourly ERA5 wind and wave height as one Zarr cube and reads it
-        at each position at its own time, linear in time and bilinear in space. A SQL query finds the ships that met seas over 6 m.
+        at each position at its own time, linear in time and bilinear in space. A SQL query counts the ships that met seas over each height from 2 m to 6 m.
     reuse: needs adaptation
     reuse_note: Change the box, the hours, the county and the asset tables in the settings cells. Any cube GeoBrix reads works the same way.
     business_user: No. A data engineer or analyst runs the notebook.

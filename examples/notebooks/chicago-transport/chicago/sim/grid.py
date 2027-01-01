@@ -73,7 +73,7 @@ def _machine():
 def _prepared(path, inventory="resolved"):
     """The inputs of a folder for one inventory, built once for every run of that inventory a process makes."""
     key = (path, inventory)
-    if key not in _CACHE:
+    if key not in _CACHE or _CACHE[key].demand is None:  # a run frees the demand once its agents are spawned
         _CACHE.clear()
         _CACHE[key] = run_mod.Prepared(run_mod.load_inputs(path, lazy=True), consume=True, inventory=inventory)
         gc.collect()
@@ -118,6 +118,7 @@ def apply_runs(pdf):
             t_prep, c0 = time.time() - t0, _cpu_s()
             os.makedirs(folder, exist_ok=True)
             params["heartbeat"] = f"{folder}/heartbeat.json"
+            params["free_demand"] = True
             spill = tempfile.mkdtemp(prefix="gbx-sim-")  # the tables of the day are written in parts here as the run goes, then to the Volume
             params["spill_dir"] = spill
             try:

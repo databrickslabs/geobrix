@@ -221,3 +221,29 @@ def test_a_trip_end_beyond_the_near_radius_is_placed_on_the_nearest_node_within_
     assert got["far"].tolist() == [False, True, False]
     assert got["km"].round(0).tolist()[:2] == [1.0, 10.0]
     assert got.index.tolist() == [1, 2, 3]
+
+
+def test_a_run_in_a_task_frees_the_demand_once_its_agents_are_spawned():
+    from chicago.sim import run as simrun
+    from sim_toy import toy_inputs
+
+    prep = simrun.prepare(toy_inputs(), "A3")
+    simrun.Sim(prep, {"arm": "A3", "seed": 1}).start()
+    assert prep.demand is not None                       # a run outside a task keeps it
+    simrun.Sim(prep, {"arm": "A3", "seed": 1, "free_demand": True}).start()
+    assert prep.demand is None
+
+
+def test_the_next_run_of_a_task_reads_the_inputs_again_when_the_demand_was_freed(tmp_path):
+    from chicago.sim import grid
+    from chicago.sim import run as simrun
+    from sim_toy import toy_inputs
+
+    d = tmp_path / "in"
+    simrun.save_inputs(toy_inputs(), str(d))
+    rows = grid.grid_rows(("A3",), ["none"], 2, 5)
+    for r in rows:
+        r.update(inputs_dir=str(d), out_dir=str(tmp_path / "out"), inputs_version="toy", hours=2.0, start_h=10.0)
+    out = grid.apply_runs(pd.DataFrame(rows))
+    assert (out["status"] == "ok").all() and len(out) == 2
+    assert all(p.demand is None for p in grid._CACHE.values())

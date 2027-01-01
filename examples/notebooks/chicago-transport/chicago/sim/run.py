@@ -537,6 +537,9 @@ class Sim:
     def start(self):
         p, prep = self.p, self.prep
         ag = st.spawn(prep.demand, self.rng_spawn, 0.0, local_sample=float(p.get("local_sample", 1.0)), params=p)
+        if p.get("free_demand"):  # a task runs one day and has little memory: the rows are in the agents now (`grid._prepared` reads them again)
+            prep.demand = None
+            trim_memory()
         order = np.argsort(ag.t_depart, kind="stable")
         self.agents = ag
         self.tt.agents = ag

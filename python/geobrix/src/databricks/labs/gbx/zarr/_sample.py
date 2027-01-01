@@ -106,7 +106,11 @@ _DRIVER_ROWS = (
     1_000_000  # rows the driver may build (a driver job is small in rows too)
 )
 _MAX_PARTITIONS = 512  # partitions of the Spark stage: its chunks are spread over them
-_ROWS_A_TASK = 20_000  # at_cols: rows (or weighted cells) a task takes before the units are spread over more tasks
+# at_cols: rows (or weighted cells) a task takes before the units are spread over more tasks. A task also holds 4 x this
+# many rows of one unit to read it once (``_whole_units``); past that the unit is cut and opened once for each piece,
+# with no seam row at all. So a one-chunk shape whose unit has more than 80,000 cell rows (20,000 bilinear points)
+# reads it twice: that is the cap, not a bug (3 such units show 6 opens).
+_ROWS_A_TASK = 20_000
 _HELD_SHARE = 8  # at_cols: the rows held to stitch a unit are at most this part of the budget (twice that with the copy)
 _SPREAD = (
     64  # unmapped points are spread over this many pseudo-chunks, so none is skewed
@@ -1833,6 +1837,7 @@ def _merge_seam(states, cfg: _SampleConfig, carry, schema):
 
 _SEAMED = "__gbx_seamed"  # the row goes to the merge branch: it is a seam row, or its unit is merged whole
 # Spark's default size of a value, by type name (PySpark types carry no ``defaultSize``); 8 for any other type.
+# A string, a binary, an array, a map or a struct is often far wider: ``_carry_widths`` measures those on the rows seen.
 _SIZES = {
     "boolean": 1,
     "byte": 1,
@@ -1843,6 +1848,59 @@ _SIZES = {
     "string": 20,
     "binary": 20,
 }
+
+
+_WIDTH_ROWS = 256  # rows of the sample that ``_carry_widths`` measures
+_FIXED = frozenset(
+    {
+        "boolean",
+        "byte",
+        "short",
+        "integer",
+        "long",
+        "float",
+        "double",
+        "date",
+        "timestamp",
+        "timestamp_ntz",
+    }
+)  # types whose default size is their size
+
+
+def _value_bytes(v) -> int:
+    """About the bytes of one value: a string by its characters, a binary by its length, a number 8, and a nested value
+    (list, dict, ``Row``) by its parts plus 8 for each. Cheap and a little low, never a guess from the type alone.
+    """
+    if v is None:
+        return 0
+    if isinstance(v, (str, bytes, bytearray, memoryview)):
+        return len(v)
+    if isinstance(v, (list, tuple)):  # a ``Row`` is a tuple
+        return 8 + sum(8 + _value_bytes(x) for x in v)
+    if isinstance(v, dict):
+        return 8 + sum(16 + _value_bytes(k) + _value_bytes(x) for k, x in v.items())
+    return 16 if type(v).__name__ == "Decimal" else 8
+
+
+def _carry_widths(rows, fields) -> dict[str, int]:
+    """The bytes of each wide column of ``fields``, measured on the ``rows`` seen (tuples in the order of ``fields``):
+    the mean over at most ``_WIDTH_ROWS`` of them, spread over the list. Only a column wider than its default
+    (``_SIZES``) is returned, so the result only ever raises a weight. A column of a fixed width, or no rows, gives
+    nothing, and the defaults stand. ``_merge_limit`` weighs a state row with these.
+    """
+    if not rows:
+        return {}
+    step = max(1, len(rows) // _WIDTH_ROWS)
+    seen = rows[::step][:_WIDTH_ROWS]
+    out = {}
+    for i, f in enumerate(fields):
+        kind = f.dataType.typeName()
+        if kind in _FIXED:
+            continue
+        mean = int(np.ceil(sum(_value_bytes(r[i]) for r in seen) / len(seen)))
+        if mean > _SIZES.get(kind, 8):
+            out[f.name] = mean
+    return out
 
 
 def _unit_bytes(cfg: _SampleConfig) -> int:
@@ -1862,17 +1920,27 @@ def _unit_bytes(cfg: _SampleConfig) -> int:
     return int(total)
 
 
-def _merge_limit(cfg: _SampleConfig, state_schema, cells_a_state: int = 4) -> int:
+def _merge_limit(
+    cfg: _SampleConfig, state_schema, cells_a_state: int = 4, widths=None
+) -> int:
     """The solo cell rows a unit with seam rows may send to the merge, so that the unit is read once.
 
     The merge saves the unit's second read, about ``_unit_bytes`` decoded. It costs the unit's solo points as state
     rows: ``solo cell rows / cells_a_state`` points (4 cells a bilinear point, 1 a nearest one or a zone's piece),
-    times the unit's steps, times the bytes of a state row (Spark's default sizes of ``state_schema``, ``_SIZES``).
+    times the unit's steps, times the bytes of a state row (Spark's default sizes of ``state_schema``, ``_SIZES``, and for a wide carried
+    column its measured ``widths``, ``_carry_widths``).
     A unit goes to the merge when that cost is at most the read; otherwise its solo rows finish in their task, and
     the unit is read by both branches, as before the merge existed. 0: no unit is ever worth merging.
     """
     steps = max(1, -(-cfg.n_steps // cfg.n_slabs))
-    row = max(1, sum(_SIZES.get(f.dataType.typeName(), 8) for f in state_schema.fields))
+    widths = widths or {}
+    row = max(
+        1,
+        sum(
+            widths.get(f.name, _SIZES.get(f.dataType.typeName(), 8))
+            for f in state_schema.fields
+        ),
+    )
     return int(_unit_bytes(cfg) * cells_a_state // (steps * row))
 
 
@@ -1927,7 +1995,7 @@ def _branch_rows(shuffled, cfg: _SampleConfig, limit: int):
 
 
 def _bilinear_through_spark(
-    df, cfg: _SampleConfig, units: dict[int, str], schema, counts=()
+    df, cfg: _SampleConfig, units: dict[int, str], schema, counts=(), widths=None
 ):
     """``df`` (the weighted cells of the points: their columns, ``_KEY``, ``_KEY2``, ``_WGT``, ``_UID``, ``_ROW``,
     ``_COL``, ``_SOLO``, and ``_N`` when identical rows were folded) read in tasks, a unit's cells together (the
@@ -1942,7 +2010,7 @@ def _bilinear_through_spark(
     those units on the driver and their rows are marked not solo: the plan is the same as with no merged unit, with
     no window. A task holds a unit's rows together, so a unit is opened once in a task unless its rows pass the held
     limit (``_stitched``). A folded row (``_N`` identical rows) is read once and its finished rows are repeated
-    ``_N`` times at the end.
+    ``_N`` times at the end. ``widths`` is the measured bytes of the wide carried columns (``_carry_widths``).
     """
     from pyspark.sql import functions as F
     from pyspark.sql import types as T
@@ -1964,7 +2032,8 @@ def _bilinear_through_spark(
         ]
     )
     merged = _merged_units(
-        counts, _merge_limit(cfg, state_schema, 4 if cfg.method == "bilinear" else 1)
+        counts,
+        _merge_limit(cfg, state_schema, 4 if cfg.method == "bilinear" else 1, widths),
     )
     if (
         merged
@@ -2239,7 +2308,12 @@ def _sample_bilinear(spark, points_df, geom_col, src, cfg, schema, key_col=None)
             ]
         )
         return _bilinear_through_spark(
-            keyed_df.mapInArrow(add_cells, large_cells), cfg, units, schema, counts
+            keyed_df.mapInArrow(add_cells, large_cells),
+            cfg,
+            units,
+            schema,
+            counts,
+            _carry_widths(rows, points_df.schema.fields),
         )
     w, labels = _cell_rows(
         cfg,
@@ -2267,6 +2341,7 @@ def _sample_bilinear(spark, points_df, geom_col, src, cfg, schema, key_col=None)
         units,
         schema,
         _unit_counts(w.uid, _solo_flags(w.key, w.uid)),
+        _carry_widths(rows, points_df.schema.fields),
     )
 
 

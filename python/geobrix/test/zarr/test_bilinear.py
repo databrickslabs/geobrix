@@ -1367,6 +1367,116 @@ def test_a_unit_whose_merge_would_cost_more_than_its_read_keeps_the_split(
     assert entered == [1]  # the seam point only
 
 
+@pytest.mark.parametrize("limit", [None, 10], ids=["tasks", "large"])
+def test_a_wide_carried_column_is_weighed_by_its_real_bytes_and_keeps_the_split(
+    spark_delta, tmp_path, monkeypatch, limit
+):
+    """The state rows carry every column of the points. The rule once counted a string as 20 bytes, so a table of long
+    text looked cheap to merge. The same 30 inner points and one seam point: with a short ``id`` and ``geom`` the unit
+    is merged and read once; with a 2,000-character column beside them the solo rows weigh more than the unit's chunk
+    and the unit is read by both branches (the seam point alone is merged). The values are the same.
+    """
+    from pyspark.sql import functions as F
+
+    src = str(H.era5_box_store(tmp_path / "s.zarr", hours=1, nan_box=False))
+    a, lat, lon = _field(src)
+    seams, inner = _seam_and_inner_points(lat, lon, n_inner=30)
+    xy = (
+        seams[1:2] + inner
+    )  # one seam point across the east edge of the unit with the inner points
+    monkeypatch.setattr(_sample, "_DRIVER_BYTES", -1)
+    if limit:
+        monkeypatch.setattr(_sample, "_POINT_LIMIT", limit)
+
+    def run(pad):
+        df = _pts(spark_delta, xy)
+        if pad:
+            df = df.withColumn("note", F.lit("x" * pad))
+        reads = H.log_unit_reads(monkeypatch, _sample, tmp_path / f"reads{pad}.log")
+        got = _rows_of(gbx_zarr_sample(spark_delta, df, src, method="bilinear"))
+        return got, reads()
+
+    narrow, opened_narrow = run(0)
+    assert len(opened_narrow) == len(set(opened_narrow))  # merged: each unit once
+    wide, opened_wide = run(2_000)
+    assert wide == narrow
+    assert len(opened_wide) > len(
+        set(opened_wide)
+    )  # split: the inner unit by both branches
+
+
+def test_the_width_of_a_carried_column_is_its_mean_over_the_rows_seen():
+    from pyspark.sql import types as T
+
+    fields = [
+        T.StructField("id", T.IntegerType()),
+        T.StructField("geom", T.StringType()),
+        T.StructField("note", T.StringType()),
+        T.StructField("blob", T.BinaryType()),
+        T.StructField("tags", T.ArrayType(T.StringType())),
+        T.StructField("short", T.StringType()),
+    ]
+    rows = [
+        (i, "POINT (1 2)", "n" * 1000, b"b" * 500, ["ab"] * 100, "s") for i in range(50)
+    ]
+    w = _sample._carry_widths(rows, fields)
+    assert (
+        "id" not in w and "short" not in w
+    )  # a fixed width, or no wider than its default
+    assert w["note"] == 1000 and w["blob"] == 500
+    assert w["tags"] >= 200  # 100 strings of 2 bytes
+    assert "geom" not in w  # 11 bytes is under the 20 of its default
+    assert _sample._carry_widths([], fields) == {}  # nothing seen: the defaults stand
+    assert _sample._carry_widths(rows[:1], fields[:1]) == {}
+
+
+@pytest.mark.parametrize("limit", [None, 10], ids=["tasks", "large"])
+def test_plain_nearest_holds_a_unit_together_and_reads_it_once(
+    spark_delta, tmp_path, monkeypatch, limit
+):
+    """A task holds a unit's rows together on the default route too (``method="nearest"``, no ``at_cols``), not only on
+    the weighted one: 12,000 points inside one chunk are more than one Arrow batch (10,000), and the chunk is opened
+    once. The values are the driver route's."""
+    src = str(H.era5_box_store(tmp_path / "s.zarr", hours=1, nan_box=False))
+    a, lat, lon = _field(src)
+    rng = np.random.default_rng(21)
+    n = 12_000
+    xy = list(zip(rng.uniform(lon[5], lon[40], n), rng.uniform(lat[30], lat[5], n)))
+    want = _rows_of(gbx_zarr_sample(spark_delta, _pts(spark_delta, xy), src))
+    monkeypatch.setattr(_sample, "_DRIVER_BYTES", -1)
+    if limit:
+        monkeypatch.setattr(_sample, "_POINT_LIMIT", limit)
+    reads = H.log_unit_reads(monkeypatch, _sample, tmp_path / "reads.log")
+    got = _rows_of(gbx_zarr_sample(spark_delta, _pts(spark_delta, xy), src))
+    assert got == want and len(got) == n
+    opened = reads()
+    assert len(set(opened)) == 1  # the one chunk the points lie in
+    assert len(opened) == 1  # opened once, not once for each Arrow batch
+
+
+@pytest.mark.parametrize("points, opens", [(19_000, 1), (20_100, 2)])
+def test_a_unit_past_the_held_cap_is_opened_once_for_each_piece(
+    spark_delta, tmp_path, monkeypatch, points, opens
+):
+    """The cap is 4 x ``_ROWS_A_TASK`` = 80,000 rows held of one unit (``_whole_units``). A bilinear point is 4 rows, so
+    19,000 points in one chunk (76,000 rows) are opened once, and 20,100 (80,400 rows) twice, with no seam row at all.
+    This is why a one-chunk shape can show more opens than units (notebook 01: 3 units, 6 opens).
+    """
+    src = str(H.era5_box_store(tmp_path / "s.zarr", hours=1, nan_box=False))
+    a, lat, lon = _field(src)
+    rng = np.random.default_rng(23)
+    xy = list(
+        zip(rng.uniform(lon[5], lon[40], points), rng.uniform(lat[30], lat[5], points))
+    )
+    monkeypatch.setattr(_sample, "_DRIVER_BYTES", -1)
+    reads = H.log_unit_reads(monkeypatch, _sample, tmp_path / "reads.log")
+    out = gbx_zarr_sample(spark_delta, _pts(spark_delta, xy), src, method="bilinear")
+    assert out.count() == points
+    opened = reads()
+    assert len(set(opened)) == 1  # one chunk, no seam point
+    assert len(opened) == opens
+
+
 def _plan_one():
     import tempfile
 

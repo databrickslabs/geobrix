@@ -1073,6 +1073,50 @@ def test_a_chunk_with_a_zone_across_chunks_and_a_small_zone_inside_is_read_once(
     assert len(opened) == len(set(opened))  # each read once, not once a branch
 
 
+def test_a_chunk_with_a_zone_across_chunks_and_many_zones_inside_keeps_the_split(
+    spark_delta, tmp_path, monkeypatch
+):
+    """The rule through the zonal window: one zone spans two chunks, and 300 zones lie inside the second. Shuffling
+    those 300 pieces would cost more than the chunk's read (``_merge_limit``), so they finish in their
+    task and only the spanning zone's pieces merge. The second chunk is read by both branches (twice), the first by
+    the merge only (once); the values are the driver's.
+    """
+    from databricks.labs.gbx.zarr import _sample, _zonal
+
+    src = str(
+        H.era5_box_store(
+            tmp_path / "s.zarr", hours=1, nan_box=False, chunks=(1, 20, 20)
+        )
+    )
+    rng = np.random.default_rng(31)
+    x0, y0 = rng.uniform(-93.0, -92.1, 300), rng.uniform(26.05, 26.9, 300)
+    wkts = [
+        "POLYGON ((-96 26, -94 26, -94 29, -96 29, -96 26))"  # across lon -95, a chunk edge
+    ] + [
+        f"POLYGON (({x} {y}, {x + 0.02} {y}, {x + 0.02} {y + 0.02}, {x} {y + 0.02}, {x} {y}))"
+        for x, y in zip(x0, y0)
+    ]
+    cols = ["cells", "mean_sea_level_pressure_mean"]
+    driver = _by_zone(
+        gbx_zarr_zonal_stats(spark_delta, _zones(spark_delta, wkts), src).collect(),
+        "time",
+    )
+    monkeypatch.setattr(_sample, "_POINT_LIMIT", 0)
+    reads = H.log_unit_reads(monkeypatch, _zonal, tmp_path / "reads.log")
+    spark = _by_zone(
+        gbx_zarr_zonal_stats(spark_delta, _zones(spark_delta, wkts), src).collect(),
+        "time",
+    )
+    assert spark.keys() == driver.keys() and len(spark) == 301
+    for k in driver:
+        _same(driver[k], spark[k], cols)
+    opened = reads()
+    assert len(set(opened)) == 2  # the two chunks the zones touch
+    assert (
+        len(opened) == 3
+    )  # the chunk of the small zones by both branches, the other by the merge only
+
+
 def test_a_unit_of_more_pieces_than_an_arrow_batch_is_read_once(
     spark_delta, tmp_path, monkeypatch
 ):

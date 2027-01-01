@@ -1210,29 +1210,80 @@ def test_download_asks_once_for_an_http_error_status(monkeypatch, tmp_path):
     assert asked == [None]  # a status is the server's answer, not a dropped connection
 
 
-@pytest.mark.parametrize("error", ["SSLError", "ProxyError"])
-@pytest.mark.parametrize("call", ["download", "probe_range"])
-def test_a_tls_or_proxy_failure_is_a_failed_check_not_tried_again(
-    monkeypatch, tmp_path, error, call
+@pytest.mark.parametrize(
+    "error, message, retried",
+    [
+        ("SSLError", "certificate verify failed", False),  # a failed check: a refusal
+        (
+            "ProxyError",
+            "Cannot connect to proxy",
+            True,
+        ),  # a dropped proxy connection: usually transient
+        (
+            "ProxyError",
+            "Unable to connect to proxy: [Errno 111] Connection refused",
+            True,
+        ),  # an errno, not an HTTP status
+        (
+            "ProxyError",
+            "Tunnel connection failed: 407 Proxy Authentication Required",
+            False,
+        ),  # an HTTP answer
+    ],
+)
+@pytest.mark.parametrize("call", ["download", "probe_range", "fetch_range"])
+def test_tls_is_a_refusal_a_dropped_proxy_is_tried_again_a_407_is_not(
+    monkeypatch, tmp_path, error, message, retried, call
 ):
     import requests
 
     tries = []
 
-    def once(*a, **k):
+    def follow(*a, **k):
         tries.append(1)
-        raise getattr(requests.exceptions, error)("refused")
+        raise getattr(requests.exceptions, error)(message)
 
-    monkeypatch.setattr(
-        _http, "_download_once" if call == "download" else "_probe_once", once
-    )
+    monkeypatch.setattr(_http, "_follow", follow)
+    monkeypatch.setattr(_http, "_target", lambda *a, **k: None)
     monkeypatch.setattr(_http, "_pause", lambda s: None)
     with pytest.raises(getattr(requests.exceptions, error)):
         if call == "download":
             _http.download("https://public.test/f.zip", str(tmp_path / "f.zip"))
-        else:
+        elif call == "probe_range":
             _http.probe_range("https://public.test/f.zip")
-    assert tries == [1]
+        else:
+            _http.fetch_range("https://public.test/f.zip", 0, 9, 100)
+    assert len(tries) == (_http._RANGE_TRIES if retried else 1)
+
+
+def test_a_range_takes_the_tries_and_the_pauses_of_a_download(monkeypatch, tmp_path):
+    pauses = []
+    monkeypatch.setattr(_http, "_pause", pauses.append)
+    url, asked, stop = _range_server(monkeypatch, _BODY, drop=0)
+    try:
+        with pytest.raises(OSError):
+            _http.fetch_range(url, 0, 999, len(_BODY), [".public.test"], tries=1)
+        assert asked.count("bytes=0-999") == 1 and pauses == []
+        assert (
+            _http.fetch_range(url, 0, 999, len(_BODY), [".public.test"]) == _BODY[:1000]
+        )
+    finally:
+        stop()
+    assert (
+        pauses == [] and asked.count("bytes=0-999") == 2
+    )  # the server drops the first answer only
+
+
+def test_a_dropped_range_pauses_before_it_is_tried_again(monkeypatch, tmp_path):
+    pauses = []
+    monkeypatch.setattr(_http, "_pause", pauses.append)
+    url, asked, stop = _range_server(monkeypatch, _BODY, drop=3000)
+    out = str(tmp_path / "f.zip")
+    try:
+        _ranges(url, out)
+    finally:
+        stop()
+    assert open(out, "rb").read() == _BODY and pauses == [0.5]
 
 
 @pytest.mark.parametrize("tries, ok", [(1, False), (2, True)])

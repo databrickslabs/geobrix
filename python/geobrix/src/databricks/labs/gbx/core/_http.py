@@ -514,8 +514,9 @@ def download(
     size was expected to vouch for the file.
 
     A connection that drops or times out is tried again from the start, ``tries`` times in all (default
-    ``_RANGE_TRIES``, 3; since 0.6.2), after a pause of 0.5 s, then 1 s. A refusal, an HTTP error status, a TLS or proxy
-    failure and a failed check are not tried again. A caller that retries on its own passes ``tries=1``.
+    ``_RANGE_TRIES``, 3; since 0.6.2), after a pause of 0.5 s, then 1 s. A dropped connection to a proxy is tried
+    again too. A refusal, an HTTP error status (a proxy's 407 among them), a TLS failure and a failed check are not
+    (``_dropped``). A caller that retries on its own passes ``tries=1``.
     """
     return _tried(
         lambda: _download_once(
@@ -561,14 +562,21 @@ def _tried(call, tries: Optional[int] = None):
 
 
 def _dropped(exc: BaseException) -> bool:
-    """A dropped or timed-out connection: what a request is tried again for. A TLS failure and a proxy refusal are
-    failed checks (``requests`` makes them kinds of ``ConnectionError``), and a refusal (the host check, a redirect),
-    an HTTP error status and a failed size or ETag check are not connection errors at all.
-    """
+    """A dropped or timed-out connection: what a request is tried again for.
+
+    A dropped connection to a proxy (``ProxyError``) is one: it is usually transient. A proxy that answered with an
+    HTTP status (a tunnel refused with 407, say) gave an answer, and is not tried again, as no HTTP error status is.
+    A TLS failure (``SSLError``, a failed certificate check) is a refusal. ``requests`` makes both kinds of
+    ``ConnectionError``. A refusal of the host check or of a redirect, an HTTP error status and a failed size or ETag
+    check are not connection errors at all."""
     import requests
 
     e = requests.exceptions
-    if isinstance(exc, (e.SSLError, e.ProxyError)):
+    if isinstance(exc, e.SSLError):
+        return False
+    if isinstance(exc, e.ProxyError) and re.search(
+        r"Tunnel connection failed: [1-5]\d\d", str(exc)
+    ):
         return False
     return isinstance(exc, (e.ConnectionError, e.ChunkedEncodingError, e.Timeout))
 
@@ -656,6 +664,7 @@ def download_ranges(
     max_bytes: Optional[int] = None,
     parts: int = RANGE_PARTS,
     part_bytes: int = RANGE_PART_BYTES,
+    tries: Optional[int] = None,
 ) -> str:
     """``download`` for a large file, fetched as byte ranges of ``part_bytes`` on ``parts`` threads, under the same
     checks (every request goes through the allow list and the redirect checks).
@@ -703,6 +712,7 @@ def download_ranges(
             e,
             size,
             os.path.join(local, f"part-{i:06d}"),
+            tries,
         )
 
     try:
@@ -726,76 +736,74 @@ def download_ranges(
     return outpath
 
 
-def _fetch_range(url, allowed_hosts, timeout, s, e, size, path):
+def _fetch_range(url, allowed_hosts, timeout, s, e, size, path, tries=None):
     """Stream bytes ``s``..``e`` of ``url`` (a file of ``size`` bytes) to ``path``; ``(ETag, Last-Modified)`` of the
     answer. A 200 raises ``_RangesIgnored`` (the caller falls back to one ``download``, capped at the probed size). A
     wrong ``Content-Range`` or ``Content-Length`` raises ``OSError`` before a byte is written, and a stream that runs
     past the range is cut off with ``OSError`` as soon as it does; a short one raises after it. A part sent with a
     ``Content-Encoding`` other than identity is refused before a byte is written. A dropped connection
-    is tried again, ``_RANGE_TRIES`` times in all."""
-    import requests
+    is tried again as ``download`` tries it (``tries``, the pauses and ``_dropped``)."""
+    return _tried(
+        lambda: _fetch_range_once(url, allowed_hosts, timeout, s, e, size, path), tries
+    )
 
-    for attempt in range(_RANGE_TRIES):
-        session = _session()
-        try:
-            resp, _ = _follow(
-                session,
-                url,
-                allowed_hosts,
-                timeout,
-                # identity: the byte counts below are of the file itself, not of an encoding of it
-                headers={"Range": f"bytes={s}-{e}", "Accept-Encoding": "identity"},
-            )
-            with resp:
-                if resp.status_code == 200:
-                    raise _RangesIgnored()
-                resp.raise_for_status()
-                want = f"bytes {s}-{e}/{size}"
-                got = resp.headers.get("Content-Range")
-                if resp.status_code != 206 or got != want:
-                    raise OSError(
-                        f"{url!r}: asked for {want}, the server sent {resp.status_code} {got!r}. "
-                        "Fix: the file changed or the server does not serve ranges; run the download again."
-                    )
-                n = e - s + 1
-                # the counts below are of the file itself, not of an encoding of it
-                coding = resp.headers.get("Content-Encoding") or "identity"
-                coding = coding.strip().lower()
-                if coding != "identity":
-                    raise OSError(
-                        f"{url!r}: {want} came with Content-Encoding {coding!r}, though identity was asked for. "
-                        "Fix: the server does not serve this range as asked; run the download again."
-                    )
-                length = resp.headers.get("Content-Length")
-                if length is not None and length.strip() != str(n):
-                    raise OSError(
-                        f"{url!r}: {want} came with a Content-Length of {length.strip()}, not {n}. "
-                        "Fix: the server does not serve this range as asked; run the download again."
-                    )
-                written = 0
-                with open(path, "wb") as fh:
-                    for chunk in resp.iter_content(1024 * 1024):
-                        written += len(chunk)
-                        if (
-                            written > n
-                        ):  # cut off: a part never holds more than its range
-                            raise OSError(
-                                f"{url!r}: {want}: more than {n} bytes arrived; the stream was cut off. "
-                                "Fix: the server does not serve this range as asked; run the download again."
-                            )
-                        fh.write(chunk)
-                if written != n:
-                    raise OSError(
-                        f"{url!r}: {want} arrived as {written} bytes. "
-                        "Fix: the transfer was cut short; run the download again."
-                    )
-                return resp.headers.get("ETag"), resp.headers.get("Last-Modified")
-        except (requests.exceptions.ConnectionError, requests.exceptions.ChunkedEncodingError,
-                requests.exceptions.Timeout):  # fmt: skip
-            if attempt == _RANGE_TRIES - 1:
-                raise
-        finally:
-            session.close()
+
+def _fetch_range_once(url, allowed_hosts, timeout, s, e, size, path):
+    """One attempt of ``_fetch_range``."""
+    session = _session()
+    try:
+        resp, _ = _follow(
+            session,
+            url,
+            allowed_hosts,
+            timeout,
+            # identity: the byte counts below are of the file itself, not of an encoding of it
+            headers={"Range": f"bytes={s}-{e}", "Accept-Encoding": "identity"},
+        )
+        with resp:
+            if resp.status_code == 200:
+                raise _RangesIgnored()
+            resp.raise_for_status()
+            want = f"bytes {s}-{e}/{size}"
+            got = resp.headers.get("Content-Range")
+            if resp.status_code != 206 or got != want:
+                raise OSError(
+                    f"{url!r}: asked for {want}, the server sent {resp.status_code} {got!r}. "
+                    "Fix: the file changed or the server does not serve ranges; run the download again."
+                )
+            n = e - s + 1
+            # the counts below are of the file itself, not of an encoding of it
+            coding = resp.headers.get("Content-Encoding") or "identity"
+            coding = coding.strip().lower()
+            if coding != "identity":
+                raise OSError(
+                    f"{url!r}: {want} came with Content-Encoding {coding!r}, though identity was asked for. "
+                    "Fix: the server does not serve this range as asked; run the download again."
+                )
+            length = resp.headers.get("Content-Length")
+            if length is not None and length.strip() != str(n):
+                raise OSError(
+                    f"{url!r}: {want} came with a Content-Length of {length.strip()}, not {n}. "
+                    "Fix: the server does not serve this range as asked; run the download again."
+                )
+            written = 0
+            with open(path, "wb") as fh:
+                for chunk in resp.iter_content(1024 * 1024):
+                    written += len(chunk)
+                    if written > n:  # cut off: a part never holds more than its range
+                        raise OSError(
+                            f"{url!r}: {want}: more than {n} bytes arrived; the stream was cut off. "
+                            "Fix: the server does not serve this range as asked; run the download again."
+                        )
+                    fh.write(chunk)
+            if written != n:
+                raise OSError(
+                    f"{url!r}: {want} arrived as {written} bytes. "
+                    "Fix: the transfer was cut short; run the download again."
+                )
+            return resp.headers.get("ETag"), resp.headers.get("Last-Modified")
+    finally:
+        session.close()
 
 
 RANGE_BYTES_MAX = 64 * 1024 * 1024  # the most ``fetch_range`` holds in memory
@@ -810,6 +818,7 @@ def fetch_range(
     allowed_hosts: Union[None, str, Iterable[str]] = None,
     timeout: float = 100,
     max_bytes: Optional[int] = None,
+    tries: Optional[int] = None,
 ) -> bytes:
     """Bytes ``start``..``end`` (both inclusive) of ``url``, a file of ``size`` bytes, held in memory: a small piece
     of a large file, such as one message of a GRIB file named by its ``.idx``.
@@ -841,7 +850,7 @@ def fetch_range(
     try:
         part = os.path.join(local, "part")
         try:
-            _fetch_range(url, allowed_hosts, timeout, start, end, size, part)
+            _fetch_range(url, allowed_hosts, timeout, start, end, size, part, tries)
         except _RangesIgnored:
             raise OSError(
                 f"{redact_urls(url)!r}: bytes {start}-{end} were asked for and the server sent the whole file (200), "

@@ -34,7 +34,8 @@ CURRENT_BUILD_QUERY = """SELECT * FROM main.cubes.zarr_pyramids
 QUALIFY row_number() OVER (PARTITION BY name ORDER BY built_at DESC, time_steps DESC, path DESC) = 1"""
 
 # Governance of the catalog: grants, a tag, and a row filter over labels with a mapping table.
-# Run as written (names changed) on a SQL warehouse and on Serverless: the filter showed each tier to its group only.
+# Run with the names changed on a SQL warehouse and on Serverless (environment 4): the filter showed each tier to its
+# group only. Not run: the GRANT USE CATALOG line, Serverless environment 6 and DBR 19 dedicated compute.
 CATALOG_GOVERNANCE_SQL = """-- Who may read the catalog at all: the catalog, the schema, then the table.
 GRANT USE CATALOG ON CATALOG main TO `weather-readers`;
 GRANT USE SCHEMA ON SCHEMA main.cubes TO `weather-readers`;

@@ -202,7 +202,7 @@ The catalog is a plain Delta table, so table grants, governed tags and row filte
 <CodeFromTest code={cubes} language="sql" functionName="CATALOG_GOVERNANCE_SQL" />
 
 - A reader needs `USE CATALOG` and `USE SCHEMA` as well as `SELECT`.
-- The row filter reads `labels` and a mapping table of group to tier. `is_account_group_member` checks the reader's account groups. Run as written on a SQL warehouse and on Serverless, the filter showed each tier to its mapped group only.
+- The row filter reads `labels` and a mapping table of group to tier. `is_account_group_member` checks the reader's account groups. Run with the names changed on a SQL warehouse and on Serverless, the filter showed each tier to its mapped group only. The `GRANT USE CATALOG` line and dedicated compute were not run.
 - The mapping table must not have a row filter of its own: a query of the catalog then fails with `UNSUPPORTED_NESTED_ROW_OR_COLUMN_ACCESS_POLICY`.
 - A row filter turns off time travel (`VERSION AS OF`) and Delta Sharing of the catalog table. Both are refused with an error.
 - On dedicated compute, a build that appends to a filtered catalog needs Databricks Runtime 16.3 or later ([row filters](https://docs.databricks.com/aws/en/data-governance/unity-catalog/filters-and-masks/)).

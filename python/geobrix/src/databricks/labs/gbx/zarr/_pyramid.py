@@ -1821,13 +1821,14 @@ def _finest_unit(b: _Build, u: dict) -> tuple[int, int]:
     exact = (
         None
         if native or arr.method != "sum"
-        else _exact_sum.separable_kind(b.src_crs, lv.crs, b.src_transform)
+        else _exact_sum.separable_kind(b.src_crs, lv.crs, b.src_transform, b.src_shape)
     )
     # the weights of an atom, made at its first step and kept for the others
     sum_weights: dict = {}
+    # GDAL's arguments of each atom, only for a level GDAL warps (``_pin`` makes a pyproj transform an atom)
     warps = (
         {}
-        if native
+        if native or exact is not None
         else {
             a: dict(
                 src_transform=_affine(b.src_transform)

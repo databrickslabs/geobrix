@@ -12,6 +12,10 @@ source cell's share inside the level cell, measured in level units) factors into
     sum   = Wy @ (data, holes as 0) @ Wx.T
     cover = Wy @ valid @ Wx.T
 
+On a Web Mercator level the share is measured in Mercator metres, the level's own unit. That is the exact share of
+the level cell's area, and GDAL computes the same: within 1e-10 relative from 5.6 source cells a level cell down to
+0.05, once ``XSCALE`` is the true ratio. A split linear in latitude is off by 1e-3 to 3e-3 relative.
+
 ``Wy`` and ``Wx`` are sparse (a level cell meets one to four source rows and columns). Every edge is ``c + a * index``
 of the whole grid, source and level, so a window gives the same numbers as the whole and the bytes do not follow how
 the work is cut. ``# RUST-REVISIT: TRACK (low)``: two scipy sparse products, about 0.2 ms a 256 x 256 atom step
@@ -20,9 +24,12 @@ the work is cut. ``# RUST-REVISIT: TRACK (low)``: two scipy sparse products, abo
 
 from __future__ import annotations
 
+import logging
 import math
 
 import numpy as np
+
+_LOG = logging.getLogger(__name__)
 
 R_3857 = 6378137.0
 # Source cells (as a fraction of one) that a level cell must cover with valid data for its ``sum`` to be a total: a
@@ -30,9 +37,11 @@ R_3857 = 6378137.0
 SUM_EMPTY = 1e-9
 
 
-def separable_kind(src_crs, level_crs, src_transform) -> str | None:
+def separable_kind(src_crs, level_crs, src_transform, src_shape) -> str | None:
     """``"crs84"`` or ``"3857"`` when the exact sum applies: a lon/lat WGS 84 source on an axis-aligned grid, on a
-    lon/lat or a Web Mercator level. ``None`` for any other pair, which GDAL warps."""
+    lon/lat or a Web Mercator level. ``None`` for any other pair, which GDAL warps. ``src_shape`` is the grid's
+    ``(rows, columns)``: a lon/lat grid must be wrapped into -180..180 first (see ``lon_range_refusal``).
+    """
     from databricks.labs.gbx.core.crs import crs_equal
 
     a, b, _, d, e, _ = tuple(src_transform)[:6]
@@ -41,9 +50,34 @@ def separable_kind(src_crs, level_crs, src_transform) -> str | None:
     if not crs_equal(str(src_crs), "OGC:CRS84", ignore_axis_order=True):
         return None
     if crs_equal(str(level_crs), "OGC:CRS84", ignore_axis_order=True):
-        return "crs84"
-    if crs_equal(str(level_crs), "EPSG:3857"):
-        return "3857"
+        kind = "crs84"
+    elif crs_equal(str(level_crs), "EPSG:3857"):
+        kind = "3857"
+    else:
+        return None
+    why = lon_range_refusal(src_transform, src_shape)
+    if why is not None:
+        _LOG.warning("sum: no exact sum, GDAL warps it instead: %s", why)
+        return None
+    return kind
+
+
+# how far (degrees) a cell centre may sit past -180 or 180, or the grid past 360, by rounding alone
+_LON_SLACK = 1e-9
+
+
+def lon_range_refusal(src_transform, src_shape) -> str | None:
+    """Why a lon/lat grid cannot take the exact sum, or ``None``. The weights follow the level's -180..180 only, so
+    a column centred past 180 (a 0..360 grid not wrapped first) would be dropped, and a grid wider than 360 degrees
+    would count some places twice."""
+    a, _, c = tuple(src_transform)[:3]
+    nx = int(src_shape[1])
+    first, last = c + a * 0.5, c + a * (nx - 0.5)
+    lo, hi = min(first, last), max(first, last)
+    if lo < -180.0 - _LON_SLACK or hi > 180.0 + _LON_SLACK:
+        return f"the cell centres run from {lo:g} to {hi:g} degrees east, outside -180..180 (wrap the grid first)"
+    if abs(a) * nx > 360.0 + _LON_SLACK:
+        return f"the grid spans {abs(a) * nx:g} degrees of longitude, more than 360"
     return None
 
 
@@ -105,7 +139,8 @@ def weights(
 ):
     """``(Wy, Wx)`` of a window of the source (rows and columns from ``src_origin = (r0, c0)``, ``src_shape``) onto
     a window of the level (from ``level_origin = (ya, xa)``, ``level_shape``). ``src_transform`` and
-    ``level_transform`` are those of the whole grids."""
+    ``level_transform`` are those of the whole grids. For ``"3857"`` the shares are in Mercator metres (the level
+    cell's area), not linear in latitude."""
     a, _, c, _, e, f = tuple(src_transform)[:6]
     A, _, C, _, E, F = tuple(level_transform)[:6]
     r0, c0 = src_origin
@@ -133,7 +168,7 @@ def sum_step(
     Wy, Wx = w
     piece = np.asarray(piece)
     valid = ~np.isnan(piece) if piece.dtype.kind == "f" else np.ones(piece.shape, bool)
-    if nodata is not None and not (isinstance(nodata, float) and math.isnan(nodata)):
+    if nodata is not None and not np.isnan(np.float64(nodata)):
         valid &= piece != nodata
     data = np.where(valid, piece, 0).astype(np.float64, copy=False)
     total = (Wx @ (Wy @ data).T).T

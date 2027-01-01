@@ -128,27 +128,134 @@ def test_sum_of_a_global_grid_with_rows_past_the_poles_is_exact(
     assert _check_levels(out, plan, vals, lat, lon, periodic=True) == len(plan.levels)
 
 
+@pytest.mark.parametrize("tms", ["WorldCRS84Quad", "WebMercatorQuad"])
+def test_sum_of_a_global_grid_is_the_same_bytes_when_the_work_is_cut(
+    spark_delta, tmp_path, monkeypatch, tms
+):
+    """A 0.5 degree 0..360 grid with holes: one build, and one cut into many small atoms with a small budget. The
+    cut's windows cross the seam (columns read from the other end), and the bytes are still the same at every
+    level, each the exact total."""
+    from databricks.labs.gbx.zarr import _pyramid, _read
+
+    lat = 90.0 - 0.5 * np.arange(361)
+    lon = 0.5 * np.arange(720)
+    vals = _holey((361, 720), 11)
+    src = _store(tmp_path / "s.zarr", vals, lat, lon)
+    kw = {"tms": tms, "variables": ["v"], "resampling": "sum"}
+    whole = str(tmp_path / "whole.zarr")
+    got = gbx_zarr_pyramid(spark_delta, src, whole, **kw)
+    cut = str(tmp_path / "cut.zarr")
+    with monkeypatch.context() as m:
+        m.setattr(_pyramid, "_ATOM_BYTES", 1 << 15)
+        m.setattr(_read, "_budget_bytes", lambda: 2 << 20)
+        gbx_zarr_pyramid(spark_delta, src, cut, shards=False, **kw)
+    for lv in got["levels"]:
+        np.testing.assert_array_equal(
+            zarr.open_array(f"{cut}/{lv}/v", mode="r")[:],
+            zarr.open_array(f"{whole}/{lv}/v", mode="r")[:],
+            err_msg=f"zoom {lv}",
+        )
+    plan = _plan(src, **kw)
+    assert _check_levels(cut, plan, vals, lat, lon, periodic=True) == len(plan.levels)
+
+
 def test_the_exact_sum_applies_to_lonlat_sources_on_crs84_and_mercator_levels_only():
     from databricks.labs.gbx.zarr import _exact_sum as X
 
-    t = (0.25, 0.0, -180.125, 0.0, -0.25, 90.125)
-    assert X.separable_kind("EPSG:4326", "OGC:CRS84", t) == "crs84"
-    assert X.separable_kind("OGC:CRS84", "OGC:CRS84", t) == "crs84"
-    assert X.separable_kind("EPSG:4326", "EPSG:3857", t) == "3857"
+    t, era5 = (0.25, 0.0, -180.125, 0.0, -0.25, 90.125), (721, 1440)  # ERA5, wrapped
+    assert X.separable_kind("EPSG:4326", "OGC:CRS84", t, era5) == "crs84"
+    assert X.separable_kind("OGC:CRS84", "OGC:CRS84", t, era5) == "crs84"
+    assert X.separable_kind("EPSG:4326", "EPSG:3857", t, era5) == "3857"
+    utm = (1000.0, 0, 0, 0, -1000.0, 0)
+    assert X.separable_kind("EPSG:32633", "EPSG:3857", utm, (10, 10)) is None
+    # another datum: GDAL shifts it
+    assert X.separable_kind("EPSG:4269", "OGC:CRS84", t, era5) is None
+    assert X.separable_kind("EPSG:4326", "EPSG:5070", t, era5) is None
+    skewed = (0.25, 0.01, -180.0, 0.0, -0.25, 90.0)
+    assert X.separable_kind("EPSG:4326", "OGC:CRS84", skewed, era5) is None
+
+
+@pytest.mark.parametrize(
+    "transform, shape, why",
+    [
+        (
+            (0.25, 0.0, -0.125, 0.0, -0.25, 90.125),
+            (721, 1440),
+            "outside -180..180",
+        ),  # 0..360, not wrapped
+        (
+            (0.25, 0.0, 170.0, 0.0, -0.25, 10.0),
+            (40, 60),
+            "outside -180..180",
+        ),  # runs past 180
+        (
+            (-0.25, 0.0, -170.0, 0.0, -0.25, 10.0),
+            (40, 60),
+            "outside -180..180",
+        ),  # east to west, past -180
+        (
+            (0.25, 0.0, -180.125, 0.0, -0.25, 90.125),
+            (721, 1441),
+            "more than 360",
+        ),  # -180 and 180 both
+    ],
+    ids=["0..360", "past 180", "west past -180", "wider than 360"],
+)
+def test_the_exact_sum_refuses_a_grid_outside_one_turn_of_longitude(
+    caplog, transform, shape, why
+):
+    """The weights follow the level's -180..180: a 0..360 grid that was not wrapped would lose every column east of
+    180, and a grid wider than 360 degrees would count a place twice. Refused with the reason (GDAL warps it).
+    """
+    from databricks.labs.gbx.zarr import _exact_sum as X
+
+    assert why in X.lon_range_refusal(transform, shape)
+    with caplog.at_level("WARNING", logger=X.__name__):
+        assert X.separable_kind("EPSG:4326", "OGC:CRS84", transform, shape) is None
+        assert X.separable_kind("EPSG:4326", "EPSG:3857", transform, shape) is None
+    assert why in caplog.text
+    # the same grids, wrapped into one turn, take it
     assert (
-        X.separable_kind("EPSG:32633", "EPSG:3857", (1000.0, 0, 0, 0, -1000.0, 0))
+        X.lon_range_refusal((0.25, 0.0, -180.125, 0.0, -0.25, 90.125), (721, 1440))
         is None
     )
     assert (
-        X.separable_kind("EPSG:4269", "OGC:CRS84", t) is None
-    )  # another datum: GDAL shifts it
-    assert X.separable_kind("EPSG:4326", "EPSG:5070", t) is None
-    assert (
-        X.separable_kind(
-            "EPSG:4326", "OGC:CRS84", (0.25, 0.01, -180.0, 0.0, -0.25, 90.0)
-        )
-        is None
+        X.lon_range_refusal((0.25, 0.0, -180.0, 0.0, -0.25, 90.0), (720, 1440)) is None
     )
+    assert (
+        X.lon_range_refusal((-0.25, 0.0, 180.0, 0.0, -0.25, 90.0), (720, 1440)) is None
+    )
+
+
+@pytest.mark.parametrize(
+    "nodata",
+    [
+        float("nan"),
+        np.float32("nan"),
+        np.float64("nan"),
+        None,
+        -9999.0,
+        np.float32(-9999.0),
+        -9999,
+    ],
+    ids=["nan", "f4 nan", "f8 nan", "none", "number", "f4 number", "int"],
+)
+def test_a_numeric_nodata_is_a_hole_like_nan(nodata):
+    """Any NaN (of any float type) or None adds no hole beyond the NaNs; a number marks its cells as holes."""
+    from databricks.labs.gbx.zarr import _exact_sum as X
+
+    src_t, lv_t = (0.3, 0.0, 1.07, 0.0, -0.3, 9.91), (0.71, 0.0, 1.5, 0.0, -0.71, 9.5)
+    rng = np.random.default_rng(4)
+    vals = rng.uniform(1, 10, (20, 24))
+    vals[rng.random(vals.shape) < 0.1] = np.nan
+    marked = rng.random(vals.shape) < 0.15
+    w = X.weights(src_t, (0, 0), vals.shape, lv_t, (0, 0), (7, 8), "crs84")
+    if nodata is None or np.isnan(np.float64(nodata)):
+        got, want = X.sum_step(w, vals, nodata), X.sum_step(w, vals)
+    else:
+        got = X.sum_step(w, np.where(marked, nodata, vals), nodata)
+        want = X.sum_step(w, np.where(marked, np.nan, vals))
+    np.testing.assert_array_equal(got, want)
 
 
 def _brute(vals, src_t, dst_t, dshape, kind):
@@ -237,3 +344,54 @@ def test_the_weights_of_a_window_are_the_same_numbers_as_those_of_the_whole():
     np.testing.assert_array_equal(
         part[inner], whole[ya : ya + 128, xa : xa + 128][inner]
     )
+
+
+GDAL_CASES = [(kind, r) for kind in ("crs84", "3857") for r in (5.6, 2.8, 1.4, 0.7)]
+
+
+@pytest.mark.parametrize(
+    "kind, ratio", GDAL_CASES, ids=[f"{k}-{r}" for k, r in GDAL_CASES]
+)
+def test_the_exact_sum_is_gdals_sum_where_no_edges_meet(kind, ratio):
+    """GDAL's ``sum`` is the spec where it is right: no source edge on a level edge. Random edges, holes, ``ratio``
+    source cells a level cell (the pyramid's finest levels take 0.7 to 5.6)."""
+    from rasterio import Affine
+    from rasterio.warp import Resampling, reproject
+
+    from databricks.labs.gbx.zarr import _exact_sum as X
+
+    rng = np.random.default_rng(int(ratio * 10) + (kind == "3857"))
+    a = 0.1 + 0.05 * rng.random()
+    shape = (90, 110)
+    src_t = (a, 0.0, -30.0 - rng.random(), 0.0, -a * (0.9 + 0.2 * rng.random()), 50.0 + rng.random())  # fmt: skip
+    west, north = src_t[2] + 3.1 * a, src_t[5] - 2.9 * abs(src_t[4])
+    if kind == "crs84":
+        A = a * ratio * (1 + 0.013 * rng.random())
+        dst_t, dst_crs = (
+            A,
+            0.0,
+            west + 0.37 * A,
+            0.0,
+            -A,
+            north - 0.41 * A,
+        ), "OGC:CRS84"
+    else:
+        A = R_3857 * math.radians(a) * ratio * (1 + 0.013 * rng.random())
+        x0, y0 = R_3857 * math.radians(west) + 0.37 * A, _merc_y(north) - 0.41 * A
+        dst_t, dst_crs = (A, 0.0, x0, 0.0, -A, y0), "EPSG:3857"
+    nx = int((shape[1] - 6) / ratio)
+    dshape = (
+        int(nx * 0.8),
+        nx,
+    )  # inside the source: GDAL's own edge handling is not the question here
+    vals = rng.uniform(1, 10, shape)
+    vals[rng.random(shape) < 0.1] = np.nan
+    got = X.sum_step(X.weights(src_t, (0, 0), shape, dst_t, (0, 0), dshape, kind), vals, dtype=np.float64)  # fmt: skip
+    ref = np.full(dshape, np.nan)
+    scale = repr(1.0 / ratio)  # GDAL's XSCALE / YSCALE: level cells a source cell
+    reproject(vals, ref, src_transform=Affine(*src_t), src_crs="OGC:CRS84", dst_transform=Affine(*dst_t),
+              dst_crs=dst_crs, resampling=Resampling.sum, src_nodata=np.nan, dst_nodata=np.nan,
+              XSCALE=scale, YSCALE=scale)  # fmt: skip
+    assert np.isnan(ref).sum() < ref.size // 2
+    np.testing.assert_array_equal(np.isnan(got), np.isnan(ref))
+    np.testing.assert_allclose(got, ref, rtol=1e-9, atol=0, equal_nan=True)

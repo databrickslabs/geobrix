@@ -2,6 +2,7 @@ import http.server
 import os
 import socket
 import threading
+import time
 import types
 from test._volume_safe import open_raster
 from urllib.parse import urlsplit
@@ -889,11 +890,16 @@ def test_cached_copy_is_redownloaded_when_the_etag_differs(stream_server, tmp_pa
 # --- download_ranges: one large file as byte ranges on threads ---------------------------------------------------
 
 
-def _range_server(monkeypatch, body, *, honor=True, last_modified=None, short=None):
+def _range_server(
+    monkeypatch, body, *, honor=True, last_modified=None, short=None, flood=None, length_off=0, sent=None
+):  # fmt: skip
     """A local server of ``body`` at ``/f.zip`` that honors ``Range`` (206) unless ``honor`` is False (200, whole).
 
     ``last_modified(start)`` gives the Last-Modified of the part that starts at ``start``; ``short`` is a start whose
-    part is sent one byte short. Returns (url, ranges asked for, stop)."""
+    part is sent one byte short; ``flood`` is a start whose part is followed by up to 64 MiB more, with no
+    ``Content-Length`` (the bytes the server got out are added to ``sent``); ``length_off`` is added to every
+    ``Content-Length`` (the body sent is that long too). Returns (url, ranges asked for, stop).
+    """
     asked = []
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -919,6 +925,19 @@ def _range_server(monkeypatch, body, *, honor=True, last_modified=None, short=No
                 self.send_header(k, v)
             if lm:
                 self.send_header("Last-Modified", lm)
+            if status == 206 and flood == s:
+                self.end_headers()
+                self.wfile.write(part)
+                out, block = len(part), b"x" * (1 << 20)
+                try:
+                    for _ in range(64):
+                        self.wfile.write(block)
+                        out += len(block)
+                except OSError:  # the client hung up
+                    pass
+                sent.append(out)
+                return
+            part = part + b"y" * length_off
             self.send_header("Content-Length", str(len(part)))
             self.end_headers()
             self.wfile.write(part)
@@ -1066,3 +1085,57 @@ def test_download_ranges_applies_the_allow_list(monkeypatch, tmp_path):
     finally:
         stop()
     assert asked == []
+
+
+def test_download_ranges_stops_a_part_that_runs_past_its_range(monkeypatch, tmp_path):
+    # a part with no Content-Length that keeps coming: the stream is cut at the range's size, not read to its end
+    sent = []
+    url, _, stop = _range_server(monkeypatch, _BODY, flood=2000, sent=sent)
+    out = str(tmp_path / "f.zip")
+    try:
+        with pytest.raises(OSError, match=r"bytes 2000-2999.*more than 1000 bytes"):
+            _http.download_ranges(
+                url, out, allowed_hosts=[".public.test"], expected_size=len(_BODY), part_bytes=1000, parts=2
+            )  # fmt: skip
+        for _ in range(100):  # the server notices the hang-up a moment later
+            if sent:
+                break
+            time.sleep(0.05)
+    finally:
+        stop()
+    assert not os.path.exists(out)
+    assert sent and sent[0] < 32 * (
+        1 << 20
+    )  # far short of the 64 MiB the server had to send
+
+
+def test_download_ranges_refuses_a_part_whose_length_is_not_its_range(
+    monkeypatch, tmp_path
+):
+    url, _, stop = _range_server(monkeypatch, _BODY, length_off=7)
+    out = str(tmp_path / "f.zip")
+    try:
+        with pytest.raises(OSError, match=r"Content-Length of 1007"):
+            _http.download_ranges(
+                url, out, allowed_hosts=[".public.test"], expected_size=len(_BODY), part_bytes=1000, parts=2
+            )  # fmt: skip
+    finally:
+        stop()
+    assert not os.path.exists(out)
+
+
+def test_download_ranges_caps_the_whole_file_a_server_sends_for_a_range(
+    monkeypatch, tmp_path
+):
+    # a 200 to a range falls back to one plain download, capped at the probed size like any download
+    url, asked, stop = _range_server(monkeypatch, _BODY + b"z" * 5000, honor=False)
+    out = str(tmp_path / "f.zip")
+    try:
+        with pytest.raises(OSError, match=r"over the 10500-byte limit"):
+            _http.download_ranges(
+                url, out, allowed_hosts=[".public.test"], expected_size=len(_BODY), part_bytes=1000, parts=2
+            )  # fmt: skip
+    finally:
+        stop()
+    assert not os.path.exists(out)
+    assert asked[-1] is None  # the last request is the plain one

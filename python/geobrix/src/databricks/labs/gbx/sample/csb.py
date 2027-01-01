@@ -23,7 +23,7 @@ CSB_ZIP_URL = (  # the national 2018-2025 release
     "https://www.nass.usda.gov/sites/default/files/Research_and_Science/Crop-Sequence-Boundaries/datasets/"
     "NationalCSB_2018-2025_rev23.zip"
 )
-CSB_ZIP_BYTES = 3_758_023_527  # its size; the server sends no ETag, so size + Last-Modified identify a copy
+CSB_ZIP_BYTES = 3_758_023_527  # its size; size + Last-Modified identify a copy (the server has not always sent an ETag)
 MIN_LOCAL_FREE_BYTES = (
     12 * 1024**3
 )  # the local zip copy (3.76 GB) + its extract (about 5.4 GB), with room to spare

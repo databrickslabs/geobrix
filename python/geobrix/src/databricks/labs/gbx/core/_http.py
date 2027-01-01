@@ -661,8 +661,10 @@ def download_ranges(
 
 def _fetch_range(url, allowed_hosts, timeout, s, e, size, path):
     """Stream bytes ``s``..``e`` of ``url`` (a file of ``size`` bytes) to ``path``; ``(ETag, Last-Modified)`` of the
-    answer. A 200 raises ``_RangesIgnored``; a wrong ``Content-Range`` or byte count raises ``OSError``; a dropped
-    connection is tried again, ``_RANGE_TRIES`` times in all."""
+    answer. A 200 raises ``_RangesIgnored`` (the caller falls back to one ``download``, capped at the probed size). A
+    wrong ``Content-Range`` or ``Content-Length`` raises ``OSError`` before a byte is written, and a stream that runs
+    past the range is cut off with ``OSError`` as soon as it does; a short one raises after it. A dropped connection
+    is tried again, ``_RANGE_TRIES`` times in all."""
     import requests
 
     for attempt in range(_RANGE_TRIES):
@@ -673,7 +675,8 @@ def _fetch_range(url, allowed_hosts, timeout, s, e, size, path):
                 url,
                 allowed_hosts,
                 timeout,
-                headers={"Range": f"bytes={s}-{e}"},
+                # identity: the byte counts below are of the file itself, not of an encoding of it
+                headers={"Range": f"bytes={s}-{e}", "Accept-Encoding": "identity"},
             )
             with resp:
                 if resp.status_code == 200:
@@ -686,12 +689,26 @@ def _fetch_range(url, allowed_hosts, timeout, s, e, size, path):
                         f"{url!r}: asked for {want}, the server sent {resp.status_code} {got!r}. "
                         "Fix: the file changed or the server does not serve ranges; run the download again."
                     )
+                n = e - s + 1
+                length = resp.headers.get("Content-Length")
+                if length is not None and length.strip() != str(n):
+                    raise OSError(
+                        f"{url!r}: {want} came with a Content-Length of {length.strip()}, not {n}. "
+                        "Fix: the server does not serve this range as asked; run the download again."
+                    )
                 written = 0
                 with open(path, "wb") as fh:
                     for chunk in resp.iter_content(1024 * 1024):
                         written += len(chunk)
+                        if (
+                            written > n
+                        ):  # cut off: a part never holds more than its range
+                            raise OSError(
+                                f"{url!r}: {want}: more than {n} bytes arrived; the stream was cut off. "
+                                "Fix: the server does not serve this range as asked; run the download again."
+                            )
                         fh.write(chunk)
-                if written != e - s + 1:
+                if written != n:
                     raise OSError(
                         f"{url!r}: {want} arrived as {written} bytes. "
                         "Fix: the transfer was cut short; run the download again."

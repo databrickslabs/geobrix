@@ -442,3 +442,58 @@ def test_documents_of_arrays_are_written_together_and_the_root_group_last(
     assert order[-2:] == ["zarr.metadata.json", "zarr.json"]
     assert all((tmp_path / k).read_bytes() == b"{}" for k in docs)
     assert not [p for p in tmp_path.rglob(".*.tmp")]
+
+
+# --- 0-d variables from a dataset (a CF grid mapping, a scalar reading) -------------------------------------------
+
+
+def test_a_scalar_coordinate_is_written_and_read_back(spark_delta, tmp_path, no_hooks):
+    """A dataset with a 0-d coordinate (a CF ``spatial_ref``) writes it as a scalar array; an append keeps it."""
+    p = tmp_path / "s.zarr"
+    ds = _dataset(hours=24).assign_coords(
+        spatial_ref=(
+            (),
+            np.int32(0),
+            {"crs_wkt": "EPSG:4326", "note": "a grid mapping"},
+        )
+    )
+    gbx_zarr_write(
+        ds.isel(time=slice(0, 12)),
+        str(p),
+        transactional=False,
+        spark=spark_delta,
+        chunks=CHUNKS,
+    )
+    g = zarr.open_group(str(p), mode="r")
+    assert (
+        g["spatial_ref"].shape == ()
+        and g["spatial_ref"].attrs["note"] == "a grid mapping"
+    )
+    assert int(g["spatial_ref"][...]) == 0
+    later = ds.isel(time=slice(12, 24)).drop_vars("spatial_ref")
+    gbx_zarr_write(
+        later,
+        str(p),
+        mode="append",
+        append_dim="time",
+        transactional=False,
+        spark=spark_delta,
+    )
+    back = xr.open_zarr(str(p), consolidated=False)
+    assert back.sizes["time"] == 24 and "spatial_ref" in back.variables
+    assert back["spatial_ref"].attrs["crs_wkt"] == "EPSG:4326"
+
+
+def test_a_scalar_data_variable_is_written_and_read_back(
+    spark_delta, tmp_path, no_hooks
+):
+    p = tmp_path / "d.zarr"
+    ds = _dataset(hours=12)
+    ds["reading"] = ((), np.float32(271.5), {"units": "K"})
+    gbx_zarr_write(ds, str(p), transactional=False, spark=spark_delta, chunks=CHUNKS)
+    g = zarr.open_group(str(p), mode="r")
+    assert g["reading"].shape == () and g["reading"].dtype == np.float32
+    assert float(g["reading"][...]) == 271.5
+    back = xr.open_zarr(str(p), consolidated=False)
+    assert float(back["reading"]) == 271.5 and back["reading"].attrs["units"] == "K"
+    assert back["t2m"].shape == (12, 10, 12)  # the gridded variables are unchanged

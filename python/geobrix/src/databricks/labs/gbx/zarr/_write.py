@@ -2083,7 +2083,8 @@ def _xarray_frame(spark, plan: _Plan, group_bytes: int):
 
     for name, var in plan.dataset_vars.items():
         meta = plan.arrays[name]
-        values = np.ascontiguousarray(var.values)
+        # asarray, not ascontiguousarray: that one makes a 0-d variable (a CF grid mapping) 1-d
+        values = np.asarray(var.values, order="C")
         start = tuple(plan.offsets.get(d, 0) for d in var.dims)
         stop = tuple(a + n for a, n in zip(start, values.shape))
         # a plain store's tasks write whole shards, so its blocks are cut by shard
@@ -2100,8 +2101,9 @@ def _xarray_frame(spark, plan: _Plan, group_bytes: int):
             origin = tuple(k * c for k, c in zip(chunk, unit))
             lo = tuple(max(a, o) for a, o in zip(start, origin))
             hi = tuple(min(b, o + c) for b, o, c in zip(stop, origin, unit))
-            block = np.ascontiguousarray(
-                values[tuple(slice(a - s, b - s) for a, b, s in zip(lo, hi, start))]
+            block = np.asarray(
+                values[tuple(slice(a - s, b - s) for a, b, s in zip(lo, hi, start))],
+                order="C",
             )
             if not block.dtype.isnative:
                 block = block.astype(block.dtype.newbyteorder("="))

@@ -605,9 +605,21 @@ def test_a_one_chunk_level_equals_a_whole_level_warp(
         dst_nodata=np.nan,
         **P._pin(b, lv, atom),
     )
-    np.testing.assert_array_equal(
-        zarr.open_array(f"{out}/{zoom}/mean_sea_level_pressure", mode="r")[:], ref
-    )
+    have = zarr.open_array(f"{out}/{zoom}/mean_sea_level_pressure", mode="r")[:]
+    if method == "sum":
+        # sum is not GDAL's warp: GDAL loses part of a cell whose west edge is a source edge (level edges at -78.75,
+        # and -90 at zoom 1, are box edges), so the reference is the exact overlap sum (NaN where none counts)
+        g = zarr.open_group(str(src), mode="r")
+        total, cover = H.exact_sum_reference(
+            values[0].astype("f8"),
+            np.asarray(g["latitude"][:]),
+            np.asarray(g["longitude"][:]),
+            lv,
+        )
+        exact = np.where(cover > P._SUM_EMPTY, total, np.nan)[None]
+        np.testing.assert_allclose(have, exact, rtol=1e-6, equal_nan=True)
+        return
+    np.testing.assert_array_equal(have, ref)
 
 
 def test_a_multiscale_source_builds_bare_variable_names(spark_delta, tmp_path):

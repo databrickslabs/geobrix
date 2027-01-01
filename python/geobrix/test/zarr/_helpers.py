@@ -12,8 +12,11 @@ The Delta tests keep one end-to-end test per behaviour (``test_read.py``); these
 carry the matrix around it.
 """
 
+import bisect
 import dataclasses
 import json
+import math
+from fractions import Fraction
 
 import numpy as np
 import pyarrow as pa
@@ -1217,3 +1220,67 @@ def registered_v2_table(spark, drop, tmp_path):
     drop(table)
     gbx_zarr_register(spark, str(store), table)
     return table
+
+
+# --- an exact reference for a sum level (test_pyramid_exact_sum, test_pyramid_build) -------
+
+R_3857 = 6378137.0
+
+
+def merc_y(lat):
+    """EPSG:3857 northing of a latitude; NaN at and past the poles."""
+    if abs(lat) >= 90.0:
+        return math.nan
+    return R_3857 * math.log(math.tan(math.pi / 4 + math.radians(lat) / 2))
+
+
+def _axis_weights(src_edges, dst_edges, exact):
+    """``W[d, s]``: the share of source cell ``s`` inside destination cell ``d``, one axis, source cell by source
+    cell (a bisect finds the destination cells it meets). ``exact`` does the arithmetic in ``Fraction``. A source cell
+    with an edge that is not a number (a Mercator edge at a pole) has none."""
+    num = Fraction if exact else float
+    dl = [min(a, b) for a, b in zip(dst_edges[:-1], dst_edges[1:])]
+    dh = [max(a, b) for a, b in zip(dst_edges[:-1], dst_edges[1:])]
+    order = sorted(range(len(dl)), key=lambda i: dl[i])
+    lo_sorted = [dl[i] for i in order]
+    W = np.zeros((len(dl), len(src_edges) - 1))
+    for s in range(len(src_edges) - 1):
+        a, b = src_edges[s], src_edges[s + 1]
+        if not (math.isfinite(a) and math.isfinite(b)):
+            continue
+        lo, hi = min(a, b), max(a, b)
+        k = max(0, bisect.bisect_right(lo_sorted, lo) - 1)
+        while k < len(order) and lo_sorted[k] < hi:
+            d = order[k]
+            got = min(num(hi), num(dh[d])) - max(num(lo), num(dl[d]))
+            if got > 0:
+                W[d, s] = float(got / (num(hi) - num(lo)))
+            k += 1
+    return W
+
+
+def exact_sum_reference(vals, lat, lon, lv, periodic=False):
+    """The exact ``sum`` of ``vals`` (rows north to south at centres ``lat``, columns at centres ``lon``, NaN holes
+    dropped) over level ``lv``, and its cover (the valid source cells under each level cell).
+    """
+    dy, dx = abs(lat[1] - lat[0]), abs(lon[1] - lon[0])
+    ys = [float(lat[0]) + dy / 2 - dy * i for i in range(len(lat) + 1)]
+    xs = [float(lon[0]) - dx / 2 + dx * i for i in range(len(lon) + 1)]
+    a, _, c, _, e, f = lv.transform
+    ny, nx = lv.shape
+    ly = [f + e * i for i in range(ny + 1)]
+    lx = [c + a * i for i in range(nx + 1)]
+    merc = lv.crs == "EPSG:3857"
+    if merc:
+        ys = [merc_y(v) for v in ys]
+    shifts = (-360.0, 0.0, 360.0) if periodic else (0.0,)
+    Wx = 0
+    for s in shifts:
+        sx = [v + s for v in xs]
+        if merc:
+            sx = [R_3857 * math.radians(v) for v in sx]
+        Wx = Wx + _axis_weights(sx, lx, exact=not merc)
+    Wy = _axis_weights(ys, ly, exact=not merc)
+    valid = ~np.isnan(vals)
+    total = Wy @ np.where(valid, vals, 0.0).astype("f8") @ Wx.T
+    return total, Wy @ valid.astype("f8") @ Wx.T

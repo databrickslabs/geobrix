@@ -28,7 +28,7 @@ import pyarrow as pa
 
 from databricks.labs.gbx.pyrx.core.budget import ZARR_READ_UNIT_TARGET
 from databricks.labs.gbx.tiles import _time
-from databricks.labs.gbx.zarr import _catalog, _meta, _read
+from databricks.labs.gbx.zarr import _catalog, _exact_sum, _meta, _read
 from databricks.labs.gbx.zarr._geozarr import (  # noqa: F401
     coarse_method,
     cube_descriptor,
@@ -1778,7 +1778,10 @@ def _read_run(b: _Build, reader, v: str, arr: _Array, pos, rest, rows, cols):
 
 def _finest_unit(b: _Build, u: dict) -> tuple[int, int]:
     """One unit of the finest level: read the source window of each step, warp it to the level grid, and write the
-    chunks that hold data. ``# RUST-REVISIT: NO CANDIDATE (warp is GDAL C)``."""
+    chunks that hold data. A ``sum`` of a lon/lat source on a lon/lat or Web Mercator level is the exact overlap sum of
+    ``_exact_sum`` (GDAL's sum warp loses about half of a cell whose west edge is a source cell edge); every other
+    warp is GDAL's. ``# RUST-REVISIT: NO CANDIDATE (warp is GDAL C); the exact sum: TRACK (low), see _exact_sum``.
+    """
     from rasterio.warp import Resampling, reproject
 
     from databricks.labs.gbx.core.crs import resolve_crs
@@ -1815,6 +1818,13 @@ def _finest_unit(b: _Build, u: dict) -> tuple[int, int]:
     work = _work_dtype(dtype, arr.missing, b.gaps)
     floaty = work != dtype
     nodata = float("nan") if floaty else arr.missing
+    exact = (
+        None
+        if native or arr.method != "sum"
+        else _exact_sum.separable_kind(b.src_crs, lv.crs, b.src_transform)
+    )
+    # the weights of an atom, made at its first step and kept for the others
+    sum_weights: dict = {}
     warps = (
         {}
         if native
@@ -1863,6 +1873,23 @@ def _finest_unit(b: _Build, u: dict) -> tuple[int, int]:
                         np.nan if floaty else arr.fill,
                         work,
                     )
+                    if exact is not None:
+                        if a not in sum_weights:
+                            sum_weights[a] = _exact_sum.weights(
+                                b.src_transform,
+                                (r0, c0),
+                                piece.shape[1:],
+                                lv.transform,
+                                (a.ya, a.xa),
+                                part.shape[1:],
+                                exact,
+                            )
+                        for j in range(values.shape[0]):
+                            part[j] = _exact_sum.sum_step(
+                                sum_weights[a], piece[j], nodata, arr.fill, work
+                            )
+                        dst[:, a.ya - y0 : a.yb - y0, a.xa - x0 : a.xb - x0] = part
+                        continue
                     how = warps[a]
                     # one step a call: GDAL's warp of several bands lets the NaNs of one step into the others
                     # (a cloud mask that differs by step), so the answer would follow the number of steps held
@@ -1894,13 +1921,15 @@ def _affine(t):
 # Source cells (as a fraction of one) that a level cell must cover with valid data for its ``sum`` to be a total. A
 # level cell edge that is a source cell edge to the last bit can still take a sliver of the valid cell on the other side
 # (about 1e-14), which GDAL adds as a number of that size; no real overlap is anywhere near this small.
-_SUM_EMPTY = 1e-9
+_SUM_EMPTY = _exact_sum.SUM_EMPTY
 
 
 def _sum_empty_cells(piece, part, how: dict, fill) -> None:
     """Set to ``fill`` the cells of ``part`` (the ``sum`` warp of ``piece``) that no valid source cell covers: the cover
     is the warp of 1 for each valid cell with the same kernel, scale and window, so it is as independent of the cut as
-    the sum is. Without it a cell beside a hole holds the residue of an edge, not NaN.
+    the sum is. Without it a cell beside a hole holds the residue of an edge, not NaN. This is the GDAL branch, for a
+    source that is not lon/lat: GDAL's polygon clip there can still lose part of a cell whose west edge is a source
+    cell edge (the lon/lat sources take ``_exact_sum``).
     """
     valid = (~np.isnan(piece)).astype(part.dtype)
     cover = np.zeros(part.shape, part.dtype)
@@ -3269,7 +3298,9 @@ def gbx_zarr_pyramid(
     - ``resampling``: ``"average"`` (default), ``"nearest"``, ``"mode"``, ``"min"``, ``"max"``, ``"sum"`` or
       ``"bilinear"`` (the warp only; coarser levels average), or a dict of variable to name. An integer variable
       with ``nearest``, ``mode``, ``min`` or ``max`` keeps its dtype and fill; with ``average``, ``bilinear`` or
-      ``sum`` its levels are float32. CF ``flag_values`` categories take ``mode`` or ``nearest`` only.
+      ``sum`` its levels are float32. CF ``flag_values`` categories take ``mode`` or ``nearest`` only. ``sum`` is
+      the exact total of each level cell for a lon/lat source. A projected source goes through GDAL's warp instead.
+      There a cell whose edge lies exactly on a source cell edge can come out short.
     - ``roles``: a dict of dimension to role, overriding the CF-derived roles. Every non-spatial dimension is kept,
       in source order, ahead of ``y`` and ``x``, with its coordinate (and CF attributes) in every level group. A
       dimension of text labels is stored as an ``int32`` index with the names in ``gbx:labels``; a forecast lead is

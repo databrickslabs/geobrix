@@ -248,7 +248,9 @@ Second, a geometry is missing or empty. Third, a cell equals the fill value.
 | `ValueError` | `sel` selects latitude or longitude | `select only the other dimensions (time, level) with sel` |
 | `ValueError` | `crs` cannot be read | `use an EPSG or ESRI code, a CRS string or WKT` |
 | `ValueError` | `method` is not `"nearest"` or `"bilinear"` | `pass method='nearest' or method='bilinear'` |
-| `ValueError` | `key_col` is not a column, is not unique, or `method` is `"nearest"` | `pass a column with a different value in every row, or drop key_col` |
+| `ValueError` | `key_col` is not a column of `points_df` | `pass key_col=<a column with a different value in every row>, or drop it.` |
+| `ValueError` | `key_col` has a repeated value | `pass a column that holds a different value in every row, or drop key_col to key points by their content.` |
+| `ValueError` | `key_col` with a sample that is not weighted (`method="nearest"` and no `at_method="linear"`) | `drop key_col, or pass method='bilinear'.` |
 | `ValueError` | `points_df` has a column that starts with `__gbx_` | `rename them in points_df` |
 | `ValueError` | `at_cols` names a dimension the points do not leave open | `name one of those; the points choose latitude and longitude.` |
 | `ValueError` | `at_cols` names a column `points_df` lacks | `pass the column that holds each row's label.` |
@@ -463,7 +465,10 @@ nothing.
 | `ZarrError` | A chunk of a cells write over the task budget | `use smaller chunks` |
 | `ZarrGridMismatch` | A cell whose label the store (or `coords`) lacks | `write values the store's <dimension> labels have, or use mode='append' for new steps of the append dimension` |
 | `ValueError` | `root`, `chunks`, `shards`, `codecs`, `file_mode` or `retain` is given outside `create` | `drop them, or create a new store` |
-| `ValueError` | `transactional=False` with a table name as `target`, a `mode` of `"update"` or `"overwrite"`, or `root`, `file_mode`, `retain`, `write_id`, `optimize` or `access="direct"` | `pass the store's path`, `use create or append`, or `drop them` |
+| `ValueError` | `transactional=False` with a table name as `target` | `pass the store's path, such as '/Volumes/<catalog>/<schema>/<volume>/<name>.zarr', or drop transactional=False to write a manifest table.` |
+| `ValueError` | `transactional=False` with `mode` `"update"` or `"overwrite"` | `use one of those, or write a manifest table (transactional=True) to update or overwrite.` |
+| `ValueError` | `transactional=False` with `root`, `file_mode`, `retain`, `write_id` or `optimize` | `drop them, or drop transactional=False.` |
+| `ValueError` | `transactional=False` with `access="direct"` | `drop access, or pass 'auto' or 'fuse'.` |
 | `ZarrError` | `transactional=False` and `mode="create"` at a path that holds a store | `choose a new path, add to the store with mode='append', or remove the store first` |
 | `ZarrError` | `transactional=False` and `mode="append"` at a path that holds no store | `create it first with mode='create', or point at the store's path` |
 | `ZarrGridMismatch` | `transactional=False` append of values that would be cut to fit the stored type | `convert <variable> to the store's type before appending, or write it to a new store` |
@@ -868,7 +873,7 @@ consolidated metadata. The store's own documents are not changed. Pass `geozarr=
 
 | Error | Raised when | The fix says |
 |---|---|---|
-| `ValueError` | `method` is not `copy`, `reference` or `publish` | `pass 'copy', 'reference' or 'publish'` |
+| `ValueError` | `method` is not `copy`, `reference`, `publish` or `zip` | `pass 'copy', 'reference', 'publish' or 'zip'.` |
 | `ValueError` | `source` is a path, for a method other than `"zip"` | `register the store with gbx_zarr_register and export its table, or use method='zip' to snapshot the path.` |
 | `ValueError` | `publish` is given `to` or `version_as_of` | `call gbx_zarr_export(spark, table, method='publish')` |
 | `ValueError` | A copy target is not a path every node sees | `export to a /Volumes path, for example /Volumes/<catalog>/<schema>/<volume>/<dir>` |
@@ -963,15 +968,17 @@ catalog table, with its grants, governed tags and row filters; see [The catalog]
 | `ValueError` | An append's `name` is not the pyramid's | `leave name out, or pass name=<name>; build a new pyramid at a new path with mode='create' to name it differently.` |
 | `ZarrError` | A `create` at a path that is not empty | `choose a new path, or empty the directory first` |
 | `ZarrError` | An `append` at a path that holds no GeoBrix pyramid | `pass the path a gbx_zarr_pyramid create wrote, or use mode='create' at a new path` |
-| `ZarrError` | An append cannot see its pyramid's catalog row (none written, or a row filter hides it) | `pass name= and labels= to say what this append is` |
+| `ValueError` | An append finds no catalog row for the pyramid: none was written, or a row filter hides it | `pass name= and labels= on this append (labels={} for none).` |
+| `ZarrError` | The root `gbx:cube` names a build that is not the current one at the path in the catalog | `pass name= and labels= to say what this append is` |
 | `ZarrError` | Another append holds the lease; a killed driver leaves it until you delete `<pyramid>/.gbx-append` | `wait for it to finish;` |
 | `ZarrError` | An append on Databricks at a path that is not on a Volume, `/mnt` included | `keep the pyramid on a Volume, /Volumes/<catalog>/<schema>/<volume>/..., to append to it` |
 | `ValueError` | `catalog_table` exists with another schema | `pass a new table name, or the table an earlier gbx_zarr_pyramid made.` |
 | `ZarrStoreDrift` | The source table changed a step the pyramid holds | `rebuild the pyramid at a new path with mode='create'; the source changed steps the pyramid already holds` |
 | `ZarrGridMismatch` | Variables on different grids | `pass variables= on one grid` |
-| `ZarrGridMismatch` | An append from a source whose grid is not the pyramid's | `pass the source the pyramid was built from;` |
+| `ZarrGridMismatch` | An append from a source whose dimensions or variables are not the ones the pyramid was built from | `pass the source the pyramid was built from;` |
 | `ZarrUnsupported` | A grid with no CRS | `pass grid_crs=<the grid's CRS>, for example grid_crs='EPSG:5070'` |
-| `ZarrUnsupported` | Longitudes that cross 180 without covering the globe, on `"native"` | `select longitudes on one side of 180 with sel, or use tms='native'` |
+| `ZarrUnsupported` | Longitudes that cross 180 without covering the globe, on `"native"` | `leave wrap_longitude unset to keep their longitudes, or build a tile matrix set pyramid.` |
+| `ZarrUnsupported` | The longitudes, wrapped into -180..180, are not a regular grid | `select longitudes on one side of 180 with sel, or use tms='native'` |
 | `ZarrUnsupported` | A lead dimension with no CF duration units | `give its coordinate <units>, with standard_name 'forecast_period'` |
 
 ### `CURRENT_BUILD_SQL`

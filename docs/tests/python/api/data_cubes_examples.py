@@ -12,8 +12,9 @@ Names that stand for what is yours when you run an example:
 - ``spark``: the Spark session (a notebook has one);
 - ``cube``: the path of the sample Zarr store (48 hourly steps of made-up weather on a one-degree global grid);
 - ``netcdf_file``: a NetCDF file with a time dimension, such as the forecast file of the NetCDF reader page;
-- ``grib_dir``: a folder of GRIB2 files, one time step in each;
-- ``store``: a Volume path for a plain Zarr store the examples write;
+- ``grib_dir``: a folder of GRIB2 files with one message each, one time step in each;
+- ``grib_messages_dir``: a folder of GRIB2 files with two messages each, one time step in each;
+- ``netcdf_store``, ``grib_store``, ``messages_store``: Volume paths for the plain Zarr stores the examples write;
 - ``existing``: the path of a Zarr store another tool wrote;
 - ``table``: the Unity Catalog name of the manifest table of a registered store;
 - ``pyramid``: a Volume path for a pyramid;
@@ -26,7 +27,10 @@ SETUP = """# The sample cube, and the places the examples read and write.
 cube = "/Volumes/main/geobrix_samples/geobrix-examples/global/era5-weather/era5_like_v3.zarr"
 netcdf_file = "/Volumes/main/geobrix_samples/geobrix-examples/global/ecmwf-forecast/forecast_cut.nc"
 grib_dir = "/Volumes/main/cubes/grib/t2m"
-store = "/Volumes/main/cubes/stores/forecast.zarr"
+grib_messages_dir = "/Volumes/main/cubes/grib/messages"
+netcdf_store = "/Volumes/main/cubes/stores/forecast_nc.zarr"
+grib_store = "/Volumes/main/cubes/stores/forecast_grib.zarr"
+messages_store = "/Volumes/main/cubes/stores/forecast_messages.zarr"
 existing = "/Volumes/main/cubes/stores/era5_like.zarr"
 table = "main.cubes.era5_like"
 pyramid = "/Volumes/main/cubes/maps/era5_t2m"
@@ -50,12 +54,18 @@ INGEST_NETCDF_output = """
 INGEST_GRIB_output = """
 (3, 6, 12)
 """
+INGEST_GRIB_MESSAGES_output = """
+t2m (3, 6, 12)
+u10 (3, 6, 12)
+"""
 REGISTER_AN_EXISTING_STORE_output = """
 registered as version 1, tagged reviewed
 """
-READ_A_LEVEL_AND_AN_AREA_output = """
-4 tiles of level 1
+READ_AN_AREA_output = """
 176 cells in the box
+"""
+READ_A_LEVEL_output = """
+4 tiles of level 1
 """
 SAMPLE_A_POINT_output = """
 301.875 from version 2
@@ -68,7 +78,7 @@ BUILD_A_PYRAMID_output = """
 # --- 2. ingest ---------------------------------------------------------------------------
 
 
-def ingest_netcdf(spark, netcdf_file, store):
+def ingest_netcdf(spark, netcdf_file, netcdf_store):
     """netcdf_gbx reads one tile for each step, with its time as a column. gbx_zarr_write makes the store."""
     import zarr
     from databricks.labs import gbx
@@ -82,12 +92,16 @@ def ingest_netcdf(spark, netcdf_file, store):
         .load(netcdf_file)
     )
     gbx_zarr_write(
-        steps, store, transactional=False, dim_cols={"time": "time"}, variables="t2m"
+        steps,
+        netcdf_store,
+        transactional=False,
+        dim_cols={"time": "time"},
+        variables="t2m",
     )
-    print(zarr.open_array(f"{store}/t2m", mode="r").shape)
+    print(zarr.open_array(f"{netcdf_store}/t2m", mode="r").shape)
 
 
-def ingest_grib(spark, grib_dir, store):
+def ingest_grib(spark, grib_dir, grib_store):
     """raster_gbx reads a GRIB2 file as a tile. The GRIB key GRIB_VALID_TIME gives each tile its time."""
     import zarr
     from databricks.labs import gbx
@@ -97,14 +111,66 @@ def ingest_grib(spark, grib_dir, store):
 
     gbx.register(spark)
     files = spark.read.format("raster_gbx").load(grib_dir)
-    valid = rx.rst_bandmetadata("tile", F.lit(1))["GRIB_VALID_TIME"].cast(
-        "long"
-    )  # seconds since 1970
-    steps = files.select("tile", F.timestamp_seconds(valid).alias("time"))
+    valid = rx.rst_bandmetadata("tile", F.lit(1))[
+        "GRIB_VALID_TIME"
+    ]  # seconds since 1970, as text
+    steps = files.select("tile", F.timestamp_seconds(valid.cast("long")).alias("time"))
     gbx_zarr_write(
-        steps, store, transactional=False, dim_cols={"time": "time"}, variables="t2m"
+        steps,
+        grib_store,
+        transactional=False,
+        dim_cols={"time": "time"},
+        variables="t2m",
     )
-    print(zarr.open_array(f"{store}/t2m", mode="r").shape)
+    print(zarr.open_array(f"{grib_store}/t2m", mode="r").shape)
+
+
+def ingest_grib_messages(spark, grib_messages_dir, messages_store):
+    """A file with many messages: read each band's GRIB keys, then split the bands into tiles, then write."""
+    import zarr
+    from databricks.labs import gbx
+    from databricks.labs.gbx.rasterx import functions as rx
+    from databricks.labs.gbx.zarr import gbx_zarr_write
+    from pyspark.sql import functions as F
+
+    gbx.register(spark)
+    messages = ["t2m", "u10"]  # the variable of each message, in the order of the file
+    fields = [
+        "cellid",
+        "raster",
+        "path",
+        "path_mode",
+        "window",
+        "clip_polygon",
+        "clip_crs",
+        "crs",
+    ]
+    files = spark.read.format("raster_gbx").load(grib_messages_dir)
+    keys = F.array(
+        *[rx.rst_bandmetadata("tile", F.lit(b)) for b in range(1, len(messages) + 1)]
+    )
+    bands = rx.rst_separatebands(
+        files.select("tile", keys.alias("keys")), "tile"
+    )  # one row for each message
+    band = F.col("metadata")["band"].cast(
+        "int"
+    )  # 1 for the first message, 2 for the second
+    variable = F.element_at(F.array(*[F.lit(m) for m in messages]), band)
+    valid = F.element_at("keys", band)["GRIB_VALID_TIME"].cast(
+        "long"
+    )  # the keys read before the split
+    tile = F.struct(
+        *fields,
+        F.map_concat("metadata", F.create_map(F.lit("zarr_array"), variable)).alias(
+            "metadata"
+        ),
+    )  # the split's columns make a tile again, and the tile says which array it belongs to
+    steps = bands.select(tile.alias("tile"), F.timestamp_seconds(valid).alias("time"))
+    gbx_zarr_write(
+        steps, messages_store, transactional=False, dim_cols={"time": "time"}
+    )
+    for name in messages:
+        print(name, zarr.open_array(f"{messages_store}/{name}", mode="r").shape)
 
 
 def register_an_existing_store(spark, existing, table):
@@ -119,18 +185,10 @@ def register_an_existing_store(spark, existing, table):
 # --- 3. analyze --------------------------------------------------------------------------
 
 
-def read_a_level_and_an_area(spark, table, pyramid):
-    """One zoom level of a pyramid as web map tiles, and the cells of a box in a cube."""
+def read_an_area(spark, table):
+    """The cells of a box of the cube, as a table with one row for each cell."""
     from databricks.labs.gbx.zarr import gbx_zarr_read
 
-    tiles = gbx_zarr_read(
-        spark,
-        pyramid,
-        level=1,
-        variables=["t2m"],
-        sel={"time": "2023-01-01T00:00"},
-        output="tiles",
-    )
     cells = gbx_zarr_read(
         spark,
         table,
@@ -139,8 +197,8 @@ def read_a_level_and_an_area(spark, table, pyramid):
         bbox=(-5.0, 45.0, 10.0, 55.0),  # west, south, east, north in EPSG:4326
         output="table",
     )
-    print(tiles.count(), "tiles of level 1")
     print(cells.count(), "cells in the box")
+    return cells
 
 
 def sample_a_point(spark, table):
@@ -181,3 +239,19 @@ def build_a_pyramid(spark, table, pyramid, catalog):
     print(
         f"{len(built['levels'])} levels, {built['steps_written']} steps, built from tag reviewed"
     )
+
+
+def read_a_level(spark, pyramid):
+    """One zoom level of the pyramid as web map tiles, one tile for each chunk."""
+    from databricks.labs.gbx.zarr import gbx_zarr_read
+
+    tiles = gbx_zarr_read(
+        spark,
+        pyramid,
+        level=1,
+        variables=["t2m"],
+        sel={"time": "2023-01-01T00:00"},
+        output="tiles",
+    )
+    print(tiles.count(), "tiles of level 1")
+    return tiles

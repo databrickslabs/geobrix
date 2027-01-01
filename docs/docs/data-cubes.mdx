@@ -63,12 +63,19 @@ The store is plain, so a job can write it with no Delta table. For a store that 
 
 A GRIB2 file is a stack of messages, and `raster_gbx` reads each message as a band. The GRIB keys travel with the band. `rst_bandmetadata` returns them, and `GRIB_VALID_TIME` is the instant the message is valid for, in seconds since 1970.
 
-The example reads a folder of files that hold one message each, one time step to a file. A file with many messages needs `rst_separatebands` first, so that each message is a tile of its own. The [forecast notebook](./notebooks/data-cubes) does that for GEFS forecasts.
+The first example reads a folder of files that hold one message each, one time step to a file.
 
 <CodeFromTest code={cubeExamples} language="python" functionName="ingest_grib"
   source="docs/tests/python/api/data_cubes_examples.py"
   testFile="docs/tests/python/api/test_data_cubes_examples.py"
   outputConstant="INGEST_GRIB_output" />
+
+A file with many messages needs one tile for each message, so the writer can place each in its array. `rst_separatebands` splits the bands into tiles. Read the GRIB keys of every band first, into an array column, and split after. A split tile does not carry its own band's keys. Then pick each tile's key by its band number, as the [forecast notebook](./notebooks/data-cubes) does for GEFS forecasts. The same pick names the array each tile belongs to.
+
+<CodeFromTest code={cubeExamples} language="python" functionName="ingest_grib_messages"
+  source="docs/tests/python/api/data_cubes_examples.py"
+  testFile="docs/tests/python/api/test_data_cubes_examples.py"
+  outputConstant="INGEST_GRIB_MESSAGES_output" />
 
 ### HDF5
 
@@ -94,12 +101,12 @@ Two readers bring a cube into Spark.
 | [`zarr_gbx`](./readers/zarr) | A Zarr store, a cut of one, or the manifest table of a managed store | `sliceCoord_<dim>` holds the label as ISO 8601 UTC text. [Cast it to a TIMESTAMP](./readers/zarr#time-as-a-column) |
 | [`netcdf_gbx`](./readers/netcdf) | A NetCDF file, one tile for each variable and step | `timeDim` adds a TIMESTAMP column. See [time as a column](./readers/netcdf#time-dim) |
 
-A read picks what it needs by dimension label, by position, by level and by area. The same call reads one zoom level of a pyramid as web map tiles, or the cells of a box in a cube.
+A read picks what it needs by dimension label, by position, by level and by area. The example reads the cells of a box, as a table with one row for each cell.
 
-<CodeFromTest code={cubeExamples} language="python" functionName="read_a_level_and_an_area"
+<CodeFromTest code={cubeExamples} language="python" functionName="read_an_area"
   source="docs/tests/python/api/data_cubes_examples.py"
   testFile="docs/tests/python/api/test_data_cubes_examples.py"
-  outputConstant="READ_A_LEVEL_AND_AN_AREA_output" />
+  outputConstant="READ_AN_AREA_output" />
 
 The box may cross the 0 meridian. [The Zarr reader](./readers/zarr#levels-areas-and-forecasts) covers levels, areas and forecast cubes with a valid time.
 
@@ -109,6 +116,8 @@ Sampling turns a cube into the time series of your assets. `gbx_zarr_sample` rea
   source="docs/tests/python/api/data_cubes_examples.py"
   testFile="docs/tests/python/api/test_data_cubes_examples.py"
   outputConstant="SAMPLE_A_POINT_output" />
+
+The example prints version 2, not 1. A tag is itself a commit, so a read of `tag:reviewed` reports the version the tag made.
 
 [Zarr Sampling at Assets](./api/zarr-sampling) covers moving points, lines, zones and the asset tables that sampling makes.
 
@@ -133,7 +142,7 @@ The catalog query below gives the current build of each name.
 
 <CodeFromTest code={cubeExamples} language="sql" functionName="CATALOG_QUERY" />
 
-[`gbx_tiles_time_token`](./api/tiles-functions#tiles_time_token) keys an asset row to the step of a tile series or a pyramid. A SQL warehouse has it as a Unity Catalog function.
+[`gbx_tiles_time_token`](./api/tiles-functions#tiles_time_token) keys an asset row to the step of a tile series or a pyramid. A SQL warehouse has it as a Unity Catalog function, which `gbx.uc.install` creates once. The table is one that a sampling call wrote, as in [Asset time-series tables](./api/zarr-sampling#asset-time-series-tables).
 
 <CodeFromTest code={cubeExamples} language="sql" functionName="TIME_TOKEN_QUERY" />
 
@@ -141,12 +150,19 @@ The catalog query below gives the current build of each name.
 
 ## Publish GeoZarr pyramids
 
-A pyramid is a map-shaped copy of a cube. It holds values, not rendered images: each chunk of a level is one web map tile of numbers, and the client colors it. `gbx_zarr_pyramid` builds every zoom level, and the `web` chunk preset makes one chunk one tile.
+A pyramid is a map-shaped copy of a cube. It holds values, not rendered images: each chunk of a level is one web map tile of numbers, and the client colors it. `gbx_zarr_pyramid` builds every zoom level, with 256 x 256 chunks, so one chunk is one tile. A plain store gets the same layout from `chunks="web"` on `gbx_zarr_write`. See [The `web` layout](./api/zarr-pyramids#the-web-layout).
 
 <CodeFromTest code={cubeExamples} language="python" functionName="build_a_pyramid"
   source="docs/tests/python/api/data_cubes_examples.py"
   testFile="docs/tests/python/api/test_data_cubes_examples.py"
   outputConstant="BUILD_A_PYRAMID_output" />
+
+A read of one level gives one tile for each chunk, with the columns `z`, `x` and `y`. Every `rst_*` function applies to them.
+
+<CodeFromTest code={cubeExamples} language="python" functionName="read_a_level"
+  source="docs/tests/python/api/data_cubes_examples.py"
+  testFile="docs/tests/python/api/test_data_cubes_examples.py"
+  outputConstant="READ_A_LEVEL_output" />
 
 The output carries GeoZarr metadata, so other tools read it without GeoBrix. GDAL 3.13, QGIS, OpenLayers, zarr-layer and deck.gl-raster read GeoZarr. A pyramid grows with its source: an append adds the new steps to every level.
 
@@ -168,7 +184,7 @@ A tile series is the map view of a cube. Render each step of the cube as web til
 - [Tile tables](./writers/tile-tables) explains the Delta table that holds the tiles, with its versions and its per-step overviews.
 - [`pmtiles_series_layer`](./api/vizx-pmtiles#pmtiles_series_layer) draws a series with a slider in a notebook.
 
-Pick a tile series for styled imagery and for a rolling window of recent steps. The client shows the picture as rendered. Pick a GeoZarr pyramid for values, for dimensions beyond time and for dense cubes. The client reads numbers and colors them as the user asks.
+Pick a tile series for styled imagery and for a rolling window of recent steps. The client shows the picture as rendered. Pick a GeoZarr pyramid for values, for dimensions beyond time and for cubes with many steps. The client reads numbers and colors them as the user asks.
 
 ## Where to go next
 
@@ -181,4 +197,4 @@ Pick a tile series for styled imagery and for a rolling window of recent steps. 
 | Read a cube at wells, fields, ships and zones | [Zarr Sampling at Assets](./api/zarr-sampling) |
 | See the whole path on a weather cube | [Weather Features with Zarr](./notebooks/zarr-weather-features) |
 | See how it holds up as the cube grows | [Zarr at scale](./notebooks/zarr-size-ladder) |
-| Run four cubes on real public data: wells and pipelines, corn fields, ships and a forecast | [Data cubes notebooks](./notebooks/data-cubes) |
+| Run four cubes on real public data: University Lands wells and pipelines, corn fields, ships and a forecast | [Data cubes notebooks](./notebooks/data-cubes) |

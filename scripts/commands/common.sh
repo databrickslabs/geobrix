@@ -713,17 +713,17 @@ gbx_ensure_container_python_deps() {
     # targeted (NOT hash-locked) install keeps local suites collecting + running from the dev proxy.
     # One import probe gates one install of all packages (versions match the lockfile); near-zero
     # cost when present; transitive deps resolve off the dev proxy without drifting numpy/pandas pins.
-    # The probe also fails when the installed lazrs is older than 0.8.2 (the floor in pyproject.toml):
-    # 0.8.0 / 0.8.1 print Rust panics on a LAZ file that declares more points than it holds.
+    # The probe also fails when the installed lazrs is older than 0.9.0 (the floor in pyproject.toml):
+    # 0.8.x can overflow the stack on a LAZ file whose GPS-time data is damaged.
     # Remove once the image ships these.
     # NOTE: tippecanoe is intentionally excluded — it installs but segfaults natively in-container
     # (exit 139); a pip install cannot fix a native crash.
     docker exec "$GBX_DEV_CONTAINER" $GBX_LOCK_RUN /bin/bash -c \
-        "python3 -c 'import importlib.metadata as m, mapbox_vector_tile, netCDF4, rio_tiler, pmtiles, h3, pyarrow, laspy, lazrs, quadbin, numexpr, exifread, tenacity, contextily, anywidget; assert tuple(int(v) for v in m.version(\"lazrs\").split(\".\")[:3]) >= (0, 8, 2)' >/dev/null 2>&1 || \
+        "python3 -c 'import importlib.metadata as m, mapbox_vector_tile, netCDF4, rio_tiler, pmtiles, h3, pyarrow, laspy, lazrs, quadbin, numexpr, exifread, tenacity, contextily, anywidget; assert tuple(int(v) for v in m.version(\"lazrs\").split(\".\")[:3]) >= (0, 9, 0)' >/dev/null 2>&1 || \
          pip3 install --break-system-packages --quiet \
            pmtiles==3.7.0 h3==4.5.0 pyarrow==19.0.1 netCDF4==1.7.4 \
            quadbin==0.2.2 numexpr==2.14.1 laspy==2.7.0 rio-tiler==9.4.12 \
-           lazrs==0.8.2 mapbox-vector-tile==2.1.0 exifread==3.5.1 \
+           lazrs==0.9.0 mapbox-vector-tile==2.1.0 exifread==3.5.1 \
            tenacity==9.1.4 contextily==1.6.2 anywidget==0.11.0"
 }
 

@@ -210,8 +210,7 @@ forecast has a slider only. The fit is checked before any cell is read. When mor
 coarsest level, the call raises `ValueError`. Its `Fix:` names a `stride` that fits, `sel=` or a higher `max_embed_mb`. A
 single frame is never refused: over the budget, `plot_interactive` and `plot_static` draw it as a static map.
 
-**Drawing.** Each change of frame repaints the map's image, one PNG encode per animation frame. It is quick at the embed
-size, and may feel slower when a slider is dragged over a level of about a million cells. The page embeds the data and
+**Drawing.** Each change of frame repaints the map's image, one PNG encode per animation frame. The page embeds the data and
 fetches nothing, so it works in a notebook cell only, not on a SQL warehouse. It needs the `[zarr]` and `[vizx]` extras.
 
 ## The embed-size ladder

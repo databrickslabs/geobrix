@@ -61,7 +61,7 @@ GeoZarr builds on Zarr v3, so a copy of a Zarr v2 store stays v2 and gets no att
   testFile="docs/tests/python/api/test_zarr_cubes_examples.py"
   outputConstant="WRITE_FOR_WEB_MAPS_output" />
 
-A chunk is clipped to the length of its dimension, so this grid of 181 latitudes has chunks 181 high. A chunk of float32 is 256 KiB decoded, in the range web clients want.
+A chunk is clipped to the length of its dimension, so this grid of 181 latitudes has chunks 181 high. A chunk of float32 is 256 KiB decoded, inside the 100 to 500 KB that the [Zarr-Cesium data guide](https://noc-oi.github.io/zarr-cesium/docs/data/) suggests for web clients.
 
 ## Pyramids
 
@@ -201,7 +201,13 @@ The catalog is a plain Delta table, so table grants, governed tags and row filte
 
 <CodeFromTest code={cubes} language="sql" functionName="CATALOG_GOVERNANCE_SQL" />
 
-- The row filter reads `labels` and a mapping table of group to tier. An [ABAC policy](https://docs.databricks.com/aws/en/data-governance/unity-catalog/abac) can apply the same function to every table with a governed tag.
+- A reader needs `USE CATALOG` and `USE SCHEMA` as well as `SELECT`.
+- The row filter reads `labels` and a mapping table of group to tier. `is_account_group_member` checks the reader's account groups. Run as written on a SQL warehouse and on Serverless, the filter showed each tier to its mapped group only.
+- The mapping table must not have a row filter of its own: a query of the catalog then fails with `UNSUPPORTED_NESTED_ROW_OR_COLUMN_ACCESS_POLICY`.
+- A row filter turns off time travel (`VERSION AS OF`) and Delta Sharing of the catalog table. Both are refused with an error.
+- On dedicated compute, a build that appends to a filtered catalog needs Databricks Runtime 16.3 or later ([row filters](https://docs.databricks.com/aws/en/data-governance/unity-catalog/filters-and-masks/)).
+- A tag is plain unless the account defines its key as a governed tag. A governed key takes only its allowed values, and setting it needs `ASSIGN` on the tag.
+- An [ABAC policy](https://docs.databricks.com/aws/en/data-governance/unity-catalog/abac) can apply the same function to every table with a governed tag.
 - The catalog row governs a pyramid. The root `gbx:cube` copy of `name` and `labels` is advice only, because anyone who can write to the Volume can edit it.
 - A row filter hides rows from a builder too. An append that cannot see its pyramid's row is refused: pass `name=` and `labels=` to say what the append is.
 
@@ -231,8 +237,15 @@ A zip of a pyramid of 639 objects (147 MB) took 3.2 to 3.9 s from a Volume to lo
 Keep snapshots on a Volume and list them in a table: one row for each snapshot, with its path, name and build time. Grant the Volume to the readers of each tier, as for pyramids.
 
 - A SQL warehouse reads that table. It cannot run the export or read the zip's bytes.
-- Delta Sharing can share the table and the Volume with another workspace.
-- Browser clients read a zip snapshot through a range proxy. zarrita's `ZipFileStore` opened a pyramid snapshot with HTTP `Range` requests, and read one 256 x 256 frame in 11 requests and about 330 KB.
+- [Delta Sharing](https://docs.databricks.com/aws/en/delta-sharing/create-share) can share the snapshots table and the Volume. A table with a row filter cannot be added to a share.
+- A JavaScript client can read a zip snapshot in place with HTTP `Range` requests. In Node, zarrita's `ZipFileStore` opened a pyramid snapshot and read one 256 x 256 frame in 11 requests and about 330 KB. A browser was not tested.
+
+To serve a snapshot to a browser, put it behind a proxy that does four things:
+
+- answers a `Range` request with 206, `Content-Range` and `Accept-Ranges`;
+- answers `HEAD` with `Content-Length`, which `ZipFileStore` asks for first;
+- allows the `Range` request header in CORS, and lists `Content-Range`, `Accept-Ranges` and `Content-Length` in `Access-Control-Expose-Headers`;
+- checks the caller's credentials.
 - A `FILE MANAGED` column is not recommended for snapshots. In the preview, deleting a row does not free its file's storage.
 
 ## Next Steps

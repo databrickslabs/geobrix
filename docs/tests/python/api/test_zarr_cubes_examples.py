@@ -170,6 +170,8 @@ def test_the_governance_row_filter_shows_a_row_to_its_tier(spark, new_table):
         rows = spark.sql(f"SELECT name FROM {catalog} WHERE {body}").collect()
         assert sorted(r["name"] for r in rows) == want
     assert "SET ROW FILTER main.cubes.tier_filter ON (labels)" in sql
+    for grant in ("GRANT USE CATALOG ON CATALOG main", "GRANT USE SCHEMA ON SCHEMA main.cubes", "GRANT SELECT ON TABLE"):
+        assert grant in sql
 
 
 def test_draw_the_cube(spark, story, capsys):

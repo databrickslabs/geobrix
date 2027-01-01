@@ -62,7 +62,7 @@ On an ascending global longitude, a point exactly between the last and the first
 
 - The column's type must match the dimension. A time takes `TIMESTAMP` or `TIMESTAMP_NTZ`, and a forecast lead takes `INTERVAL DAY TO SECOND`. A number takes a numeric column and a text label a `STRING`.
 - A `TIMESTAMP_NTZ` is read as Spark reads `CAST(ntz AS TIMESTAMP)`, through `spark.sql.session.timeZone`.
-- A label outside the store's range reads the end label with `nearest` and `previous`, and `NULL` with `linear` and `exact`.
+- A label outside the store's range: `nearest` reads the end label on either side. `previous` reads the last label after the range, and gives `NULL` before it. `linear` and `exact` give `NULL`.
 - `at_tolerance` gives the furthest a label may lie from the one read: `{"time": "PT1H"}`, or a number for a numeric dimension. A row with no label in reach is `NULL` in the dimension and every variable.
 - With `linear`, a step with no data drops out and the other weight becomes one, as for `bilinear`.
 - `at_method="previous"` is refused on a text or boolean dimension, and a single `"previous"` on a mix of time and text dimensions too. Give a dict.
@@ -134,7 +134,7 @@ Pass `version_col="zarr_version"` to keep the store version each row came from.
 
 ### SQL recipes
 
-Each recipe reads one table that a sampling function wrote. They run on a SQL warehouse as they stand.
+Each recipe reads one table that a sampling function wrote. Put that table's name in place of `{table}`. The recipes run on a SQL warehouse.
 
 **Wells below freezing**: the runs of at least 6 hours under 263.15 K at each well.
 
@@ -164,7 +164,7 @@ Each recipe reads one table that a sampling function wrote. They run on a SQL wa
 
 <CodeFromTest code={recipes} language="sql" functionName="LATEST_RUN_PER_VALID_HOUR_SQL" />
 
-**Steps to tokens**: `gbx_tiles_time_token` keys an asset row to the step of a [tile series](../writers/tile-series) or a pyramid.
+**Steps to tokens**: `gbx_tiles_time_token` keys an asset row to the step of a [tile series](../writers/tile-series) or a pyramid. A SQL warehouse has it only as a Unity Catalog function: create it once with `gbx.uc.install`, as [`tiles_time_token`](./tiles-functions#tiles_time_token) describes.
 
 <CodeFromTest code={recipes} language="sql" functionName="STEPS_TO_TOKENS_SQL" />
 

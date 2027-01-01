@@ -33,10 +33,13 @@ snapshot = "/Volumes/main/cubes/snapshots/era5_t2m.zip"
 CURRENT_BUILD_QUERY = """SELECT * FROM main.cubes.zarr_pyramids
 QUALIFY row_number() OVER (PARTITION BY name ORDER BY built_at DESC, time_steps DESC, path DESC) = 1"""
 
-# Governance of the catalog: a grant, a tag, and a row filter over labels with a mapping table.
-CATALOG_GOVERNANCE_SQL = """-- Who may read the catalog at all.
+# Governance of the catalog: grants, a tag, and a row filter over labels with a mapping table.
+# Run as written (names changed) on a SQL warehouse and on Serverless: the filter showed each tier to its group only.
+CATALOG_GOVERNANCE_SQL = """-- Who may read the catalog at all: the catalog, the schema, then the table.
+GRANT USE CATALOG ON CATALOG main TO `weather-readers`;
+GRANT USE SCHEMA ON SCHEMA main.cubes TO `weather-readers`;
 GRANT SELECT ON TABLE main.cubes.zarr_pyramids TO `weather-readers`;
-ALTER TABLE main.cubes.zarr_pyramids SET TAGS ('domain' = 'weather');
+ALTER TABLE main.cubes.zarr_pyramids SET TAGS ('gbx_catalog' = 'pyramids');
 
 -- Which group may see which tier: one row per group and tier.
 CREATE TABLE main.cubes.tier_access (tier STRING, grp STRING);

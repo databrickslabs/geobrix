@@ -56,7 +56,7 @@ def test_a_run_pools_its_background_over_the_sites_it_is_given():
     sim.prep.bg_p[:, i11], sim.prep.bg_p[:, i12] = 0.0, 1.0
     sim._loo_background()
     assert sim.bg_p[:, i11].tolist() == [1.0] * 24           # held-out 11 takes the fitting 12
-    assert sim.bg_p[:, i12].tolist() == [0.0] * 24 or True    # fitting 12 has no other fitting site of any class here
+    assert sim.bg_p[:, i12].tolist() == [1.0] * 24           # fitting 12 is the only fitting site: no other to pool over, so it keeps its own
     sim.prep.bg_p[:, i11] = 0.5
     sim._loo_background()
     assert sim.bg_p[:, i12].tolist() == [sim.bg_p[0, i12]] * 24 and sim.bg_p[0, i12] != 0.5
@@ -133,7 +133,7 @@ def test_a_cordon_share_the_straight_line_profile_rises_around_is_pinned():
     assert not band["at_floor"]
 
 
-def test_the_threshold_is_twice_the_root_mean_square_change_one_seed_makes_to_the_objective():
+def test_the_old_objective_noise_is_still_computed_for_comparison():
     first = pd.DataFrame({"m": [0.05, 0.1, 0.15], "b": [1.0] * 3, "objective": [0.0010, 0.0005, 0.0015]})
     second = first.assign(objective=[0.0013, 0.0001, 0.0015])
     noise = calibrate.seed_noise(first, second)
@@ -164,7 +164,8 @@ def _fake_fit_band(gaps, second=None):
         calls.append((out_dir, tuple(cal_means), tuple(cal_bg), tuple(replicates)))
         t = pd.DataFrame([{"m": m, "b": b, "gap_evening": gaps(m, b)[0], "gap_morning": gaps(m, b)[1]} for m in cal_means for b in cal_bg])
         t["objective"] = t["gap_evening"] ** 2 + t["gap_morning"] ** 2
-        r = pd.DataFrame([{"m": m, "b": b, "gap_evening": gaps(m, b)[0] + second(m, b), "gap_morning": gaps(m, b)[1]} for m, b in replicates]) if replicates else t.iloc[0:0]
+        r = pd.DataFrame([{"m": m, "b": b, "gap_evening": gaps(m, b)[0] + second(m, b), "gap_morning": gaps(m, b)[1],
+                           "run_dir": f"{out_dir}/cal/{calfit.cal_name(m, b)}s2-A3-r00"} for m, b in replicates]) if replicates else t.iloc[0:0]
         if len(r):
             r["objective"] = r["gap_evening"] ** 2 + r["gap_morning"] ** 2
         best = t.loc[t["objective"].idxmin()]
@@ -174,21 +175,23 @@ def _fake_fit_band(gaps, second=None):
     return fit, calls
 
 
-def test_a_rejected_faf5_share_keeps_the_upper_end_of_the_band_and_checks_the_held_out_sites_at_that_run(monkeypatch):
-    # flat to 0.10 (both gaps meet at 1.03), rising above it; the raw best is not the upper end
+def test_a_rejected_faf5_share_keeps_the_line_point_at_the_upper_end_of_the_band_and_checks_the_nearest_run(monkeypatch):
+    # flat to 0.10 (both gaps meet at 1.03), rising above it; the raw best is not the upper end, and 1.03 is no run of the grid
     fit, calls = _fake_fit_band(lambda m, b: ((b - 1.03) + 1.0 * max(m - 0.1, 0.0), (b - 1.03)), second=lambda m, b: 0.004)
     monkeypatch.setattr(calfit, "fit", fit)
     seen = []
     monkeypatch.setattr(calfit, "held_at", lambda cal, kw, m, b, run_dir: seen.append((m, b, run_dir)) or "held")
     cal = calfit.fit_pinned(None, None, out_dir="/o", cal_means=(0.1, 0.2, 0.4, 0.6), cal_bg=(0.75, 1.0, 1.25), cal_floor=0.01,
                             faf_share=lambda: (0.37, pd.DataFrame()), run_params={}, seed=1, sites_r=None, notebook="t", inp_dir="/i")
-    assert calls[1][3] == ((0.05, 1.0), (0.1, 1.0), (0.15, 1.0))   # the finer grid runs three pairs twice
+    assert calls[1][3] == ((0.01, 1.0), (0.05, 1.0), (0.1, 1.0), (0.15, 1.0))   # the finer grid runs four pairs twice
     assert cal["cordon_basis"] == "TPIMS, bounded above" and not cal["pinned_m"]
     assert cal["supported_m"] == (0.01, 0.1) and cal["cordon_mean"] == 0.1 and cal["band_next"] == 0.15 and cal["band_floor"]
-    assert cal["bg_share"] == 1.0 and cal["held_out"] == "held"
-    assert seen == [(0.1, 1.0, "/o/fine/cal/c10b100-A3-r00"), (0.1, 1.0, "/o/fine/cal/c10b100s2-A3-r00")]   # and the same pair with the second seed
-    assert cal["rise_basis"] == "seed" and cal["rise"] == pytest.approx(2 * calibrate.seed_noise(
-        cal["surface"], cal["seed_noise_reps"])["rms"])
+    assert cal["bg_share"] == pytest.approx(1.03) and cal["held_out"] == "held"        # the load share of the lines, not of the best run
+    assert cal["kept_gaps"] == pytest.approx((0.0, 0.0), abs=1e-9) and cal["b_band"][0] < 1.03 < cal["b_band"][1]
+    # the held-out check is of the nearest run of the grid, and of the same run with the second seed
+    assert seen == [(0.1, 1.0, "/o/fine/cal/c10b100-A3-r00"), (0.1, 1.0, "/o/fine/cal/c10b100s2-A3-r00")]
+    assert cal["rise_basis"] == "seed gaps" and cal["rise"] == pytest.approx(calibrate.gap_noise(cal["surface"], cal["seed_noise_reps"])["threshold"])
+    assert cal["rise"] == pytest.approx(calibrate.CHI2_1_95 * 0.004 ** 2 / 4)   # each pair moves the evening by 0.004 and the morning not at all
 
 
 def test_without_runs_of_a_second_seed_the_threshold_is_the_stated_convention(monkeypatch):
@@ -225,7 +228,8 @@ def test_overflow_never_offered_a_site_is_split_into_no_candidate_in_reach_and_a
     ag.t_need[:] = 100.0
     ag.need_cov[:] = True
     ag.offered[:] = [False, False, False, True]
-    ag.none_why[:] = [1, 2, 2, 0]                              # 1: no candidate of its kind in reach; 2: candidates, none with room
+    ag.reach_ever[:] = [False, True, True, True]               # no candidate of its kind in reach at any look; candidates, none with room
+    ag.full_ever[:] = [False, True, True, False]
     ag.t_end[:] = 900.0
     sim.agents, sim.tt.agents = ag, ag
     sim.t_final = 3600.0
@@ -248,12 +252,12 @@ def test_a_vehicle_that_looks_and_is_offered_nothing_is_marked_by_the_cause():
     sim = _sim(arm="A3")
     ag = _one(sim, state.EV, 2 * 3, soc=0.0)                  # no charge left: no site within reach of its charge
     sim._needs(120.0, 1)
-    assert not ag.offered[0] and ag.none_why[0] == 1
+    assert not ag.offered[0] and not ag.reach_ever[0] and not ag.full_ever[0]
     sim2 = _sim(arm="A3")
     ag2 = _one(sim2, state.TRUCK, 2 * 3, d_s=10.0 * 3600.0)   # 60 minutes of driving left: a site of the table is in reach
     sim2.res.held[:] = sim2.prep.sites.cap                    # every place held: a truck in reach finds no room
     sim2._needs(120.0, 1)
-    assert not ag2.offered[0] and ag2.none_why[0] == 2
+    assert not ag2.offered[0] and ag2.reach_ever[0] and ag2.full_ever[0]
 
 
 # ---- the reach of a road edge, and the needs outside the table by part ---------------------------------------------------

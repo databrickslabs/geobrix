@@ -1,6 +1,4 @@
 """The grid of runs: the rows, one `applyInPandas` function that runs them, and the DDL of the five tables."""
-import ctypes
-import gc
 import json
 import os
 import shutil
@@ -75,12 +73,10 @@ def _prepared(path, inventory="resolved"):
     key = (path, inventory)
     if key not in _CACHE or _CACHE[key].demand is None:  # a run frees the demand once its agents are spawned
         _CACHE.clear()
+        # a Python worker that ran a task before still holds that task's heap: hand it back before this set is built on top of it
+        run_mod.trim_memory()
         _CACHE[key] = run_mod.Prepared(run_mod.load_inputs(path, lazy=True), consume=True, inventory=inventory)
-        gc.collect()
-        try:  # hand the memory of the frames back to the system
-            ctypes.CDLL("libc.so.6").malloc_trim(0)
-        except OSError:
-            pass
+        run_mod.trim_memory()  # and the memory of the frames the build read
     return _CACHE[key]
 
 
@@ -116,7 +112,9 @@ def apply_runs(pdf):
         folder = f"{row['out_dir']}/{row['run_id']}"
         try:
             t0 = time.time()
+            rss0 = run_mod._rss_mb()  # what the worker holds before it builds: a reused worker may hold the last task's heap
             prep = _prepared(row["inputs_dir"], run_mod.inventory_of(row["arm"]))
+            rss1 = run_mod._rss_mb()
             t_prep, c0 = time.time() - t0, _cpu_s()
             os.makedirs(folder, exist_ok=True)
             params["heartbeat"] = f"{folder}/heartbeat.json"
@@ -127,7 +125,7 @@ def apply_runs(pdf):
                 out = run_mod.run_one(params, prep)
                 with open(f"{folder}/timing.json", "w") as f:
                     json.dump({"inputs_s": round(t_prep, 1), "run_s": round(time.time() - t0 - t_prep, 1), "cpu_s": round(_cpu_s() - c0, 1), "rss_peak_mb": _rss_peak_mb(),
-                               **_machine()}, f)
+                               "rss_before_inputs_mb": rss0, "rss_after_inputs_mb": rss1, "pid": os.getpid(), **_machine()}, f)
                 _write_run(row, out, folder)
             finally:
                 shutil.rmtree(spill, ignore_errors=True)

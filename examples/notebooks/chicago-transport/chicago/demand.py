@@ -57,6 +57,21 @@ DEFAULT_SHARES = {
 }
 
 
+def attach_cells(df, lookup, pairs):
+    """`df` with a 64-bit cell column for each `(key column, cell column)` of `pairs`, from `lookup` (key -> cell id).
+
+    A row whose key has no cell is dropped. A merge keeps the ids exact: `Series.map(dict)` turns the column into float64 as soon
+    as one key is missing, and a res-9 H3 id through a float comes back one too high (no valid cell), which `astype` cannot undo.
+    """
+    keys = list(lookup.keys()) if isinstance(lookup, dict) else list(lookup.index)
+    vals = np.asarray(list(lookup.values()) if isinstance(lookup, dict) else lookup.to_numpy(), dtype=np.int64)
+    out = df
+    for src, dst in pairs:
+        t = pd.DataFrame({src: pd.Series(keys, dtype=df[src].dtype if len(df) else object), dst: vals})
+        out = out.merge(t, on=src, how="inner", validate="many_to_one")
+    return out.reset_index(drop=True)
+
+
 def tod_of_hour(hour):
     """The CMAP period of a clock hour 0-23."""
     h = int(hour)

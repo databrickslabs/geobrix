@@ -153,16 +153,23 @@ def window(spark, inp_dir, sites_r, start_h, hours):
 
 
 def fit(stager, spark, *, inp_dir, out_dir, run_params, cal_means, cal_bg, seed, sites_r, notebook, max_parallel=None, say_interior=True, replicates=(),
-        check_held=True):
+        check_held=True, reuse=None):
     """Run the calibration runs (or read them, when this code, these inputs and parameters ran them already) and fit. Returns the fit as a dict.
 
     `replicates` are pairs run again with a second seed; their levels are returned as `replicates` (the grid's own are `candidates`).
+    `reuse` maps a pair that an earlier grid ran with the same seed to its folder: it is read from there, not run again (the same
+    seed gives the same day). Each candidate carries `run_dir`, the folder of its run.
     """
     cal_dir = f"{out_dir}/cal"
     start_h, hours = float(run_params["start_h"]), float(run_params["hours"])
     pairs = [(m, b) for m in cal_means for b in cal_bg]
-    rows, per_row, names2 = cal_rows(pairs, seed, replicates)
+    reuse = {(round(float(m), 4), round(float(b), 4)): d for (m, b), d in (reuse or {}).items()}
+    to_run = [p for p in pairs if (round(p[0], 4), round(p[1], 4)) not in reuse]
+    rows, per_row, names2 = cal_rows(to_run, seed, replicates)
     names = names2["first"]
+    dir_of = {p: reuse.get((round(p[0], 4), round(p[1], 4)), f"{cal_dir}/{cal_name(*p)}-A3-r00") for p in pairs}
+    if len(to_run) < len(pairs):
+        print(f"... {len(pairs) - len(to_run)} pair(s) of this grid ran in an earlier grid with the same seed: they are read from there, not run again.")
     stager.stage("calibration", rows, cal_dir, run_params, per_row, max_parallel=max_parallel)
     win_fit, win_ho = window(spark, inp_dir, sites_r, start_h, hours)
     print(f"... TPIMS saw {win_fit['site_id'].nunique() + win_ho['site_id'].nunique()} truck sites of the resolved inventory in the window.")
@@ -170,15 +177,15 @@ def fit(stager, spark, *, inp_dir, out_dir, run_params, cal_means, cal_bg, seed,
     obs = calibrate.levels(win_fit)
     cap = truck_capacity(sites_r)
     cands = []
-    for (m, b), nm in zip(pairs, names):
-        lv = calibrate.levels(win_fit, hourly(f"{cal_dir}/{nm}-A3-r00", cap))
-        cands.append({"m": m, "b": b, "sim_evening": lv["evening"], "sim_morning": lv["morning"]})
+    for m, b in pairs:
+        lv = calibrate.levels(win_fit, hourly(dir_of[(m, b)], cap))
+        cands.append({"m": m, "b": b, "sim_evening": lv["evening"], "sim_morning": lv["morning"], "run_dir": dir_of[(m, b)]})
     best, table, interior = calibrate.pick_joint(pd.DataFrame(cands), obs)
     reps = []
     for (m, b), nm in zip(replicates, names2["second"]):
         lv = calibrate.levels(win_fit, hourly(f"{cal_dir}/{nm}-A3-r00", cap))
-        reps.append({"m": m, "b": b, "sim_evening": lv["evening"], "sim_morning": lv["morning"]})
-    reps = calibrate.joint_objective(pd.DataFrame(reps, columns=["m", "b", "sim_evening", "sim_morning"]), obs)
+        reps.append({"m": m, "b": b, "sim_evening": lv["evening"], "sim_morning": lv["morning"], "run_dir": f"{cal_dir}/{nm}-A3-r00"})
+    reps = calibrate.joint_objective(pd.DataFrame(reps, columns=["m", "b", "sim_evening", "sim_morning", "run_dir"]), obs)
     print(f"... at the fitting sites TPIMS saw {obs['evening']:.1%} of the stalls full from 16:00 to 23:00, and {obs['morning']:.1%} from 0:00 to 10:00.")
     prof = profile(inp_dir)
     alone = calibrate.levels(win_fit, win_fit[["site_id", "hour"]].merge(prof, on=["site_id", "hour"], how="left").fillna({"p_profile": 0.0}), col="p_profile")
@@ -210,7 +217,7 @@ def fit(stager, spark, *, inp_dir, out_dir, run_params, cal_means, cal_bg, seed,
     print(f"... the least objective is at cordon share {cordon:.2f} and load share {bg:.2f}. The gaps are {best['gap_evening']:+.3f} and {best['gap_morning']:+.3f}.")
     if say_interior:
         print("... that pair lies inside the grid." if interior else "... that pair lies on an edge of the grid, so the grid does not bracket the optimum.")
-    best_dir = f"{cal_dir}/{cal_name(cordon, bg)}-A3-r00"
+    best_dir = dir_of[(best["m"], best["b"])] if (best["m"], best["b"]) in dir_of else f"{cal_dir}/{cal_name(cordon, bg)}-A3-r00"
     held = None
     if not check_held:
         pass
@@ -222,7 +229,7 @@ def fit(stager, spark, *, inp_dir, out_dir, run_params, cal_means, cal_bg, seed,
         print("... no site is held out: too few truck sites of the inventory are in the TPIMS profile")
     return {"cordon_mean": cordon, "bg_share": bg, "obs_level": obs["evening"], "obs_morning": obs["morning"], "interior": interior,
             "fit_sites": int(win_fit["site_id"].nunique()), "held_out_sites": int(win_ho["site_id"].nunique()), "held_out": held,
-            "candidates": table, "cal_runs": [f"{nm}-A3-r00" for nm in names], "cal_means": list(cal_means), "cal_bg": list(cal_bg), "start_h": start_h, "hours": hours,
+            "candidates": table, "cal_runs": [f"{nm}-A3-r00" for nm in names + names2["second"]], "cal_means": list(cal_means), "cal_bg": list(cal_bg), "start_h": start_h, "hours": hours,
             "profile_levels": alone, "seed": int(seed), "attract_public_min": float(run_params.get("attract_public_min", 0.0)), "run_params": dict(run_params), "notebook": notebook,
             "fit_window": win_fit, "held_window": win_ho, "replicates": reps, "cal_dir": cal_dir}
 
@@ -274,62 +281,88 @@ def held_at(cal, kw, m, b, run_dir):
     return held
 
 
-def _run_dir(surface, dirs, m, b):
-    """The folder of the run of pair `(m, b)` of the surface (the finer grid's when both ran it)."""
-    g = surface[np.isclose(surface["m"], m) & np.isclose(surface["b"], b)]["grid"].iloc[-1]
-    return f"{dirs[g][0]}/{cal_name(m, b)}-A3-r00"
+def _run_dir(surface, m, b):
+    """The folder of the run of pair `(m, b)` of the surface."""
+    return surface[np.isclose(surface["m"], m) & np.isclose(surface["b"], b)]["run_dir"].iloc[-1]
+
+
+def _with_dirs(cands, folder):
+    """The candidates of a grid with the folder of each run (`run_dir`), where the grid did not give it."""
+    if "run_dir" in cands:
+        return cands
+    return cands.assign(run_dir=[f"{folder}/cal/{cal_name(m, b)}-A3-r00" for m, b in zip(cands["m"], cands["b"])])
+
+
+MIN_REPLICATES = 5   # pairs run with two seeds below which the noise of a day is too rough to set a band on
 
 
 def fit_pinned(stager, spark, *, inp_dir, out_dir, run_params, cal_means, cal_bg, cal_floor, seed, sites_r, notebook, faf_share, max_parallel=None,
-               replicate=True, k_replicates=3):
-    """The calibration as a whole: a coarse grid, a finer one when its least pair is on an edge, the noise of one seed, and the band.
+               replicate=True, k_replicates=4, coarse_replicates=()):
+    """The calibration as a whole: a coarse grid, a finer one when its least pair is on an edge, the noise of one day, and the band.
 
-    The finer grid also runs `k_replicates` pairs with a second seed (the load share of its centre, at the cordon shares nearest it);
-    when no finer grid is needed they run on their own. Twice the root mean square change of their objective is the threshold
-    (`calibrate.seed_noise`; `PIN_RISE`, a convention, when `replicate` is False). The load share is pinned on its raw profile;
-    the cordon share on the straight-line profile (`calibrate.band`), which also gives the band the data cannot tell apart.
+    The coarse grid runs `coarse_replicates` again with a second seed, and the finer grid `k_replicates` of its pairs (the load
+    share of its centre, at the cordon shares nearest it); when no finer grid is needed they run on their own. A pair the coarse
+    grid ran is not run again by the finer one. The noise of one day is measured on the gaps of those pairs (`calibrate.gap_noise`),
+    and the threshold of the band is the rise of a profile likelihood of one parameter at 95%, 3.84 sigma^2 (`PIN_RISE`, a
+    convention, when `replicate` is False). The load share is pinned on its raw profile; the cordon share on the straight-line
+    profile (`calibrate.band`), which also gives the band the data cannot tell apart.
 
     When the cordon share is not pinned, FAF5 gives one (`faf_share()` returns the share and its table of assumptions). If it lies
-    in the band it is the fit and the load share is fitted along a line at it; if not, TPIMS rejects it and the fit keeps the
-    upper end of the band (the most trucks the data allow), with the load share of that row's best run. Returns the fit of `fit`,
-    with `cordon_basis` (`TPIMS`, `FAF5` or `TPIMS, bounded above`), `pinned_m`, `pinned_b`, `surface` (every pair run),
-    `cost_dirs` (the folders of the runs, by grid), `supported_m`, `band_next`, `band_floor`, `line_profile`, `rise`, `rise_basis`,
-    `seed_noise` and `held_out` (at the pair kept; `held_out_seed2` at its second seed when it ran twice).
+    in the band it is the fit and the load share is fitted along a line at it. If not, the model at the FAF5 share misses TPIMS,
+    and the fit keeps the point of the straight-line profile at the upper end of the band: the highest cordon share the band holds,
+    at the load share of its lines (`kept`), with the gaps the lines give there. That pair need not be a run of the grid; Part 9
+    runs it and checks it. Returns the fit of `fit`, with `cordon_basis` (`TPIMS`, `FAF5` or `TPIMS, bounded above`), `pinned_m`,
+    `pinned_b`, `surface` (every pair run), `cost_dirs` (the folders of the runs, by grid), `supported_m`, `band_next`,
+    `band_floor`, `line_profile`, `rise`, `rise_basis`, `seed_noise`, `b_band`, `kept_gaps`, `kept_objective`, `best_objective`
+    and `held_out` (at the grid run nearest the pair kept; `held_out_seed2` at its second seed when it ran twice).
     """
     kw = dict(inp_dir=inp_dir, run_params=run_params, seed=seed, sites_r=sites_r, notebook=notebook, max_parallel=max_parallel)
-    cal = fit(stager, spark, out_dir=out_dir, cal_means=cal_means, cal_bg=cal_bg, check_held=False, **kw)
-    tables, dirs = [cal["candidates"].assign(grid="coarse")], {"coarse": (f"{out_dir}/cal", cal["cal_runs"])}
+    creps = list(coarse_replicates) if replicate else []
+    if creps:
+        print(f"... the coarse grid also runs {len(creps)} of its pairs again with a second seed: {', '.join(f'({m:.2f}, {b:.2f})' for m, b in creps)}.")
+    cal = fit(stager, spark, out_dir=out_dir, cal_means=cal_means, cal_bg=cal_bg, check_held=False, replicates=creps, **kw)
+    tables, dirs = [_with_dirs(cal["candidates"], out_dir).assign(grid="coarse")], {"coarse": (f"{out_dir}/cal", cal["cal_runs"])}
     reps = [cal.get("replicates")]
+    coarse_dirs = {(float(r.m), float(r.b)): r.run_dir for r in tables[0].itertuples()}
     if not cal["interior"]:
         fm, fb = refine(cal_means, cal["cordon_mean"], cal_floor), refine(cal_bg, cal["bg_share"])
         rp = replicate_pairs(fm, fb, cal["cordon_mean"], cal["bg_share"], k_replicates) if replicate else []
-        print(f"... the finer grid: cordon shares {fm} and load shares {fb}, {len(fm) * len(fb)} runs; {len(rp)} of its pairs run again with a second seed.")
-        cal = fit(stager, spark, out_dir=f"{out_dir}/fine", cal_means=fm, cal_bg=fb, replicates=rp, check_held=False, **kw)
-        tables.append(cal["candidates"].assign(grid="fine"))
+        rp = [p for p in rp if not any(np.isclose(p[0], c[0]) and np.isclose(p[1], c[1]) for c in creps)]
+        print(f"... the finer grid: cordon shares {fm} and load shares {fb}, {len(fm) * len(fb)} pairs; {len(rp)} of them run again with a second seed.")
+        cal = fit(stager, spark, out_dir=f"{out_dir}/fine", cal_means=fm, cal_bg=fb, replicates=rp, check_held=False, reuse=coarse_dirs, **kw)
+        tables.append(_with_dirs(cal["candidates"], f"{out_dir}/fine").assign(grid="fine"))
         dirs["fine"] = (f"{out_dir}/fine/cal", cal["cal_runs"])
         reps.append(cal.get("replicates"))
     elif replicate:
         rp = replicate_pairs(cal_means, cal_bg, cal["cordon_mean"], cal["bg_share"], k_replicates)
-        print(f"... {len(rp)} pairs run again with a second seed (and once more with the first, in their own folder).")
+        rp = [p for p in rp if not any(np.isclose(p[0], c[0]) and np.isclose(p[1], c[1]) for c in creps)]
+        print(f"... {len(rp)} more pairs run again with a second seed.")
         c2 = fit(stager, spark, out_dir=f"{out_dir}/seed2", cal_means=sorted({m for m, _ in rp}), cal_bg=(rp[0][1],), replicates=rp, say_interior=False,
-                 check_held=False, **kw)
+                 check_held=False, reuse=coarse_dirs, **kw)
         reps.append(c2.get("replicates"))
     surface = pd.concat(tables, ignore_index=True).drop_duplicates(["m", "b"], keep="last")
     reps = [r for r in reps if r is not None and len(r)]
-    reps = pd.concat(reps, ignore_index=True) if reps else pd.DataFrame(columns=["m", "b", "objective"])
-    noise = calibrate.seed_noise(surface, reps)
+    reps = pd.concat(reps, ignore_index=True) if reps else pd.DataFrame(columns=["m", "b", "gap_evening", "gap_morning", "objective"])
+    noise = calibrate.gap_noise(surface, reps)
     rise = float(noise["threshold"])
     if noise["n"]:
-        print(f"... {noise['n']} pairs ran with a second seed. The objective moved by {', '.join(f'{v:+.5f}' for v in noise['diffs'])}.")
-        print(f"... the threshold is twice the root mean square of those changes: {rise:.5f}. Shares closer than that cannot be told apart.")
+        print(f"... {noise['n']} pairs ran with a second seed. The change of each gap (evening, morning), second seed less first:")
+        for (m, b), ds in zip(noise["pairs"], noise["diffs"]):
+            print(f"    cordon {m:.2f}, load {b:.2f}: " + ", ".join(f"{v:+.4f}" for v in ds))
+        lo, hi = noise["sigma_interval"]
+        print(f"... one day moves a level by sigma = {noise['sigma']:.4f} (evening {noise['sigma_evening']:.4f}, morning {noise['sigma_morning']:.4f}), "
+              f"from {noise['dof']} differences; 90% interval {lo:.4f} to {hi:.4f}.")
+        print(f"... the threshold is 3.84 sigma^2 = {rise:.5f}: a profile likelihood of one share at 95%. Shares within it of the best cannot be told apart.")
+        if noise["n"] < MIN_REPLICATES:
+            print(f"... only {noise['n']} pairs ran twice, fewer than {MIN_REPLICATES}: sigma is a rough figure.")
     else:
         print(f"... no pair ran twice, so the threshold is a convention: {rise:.4f}, the objective of a gap of 2 points on one level.")
     pins = calibrate.axis_profiles(surface, rise)
     print("... is the load share pinned by the data? Both grids together:")
     print_pins({"b": pins["b"]}, rise)
     bd = calibrate.band(surface, rise, floor=cal_floor)
-    print("... the least objective at each cordon share, the load share at its best (each gap a straight line in the load share):")
-    print(bd["profile"].round(5).to_string())
+    print("... the least objective at each cordon share, the load share at its best and the gaps there (each gap a straight line in the load share):")
+    print(bd["lines"][["objective", "b_star", "gap_evening", "gap_morning"]].round({"objective": 5, "b_star": 3, "gap_evening": 4, "gap_morning": 4}).to_string())
     supported = bd["supported"]
     pins["m"] = {**pins["m"], "pinned": bd["pinned"], "best": bd["best"], "profile": bd["profile"]}
     if bd["pinned"]:
@@ -341,7 +374,8 @@ def fit_pinned(stager, spark, *, inp_dir, out_dir, run_params, cal_means, cal_bg
         if bd["at_floor"]:
             print(f"... the lower end, {supported[0]:.2f}, is the lowest share the grids run: it is no bound of the data.")
     band_fields = dict(supported_m=supported, band_next=bd["next_above"], band_floor=bd["at_floor"], line_profile=bd["profile"], rise=rise,
-                       rise_basis=noise["basis"], seed_noise=noise, seed_noise_reps=reps, surface=surface, cost_dirs=dirs, pins=pins, pinned_b=bool(pins["b"]["pinned"]))
+                       rise_basis=noise["basis"], seed_noise=noise, seed_noise_reps=reps, surface=surface, cost_dirs=dirs, pins=pins, pinned_b=bool(pins["b"]["pinned"]),
+                       best_objective=float(bd["profile"].min()), lines=bd["lines"])
     basis = "TPIMS"
     if not bd["pinned"]:
         m_faf, table = faf_share()
@@ -362,27 +396,37 @@ def fit_pinned(stager, spark, *, inp_dir, out_dir, run_params, cal_means, cal_bg
             print(f"... the least objective is at load share {cal['bg_share']:.2f}. "
                   + ("Runs on both sides of it fit worse." if line_pin["pinned"] else "The line does not pin it."))
             pins["b"] = line_pin
+            # the load shares at the FAF5 share that stay within the threshold of the best, on straight lines through the line's runs
+            lp = calibrate.line_profile(line.assign(m=m_faf)).iloc[0]
+            b_band = calibrate._b_range(lp, float(bd["profile"].min()) + rise)
+            kept = line[np.isclose(line["b"], cal["bg_share"])].iloc[0]
+            print(f"... at the FAF5 share the load shares {b_band[0]:.3f} to {b_band[1]:.3f} stay within the threshold of the best.")
             cal.update(faf_share=m_faf, faf_table=table, faf_line=line, **{**band_fields, "pinned_b": bool(line_pin["pinned"])})
-            cal.update(cordon_basis="FAF5", pinned_m=False)
+            cal.update(cordon_basis="FAF5", pinned_m=False, b_band=b_band, kept_gaps=(float(kept["gap_evening"]), float(kept["gap_morning"])),
+                       kept_objective=float(kept["objective"]))
             return cal
         there = float(np.interp(m_faf, prof.index.to_numpy(float), prof.to_numpy(float)))
-        print(f"... TPIMS rejects the FAF5 share: the objective there is about {there:.4f}, against {float(prof.min()):.5f} at the best.")
-        print(f"... so the fit keeps {supported[1]:.2f}, the upper end of the band: the most trucks the data allow.")
-        basis, cordon = "TPIMS, bounded above", supported[1]
-    else:
-        cordon = bd["best"]
+        print(f"... at the FAF5 share the model misses TPIMS: the objective there is about {there:.4f}, against {float(prof.min()):.5f} at the best.")
+        print("... where the model puts trucks is not validated, so this rejects the model at that share, not FAF5's estimate.")
+        basis = "TPIMS, bounded above"
+    cordon, bg = bd["kept"] if basis == "TPIMS, bounded above" else (bd["best"], float(bd["lines"].loc[bd["best"], "b_star"]))
+    row_lines = bd["lines"].loc[cordon]
+    gaps = (float(row_lines["gap_evening"]), float(row_lines["gap_morning"]))
+    b_band = calibrate._b_range(row_lines, float(bd["profile"].min()) + rise)
+    what = "the upper end of the band" if basis == "TPIMS, bounded above" else "the best cordon share"
+    print(f"... the fit keeps the point of the straight-line profile at {what}: cordon share {cordon:.2f}, load share {bg:.3f}.")
+    print(f"... there the lines give gaps of {gaps[0]:+.4f} (evening) and {gaps[1]:+.4f} (morning), an objective of {float(row_lines['objective']):.5f}.")
+    print(f"... at that cordon share the load shares {b_band[0]:.3f} to {b_band[1]:.3f} stay within the threshold. Part 9 runs the pair and checks it.")
+    cal.update(cordon_mean=float(cordon), bg_share=float(bg), cordon_basis=basis, pinned_m=bool(bd["pinned"]), kept_gaps=gaps, b_band=b_band,
+               kept_objective=float(row_lines["objective"]), **band_fields)
     row = surface[np.isclose(surface["m"], cordon)]
-    bg = float(row.loc[row["objective"].idxmin(), "b"])
-    best = row.loc[row["objective"].idxmin()]
-    print(f"... the fit: cordon share {cordon:.2f}, load share {bg:.2f} (the best run of that cordon share); gaps {best['gap_evening']:+.3f} and {best['gap_morning']:+.3f}.")
-    cal.update(cordon_mean=float(cordon), bg_share=bg, cordon_basis=basis, pinned_m=bool(bd["pinned"]), **band_fields)
-    cal["held_out"] = held_at(cal, kw, cordon, bg, _run_dir(surface, dirs, cordon, bg))
-    twice = reps[np.isclose(reps["m"], cordon) & np.isclose(reps["b"], bg)] if len(reps) else reps
+    b_near = float(row.iloc[int(np.argmin(np.abs(row["b"].to_numpy(float) - bg)))]["b"])
+    print(f"... the held-out check below is of the grid's run nearest that pair, at load share {b_near:.2f}; Part 9 checks the pair itself.")
+    cal["held_out"] = held_at(cal, kw, cordon, b_near, _run_dir(surface, cordon, b_near))
+    twice = reps[np.isclose(reps["m"], cordon) & np.isclose(reps["b"], b_near)] if len(reps) else reps
     if len(twice):
-        g = "fine" if "fine" in dirs else "coarse"
-        folder = dirs[g][0] if g == "fine" else f"{out_dir}/seed2/cal"
-        print("... the same pair with the second seed:")
-        cal["held_out_seed2"] = held_at(cal, kw, cordon, bg, f"{folder}/{cal_name(cordon, bg)}s2-A3-r00")
+        print("... the same run with the second seed:")
+        cal["held_out_seed2"] = held_at(cal, kw, cordon, b_near, twice.iloc[-1]["run_dir"])
     return cal
 
 
@@ -435,7 +479,10 @@ def to_row(cal, *, inputs_version, inputs_digest, code_digest, fitted_at=None):
             "band_next": float(cal.get("band_next", np.nan)), "band_floor": bool(cal.get("band_floor", False)), "rise": float(cal.get("rise", np.nan)),
             "rise_basis": str(cal.get("rise_basis", "")), "seed_noise": json.dumps(cal.get("seed_noise", {}), default=float),
             "line_profile": json.dumps({str(round(float(k), 4)): float(v) for k, v in cal.get("line_profile", pd.Series(dtype=float)).items()}),
-            "held_out_seed2": cal["held_out_seed2"].reset_index().to_json(orient="records") if cal.get("held_out_seed2") is not None else "[]"}
+            "held_out_seed2": cal["held_out_seed2"].reset_index().to_json(orient="records") if cal.get("held_out_seed2") is not None else "[]",
+            "b_band": json.dumps([float(x) for x in cal.get("b_band", ())]), "kept_gaps": json.dumps([float(x) for x in cal.get("kept_gaps", ())]),
+            "kept_objective": float(cal.get("kept_objective", np.nan)), "best_objective": float(cal.get("best_objective", np.nan)),
+            "sigma": float(cal.get("seed_noise", {}).get("sigma", np.nan))}
 
 
 def _frame_json(df):

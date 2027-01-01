@@ -177,6 +177,7 @@ def test_a_cordon_share_the_objective_does_not_pin_is_replaced_by_the_faf5_share
     assert cal["cordon_basis"] == "FAF5" and cal["cordon_mean"] == 0.37 and not cal["pinned_m"] and cal["pinned_b"]
     assert cal["bg_share"] == 1.0 and set(cal["cost_dirs"]) == {"coarse", "fine", "faf", "faf_fine"}
     assert cal["faf_line"]["b"].tolist() == [0.75, 0.88, 0.94, 1.0, 1.06, 1.12, 1.25]
+    assert cal["b_band"][0] < cal["bg_share"] < cal["b_band"][1] and cal["kept_gaps"] == pytest.approx((0.0, 3.7e-4))   # the range Part 9 checks
 
 
 def test_a_load_share_at_an_end_of_the_faf5_line_sends_the_line_on_until_a_run_on_each_side_fits_worse(monkeypatch):

@@ -152,41 +152,88 @@ def axis_profiles(table, rise=PIN_RISE, axes=("m", "b")):
     return out
 
 
-def best_over(table, ax="m", other="b", steps=3, gaps=("gap_evening", "gap_morning")):
-    """The least objective at each value of `ax` with `other` at its best, from a straight line of each gap in `other`.
+def line_profile(table, ax="m", other="b", steps=3, gaps=("gap_evening", "gap_morning")):
+    """For each value of `ax`, the best of `other` from a straight line of each gap in `other`: a frame indexed by `ax`.
 
     The load share scales the background, so each level gap of a row is close to a straight line in it. The best load share
     of a row minimises the sum of the squared lines, kept at or above zero and within `steps` grid steps of the row's runs; the
     coarse and the finer grid run different load shares, and the least of each row's own runs would favour the finer grid.
-    A row with one run keeps that run's objective.
+    Where a run of the row fits better than the lines, or the row has one run, that run is the row's point.
+
+    Columns: `objective`, `b_star` (the load share there), the gaps there (`gap_evening`, `gap_morning`), the lines
+    (`a_evening`, `c_evening`, `a_morning`, `c_morning`: slope and intercept, NaN for a row of one run), their bounds
+    `b_lo`, `b_hi`, and `runs`.
     """
-    out = {}
+    rows = {}
     for v, g in table.groupby(ax):
         g = g.sort_values(other)
         x = g[other].to_numpy(float)
-        best = float(g["objective"].min())
-        if len(x) >= 2:
-            lines = [np.polyfit(x, g[c].to_numpy(float), 1) for c in gaps if g[c].notna().all()]
-            den = sum(k[0] ** 2 for k in lines)
-            if lines and den > 0:
-                step = float(np.min(np.diff(x)))
-                xb = -sum(k[0] * k[1] for k in lines) / den
-                xb = float(np.clip(xb, max(0.0, x.min() - steps * step), x.max() + steps * step))
-                best = min(best, float(sum((k[0] * xb + k[1]) ** 2 for k in lines)))
-        out[float(v)] = best
-    return pd.Series(out).sort_index()
+        k = int(np.argmin(g["objective"].to_numpy(float)))
+        row = {"objective": float(g["objective"].iloc[k]), "b_star": float(x[k]), "runs": int(len(g)), "b_lo": float(x.min()), "b_hi": float(x.max())}
+        for c in gaps:
+            row[c] = float(g[c].iloc[k])
+            row[f"a_{c[4:]}"], row[f"c_{c[4:]}"] = np.nan, np.nan
+        use = [c for c in gaps if g[c].notna().all()]  # a level the window of the runs does not cover has no gap and no line
+        if len(x) >= 2 and use:
+            lines = {c: np.polyfit(x, g[c].to_numpy(float), 1) for c in use}
+            den = sum(q[0] ** 2 for q in lines.values())
+            step = float(np.min(np.diff(x)))
+            lo, hi = max(0.0, x.min() - steps * step), x.max() + steps * step
+            row.update(b_lo=float(lo), b_hi=float(hi))
+            for c, q in lines.items():
+                row[f"a_{c[4:]}"], row[f"c_{c[4:]}"] = float(q[0]), float(q[1])
+            if den > 0:
+                xb = float(np.clip(-sum(q[0] * q[1] for q in lines.values()) / den, lo, hi))
+                val = float(sum((q[0] * xb + q[1]) ** 2 for q in lines.values()))
+                if val < row["objective"]:
+                    row.update(objective=val, b_star=xb, **{c: float(q[0] * xb + q[1]) for c, q in lines.items()})
+        rows[float(v)] = row
+    return pd.DataFrame.from_dict(rows, orient="index").sort_index()
+
+
+def line_objective(row, b, gaps=("gap_evening", "gap_morning")):
+    """The objective of the lines of one row of `line_profile` at load share `b` (the row's own objective where it has no lines)."""
+    use = [c for c in gaps if np.isfinite(row[f"a_{c[4:]}"])]
+    if not use:
+        return float(row["objective"])
+    return float(sum((row[f"a_{c[4:]}"] * b + row[f"c_{c[4:]}"]) ** 2 for c in use))
+
+
+def best_over(table, ax="m", other="b", steps=3, gaps=("gap_evening", "gap_morning")):
+    """The least objective at each value of `ax` with `other` at its best (`line_profile`), as a Series."""
+    return line_profile(table, ax, other, steps, gaps)["objective"]
+
+
+def _b_range(row, level, gaps=("gap_evening", "gap_morning")):
+    """The load shares at which the lines of `row` stay at or under `level`, within the lines' bounds (the row's point where it has none)."""
+    b0 = float(row["b_star"])
+    gaps = [c for c in gaps if np.isfinite(row[f"a_{c[4:]}"])]
+    if not gaps:
+        return (b0, b0)
+    A = sum(row[f"a_{c[4:]}"] ** 2 for c in gaps)
+    B = 2.0 * sum(row[f"a_{c[4:]}"] * row[f"c_{c[4:]}"] for c in gaps)
+    C = sum(row[f"c_{c[4:]}"] ** 2 for c in gaps) - level
+    disc = B * B - 4 * A * C
+    if A <= 0 or disc < 0:
+        return (b0, b0)
+    r = np.sqrt(disc)
+    lo, hi = (-B - r) / (2 * A), (-B + r) / (2 * A)
+    return (float(max(lo, row["b_lo"])), float(min(hi, row["b_hi"])))
 
 
 def band(table, rise=PIN_RISE, floor=None, ax="m", other="b"):
-    """The cordon shares the data cannot tell apart, from the straight-line profile of `best_over` (not the raw least run of a row).
+    """The cordon shares the data cannot tell apart, from the straight-line profile of `line_profile` (not the raw least run of a row).
 
     Returns `profile` (the least objective at each cordon share, the load share at its best), `best`, `supported` (the least and
     the highest share of the grid whose profile lies within `rise` of the best; the shares between are all within it too only if
     the profile is flat there), `next_above` (the grid share above the upper end, NaN at the top of the grid: the true upper edge
-    lies between the two), `at_floor` (the lower end is `floor`, the lowest share the grid runs, so it is no bound of the data) and
-    `pinned` (the best lies inside the grid and the profile rises by at least `rise` one step to each side of it).
+    lies between the two), `at_floor` (the lower end is `floor`, the lowest share the grid runs, so it is no bound of the data),
+    `pinned` (the best lies inside the grid and the profile rises by at least `rise` one step to each side of it), and the point
+    of the profile at the upper end: `kept` (cordon share, load share), `kept_gaps` (evening, morning) and `b_band`, the load
+    shares at which that row's lines stay within `rise` of the best. `lines` is the whole `line_profile`.
     """
-    prof = best_over(table, ax, other)
+    lp = line_profile(table, ax, other)
+    prof = lp["objective"]
     x, y = prof.index.to_numpy(float), prof.to_numpy(float)
     i = int(np.argmin(y))
     inside = x[y <= y[i] + rise]
@@ -196,8 +243,64 @@ def band(table, rise=PIN_RISE, floor=None, ax="m", other="b"):
     hi = y[i + 1] - y[i] if i < len(y) - 1 else np.nan
     pinned = bool(np.isfinite(lo) and np.isfinite(hi) and lo >= rise and hi >= rise)
     floor = float(x.min()) if floor is None else float(floor)
+    top = lp.loc[hi_s]
     return {"profile": prof, "best": float(x[i]), "supported": (lo_s, hi_s), "next_above": float(above.min()) if len(above) else float("nan"),
-            "at_floor": bool(np.isclose(lo_s, floor)), "pinned": pinned, "rise_low": float(lo), "rise_high": float(hi)}
+            "at_floor": bool(np.isclose(lo_s, floor)), "pinned": pinned, "rise_low": float(lo), "rise_high": float(hi), "lines": lp,
+            "kept": (hi_s, float(top["b_star"])), "kept_gaps": (float(top["gap_evening"]), float(top["gap_morning"])),
+            "kept_objective": float(top["objective"]), "b_band": _b_range(top, float(y[i]) + rise)}
+
+
+CHI2_1_95 = 3.841459   # the 95% point of chi-square with one degree of freedom: the rise of a profile likelihood of one parameter
+
+
+def gap_noise(first, second, keys=("m", "b"), levels=("evening", "morning"), rise_chi2=CHI2_1_95):
+    """The noise of one day on the gaps, from pairs run with two seeds (`first`, `second`: `m`, `b`, `gap_evening`, `gap_morning`).
+
+    The difference of a gap between two seeds has twice the variance of one run, so sigma^2 is the mean squared difference over
+    two. The levels are pooled (both are printed), with one degree of freedom per difference. With the objective a sum of
+    squared gaps of equal noise, the objective over sigma^2 is a chi-square, so a profile-likelihood band of one parameter at
+    95% holds the shares within `rise_chi2` sigma^2 of the best: that is `threshold`. `sigma_interval` is the 90% interval of
+    sigma from its degrees of freedom. With no pair run twice the threshold is `PIN_RISE` and `basis` says it is a convention.
+    """
+    d = first.merge(second, on=list(keys), suffixes=("", "_2"))
+    if d.empty:
+        return {"n": 0, "dof": 0, "diffs": [], "pairs": [], "sigma": float("nan"), "threshold": PIN_RISE, "basis": "convention"}
+    from scipy.stats import chi2
+
+    all_levels = list(levels)
+    levels = [k for k in all_levels if d[f"gap_{k}"].notna().all() and d[f"gap_{k}_2"].notna().all()]  # a level the window does not cover has no gap
+    if not levels:
+        return {"n": 0, "dof": 0, "diffs": [], "pairs": [], "sigma": float("nan"), "threshold": PIN_RISE, "basis": "convention"}
+    diffs = np.column_stack([(d[f"gap_{k}_2"] - d[f"gap_{k}"]).to_numpy(float) for k in levels])
+    dof = int(diffs.size)
+    var = float(np.mean(diffs ** 2) / 2.0)
+    sigma = float(np.sqrt(var))
+    out = {"n": int(len(d)), "dof": dof, "pairs": [(float(a), float(b)) for a, b in zip(d[keys[0]], d[keys[1]])],
+           "diffs": [tuple(round(float(v), 5) for v in row) for row in diffs], "sigma": sigma,
+           "sigma_interval": (float(sigma * np.sqrt(dof / chi2.ppf(0.95, dof))), float(sigma * np.sqrt(dof / chi2.ppf(0.05, dof)))),
+           "threshold": float(rise_chi2 * var), "basis": "seed gaps"}
+    for k in all_levels:
+        out[f"sigma_{k}"] = float(np.sqrt(np.mean(diffs[:, levels.index(k)] ** 2) / 2.0)) if k in levels else float("nan")
+    if "objective" in d and "objective_2" in d:
+        out["objective_diffs"] = [round(float(v), 6) for v in (d["objective_2"] - d["objective"])]
+    return out
+
+
+def verify_point(predicted, observed, sigma, level=0.99):
+    """Whether a run's gaps `observed` agree with the gaps `predicted` at its pair, by the noise of one day `sigma`.
+
+    The prediction comes from runs of one seed (a grid shares its seed), and the run checked has another, so each difference
+    has the variance of two days, 2 sigma^2. The sum of the squared differences over that is a chi-square of one degree of
+    freedom per gap; `limit` is its `level` point. Returns `chi2`, `limit`, `pass` and the differences.
+    """
+    from scipy.stats import chi2
+
+    p, o = np.asarray(predicted, float), np.asarray(observed, float)
+    diff = o - p
+    use = np.isfinite(diff)  # a level the window of the runs does not cover is left out
+    stat = float(np.sum(diff[use] ** 2) / (2.0 * sigma ** 2))
+    limit = float(chi2.ppf(level, int(use.sum())))
+    return {"chi2": stat, "limit": limit, "pass": bool(stat <= limit), "diffs": [float(v) for v in diff]}
 
 
 def seed_noise(first, second, keys=("m", "b")):

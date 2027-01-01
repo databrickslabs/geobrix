@@ -42,7 +42,10 @@ _FIELDS = {
     # the need of the current stop: whether the vehicle was inside the travel-time table at some step of it, whether a site was
     # offered since, and the arc it was on when it began to look
     "need_cov": ("?", False), "offered": ("?", False), "need_edge": ("i8", -1),
-    "none_why": ("i1", 0),  # why the last look offered no site: 1 none of its kind in reach, 2 some in reach and none with room (run.NONE_*)
+    # what the vehicle saw over the whole need (a vehicle that runs out has no hours or charge left at its last look, so that look
+    # says nothing): a site of its kind in reach at some look; a look with sites in reach and none offered (all full, closed or
+    # tried); an EV whose only sites with room lay beyond its detour cap at such a look
+    "reach_ever": ("?", False), "full_ever": ("?", False), "cap_room": ("?", False),
 }
 ROUTED = SEGMENTS  # every trip follows the shortest path of its origin and destination nodes
 

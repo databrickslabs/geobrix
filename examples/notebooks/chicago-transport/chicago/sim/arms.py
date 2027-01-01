@@ -74,6 +74,11 @@ def _within_detour(sim, sites, idx, pos, site, t, d, detour):
     """
     ev = sites.kind[site] == st.EV
     keep = ~ev | (detour <= sim.ev_detour_max_min + 1e-9)
+    look = getattr(sim, "cap_look", None)
+    if look is not None and (~keep).any():  # a site with room the cap leaves out: the run counts it apart from a full one
+        out = ~keep
+        room = (sim.res.free_all()[site[out]] > 0) & sites.open[site[out]]
+        look[idx[pos[out][room]]] = True
     return pos[keep], site[keep], t[keep], d[keep], detour[keep]
 
 

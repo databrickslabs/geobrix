@@ -739,7 +739,8 @@ class Sim:
         opened = ~np.isnan(ag.t_need[idx])
         self.ttp_agent.append(idx[opened].copy())
         self.ttp_s.append(np.maximum(t - ag.t_need[idx[opened]], 0.0))
-        ag.t_need[idx], ag.need_cov[idx], ag.offered[idx], ag.none_why[idx] = np.nan, False, False, 0  # the need is closed: a later one opens anew
+        ag.t_need[idx], ag.need_cov[idx], ag.offered[idx] = np.nan, False, False  # the need is closed: a later one opens anew
+        ag.reach_ever[idx], ag.full_ever[idx], ag.cap_room[idx] = False, False, False
         dur = np.zeros(len(idx))
         if (~tr).any():
             e = np.flatnonzero(~tr)
@@ -1044,13 +1045,18 @@ class Sim:
         ag.need_edge[idx[new]] = ag.edge[idx[new]]
         ag.need_cov[idx] |= self.tt.covered(idx) >= 0  # a site can be offered only inside the table: was the vehicle there at some step of the need
         ag.needed[idx] = True
-        if len(getattr(self, "reach", ())) != len(ag):  # the sites of its kind in reach of each vehicle at its last look (the arms write it)
-            self.reach = np.full(len(ag), -1, np.int64)
+        if len(getattr(self, "reach", ())) != len(ag):  # what the arms saw at this look: the sites of its kind in reach of each vehicle,
+            self.reach = np.full(len(ag), -1, np.int64)   # and whether a site with room lay beyond an EV's detour cap
+            self.cap_look = np.zeros(len(ag), bool)
         self.reach[idx] = -1
+        self.cap_look[idx] = False
         got = arms_mod.assign(self.arm, idx, self.prep.sites, self.tt, self, self.rng)
         a = np.fromiter(got.keys(), np.int64, len(got))
         left = idx[~np.isin(idx, a)]  # offered nothing this step: none of its kind in reach, or none with room (A0, A2: all tried)
-        ag.none_why[left] = np.where(self.reach[left] > 0, NONE_FULL, NONE_REACH)
+        # kept over the whole need: at the step a vehicle runs out its hours or charge are gone, so its last look finds nothing in reach
+        ag.reach_ever[idx] |= self.reach[idx] > 0
+        ag.full_ever[left] |= self.reach[left] > 0
+        ag.cap_room[left] |= self.cap_look[left] & (self.reach[left] > 0)
         if not got:
             return
         sidx = np.fromiter(got.values(), np.int64, len(got))
@@ -1301,7 +1307,6 @@ def _episodes(sim):
 
 
 UNSERVED = ("overflow", "trip ended", "looking at the end", "stuck")
-NONE_REACH, NONE_FULL = 1, 2  # why a vehicle that looked was offered no site: none of its kind in reach, or none of them with room
 NO_DATA = "outside the table"  # a need never inside the travel-time table: no site could be offered, so it is neither served nor overflow
 
 
@@ -1406,12 +1411,18 @@ def _metrics(sim):
     # what an overflow is made of: no site offered, or a site offered but no place had; and the vehicles that ran out and are not
     # overflow: those that never looked inside the table, and those that drove on past the sites to leave the region
     ov = np.flatnonzero(real_over)
-    summary["overflow_none_offered"] = int((~ag.offered[ov]).sum())
-    # never offered a site: at its last look no site of its kind was in reach (the 20 nearest of the cell, within its hours or charge),
-    # or some were and none had room (in A0 and A2 a site is offered whether or not it has room: there, every site in reach was tried)
-    summary["overflow_no_candidate"] = int((~ag.offered[ov] & (ag.none_why[ov] != NONE_FULL)).sum())
-    summary["overflow_all_full"] = int((~ag.offered[ov] & (ag.none_why[ov] == NONE_FULL)).sum())
-    summary["overflow_offered_not_served"] = int(ag.offered[ov].sum())
+    # each cause is read from the whole need, not its last look (at the step a vehicle runs out nothing is in reach any more)
+    off, reach, full, tried = ag.offered[ov], ag.reach_ever[ov], ag.full_ever[ov], ag.tries[ov] > 0
+    summary["overflow_none_offered"] = int((~off).sum())
+    # never offered, and no site of its kind in reach at any look (the 20 nearest of the cell, within its hours or charge)
+    summary["overflow_no_candidate"] = int((~off & ~reach).sum())
+    # never offered, though sites lay in reach: at each look every one was full, closed or tried (A0, A2) or lost to another driver
+    summary["overflow_all_full"] = int((~off & reach).sum())
+    summary["overflow_cap_room"] = int((~off & full & ag.cap_room[ov]).sum())  # of those: an EV whose sites with room lay beyond its detour cap
+    summary["overflow_offered_not_served"] = int(off.sum())
+    summary["overflow_turned_away"] = int((off & tried).sum())                   # sent to a site with no place for it (or left its line), at least once
+    summary["overflow_ran_out_on_way"] = int((off & ~tried).sum())               # ran out on the way to the site it was offered
+    summary["overflow_full_sites"] = summary["overflow_all_full"] + summary["overflow_turned_away"]
     summary["overflow_outside_table_need"] = int((is_over & sought & ~ag.need_cov).sum())
     summary["overflow_past_sites"] = int((is_over & ~sought).sum())
     for k, name in enumerate(st.SEGMENTS):

@@ -436,9 +436,13 @@ def test_each_step_of_notebook_04_is_gated_on_its_stamp():
     assert (
         "if FORCE_RELOAD or held is not None:" in helper
     )  # only a folder of other input is emptied
-    call = "\n    build(path)"  # the call, not the comment
-    assert helper.index("os.remove(marker)") < helper.index(call)  # the old stamp first
-    assert helper.index(call) < helper.index('open(marker, "w")')  # and the stamp last
+    import re
+
+    call = re.search(
+        r"\n\s+build\(path\)\n", helper
+    ).start()  # the call, not the comment
+    assert helper.index("os.remove(marker)") < call  # the old stamp first
+    assert call < helper.index('open(marker, "w")')  # and the stamp last
     assert (
         "n_new, new_bytes = run_shards(len(RUNS))" in code
     )  # the append's shards counted from their folders
@@ -471,7 +475,11 @@ def test_each_step_of_notebook_04_is_gated_on_its_stamp():
 def test_notebook_04_checks_times_in_utc_in_any_session_zone():
     """The checks compare UTC wall times, so a session in another zone runs them unchanged; nothing refuses it."""
     code = _code_of(NOTEBOOK_04)
-    assert "return F.expr(f\"convert_timezone('UTC', `{column}`)\")" in code
+    assert (
+        "timestampadd(MICROSECOND, unix_micros(`{column}`), TIMESTAMP_NTZ'1970-01-01 00:00:00')"
+        in code
+    )  # from the instant, not a wall-clock round trip
+    assert "convert_timezone" not in code
     assert "spark.sql.session.timeZone is UTC" not in code  # no refusal
     for where in (
         'utc("init_time").alias("init_time"), "lead_time", "member").collect()',  # check_tiles
@@ -482,3 +490,54 @@ def test_notebook_04_checks_times_in_utc_in_any_session_zone():
     assert (
         'F.unix_micros("init_time") == widest["init_us"]' in code
     )  # the widest hour found by instant
+
+
+def _utc_helper():
+    """The ``utc`` function of notebook 04, as the notebook defines it."""
+    import textwrap
+
+    from pyspark.sql import functions as F
+
+    code = _code_of(NOTEBOOK_04)
+    start = code.index("def utc(column):")
+    end = code.index("TIMESTAMP_NTZ'1970-01-01 00:00:00')\")", start)
+    block = code[code.rindex("\n", 0, start) + 1 : code.index("\n", end) + 1]
+    scope = {"F": F}
+    exec(textwrap.dedent(block), scope)
+    return scope["utc"]
+
+
+@pytest.mark.parametrize(
+    "when",
+    [
+        "2024-09-26T18:00:00",  # the notebook's valid hour: EDT in New York
+        "2024-11-03T05:30:00",  # 01:30 EDT, before the clocks go back
+        "2024-11-03T06:00:00",  # 01:00 EST: the hour that repeats, a GEFS cycle
+        "2024-11-03T06:30:00",  # 01:30 EST, the same wall time as 05:30Z
+    ],
+)
+def test_the_notebook_04_utc_helper_gives_the_utc_hour_in_a_new_york_session(
+    spark_delta, when
+):
+    """A New York session: utc() of an instant is its UTC wall time, in the repeated hour too, and a check that
+    compares it with the naive UTC datetime passes, as the notebook's checks do."""
+    import datetime as dt
+
+    from pyspark.sql import functions as F
+
+    utc = _utc_helper()
+    want = dt.datetime.fromisoformat(when)
+    seconds = int(want.replace(tzinfo=dt.timezone.utc).timestamp())
+    before = spark_delta.conf.get("spark.sql.session.timeZone")
+    spark_delta.conf.set("spark.sql.session.timeZone", "America/New_York")
+    try:
+        df = spark_delta.range(1).select(
+            F.timestamp_seconds(F.lit(seconds)).alias("init_time")
+        )
+        got = df.select(utc("init_time").alias("t")).first()["t"]
+        assert got == want, f"utc({when}Z) in New York gave {got}"
+        assert (
+            df.select(F.unix_seconds("init_time")).first()[0] == seconds
+        )  # the instant itself
+    finally:
+        spark_delta.conf.set("spark.sql.session.timeZone", before)

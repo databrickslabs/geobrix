@@ -222,17 +222,23 @@ It takes the forecast through six steps:
 
 ### What the run measured
 
-On Serverless environment 6, a cold run of the whole notebook takes 11.2 minutes, 669 seconds. Downloads are included. A separate second run on the same Volume kept every step and took 209 seconds, the install included. Its outputs are not the ones in the notebook. Only the `default` size was run on Serverless.
+On Serverless environment 6, a cold run of the whole notebook takes 11.1 minutes, 667 seconds. Downloads are included. A separate second run on the same Volume kept every step and took 224 seconds, the install included. Its outputs are not the ones in the notebook. Only the `default` size was run on Serverless.
+
+Each step records its time, and the last code cell lists them. The rows below are from that list.
 
 | Step | Result |
 |---|---|
-| Fetch three runs | 27 s a run of 126 files. The first run read 92.4 MB of messages and indexes, 4.8% of its 1,919 MB of whole files. |
-| Read the GRIB files into tiles | 1,134 tiles in 215 s, the longest step. It is the first Spark step, so it includes the start of the Serverless workers. |
-| Write the store | 2 runs x 21 leads x 6 members x 3 variables in 36 s: 23 files, 3.8 MB. |
-| Build the pyramid | Zoom 0 to 2 in 39 s: 36 shard files, 7.8 MB. A shard file holds the 21 leads of one run and one member. |
-| Draw the viewer | 252 frames, within `max_frames` of 256. The page embeds 2.4 MB. |
-| Sample the ports | 1,764 rows in 17 s, end to end, with no empty value. |
-| Append the next run | The store in 27 s. The pyramid in 36 s: 18 shard files. |
+| Start the job and its environment | 46 s before the first cell: the job's 667 s less the notebook's 621 s. |
+| Set up | 50 s: `config_nb` and the wheel check. |
+| Fetch three runs | 99 s. Each run of 126 files took 25 to 27 s, and the sizes by `HEAD` 6 s in all. The rest is the file listings, checks and stamps on the Volume. The first run read 92.4 MB of messages and indexes, 4.8% of its 1,919 MB of whole files. |
+| Read the GRIB files into tiles and write the store | 267 s, the longest step. The 1,134 tiles took 222 s; it is the first Spark step, so it includes the start of the Serverless workers. The store took 36 s: 2 runs x 21 leads x 6 members x 3 variables, 23 files, 3.8 MB. |
+| Read the store back | 33 s: its blocks, its attributes and a listing of its files. |
+| Build the pyramid | 38 s: zoom 0 to 2, 36 shard files, 7.8 MB. A shard file holds the 21 leads of one run and one member. |
+| Draw the viewer | 10 s: 252 frames, within `max_frames` of 256. The page embeds 2.4 MB. |
+| Read one valid hour | 16 s. |
+| Sample the ports | 19 s with the checks: 1,764 rows, with no empty value. The ensemble took 5 s. |
+| Append the next run | The store in 28 s, and the pyramid in 37 s: 18 shard files. The valid-hour read after it, 14 s. |
+| Not in a timed step | 4 s: the two `%sql` cells and the time between cells. |
 
 Each GRIB file is opened over the Volume by the reader, then for each band's keys and for the split. Those opens, and the start of the workers, are most of the tile step.
 

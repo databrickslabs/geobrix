@@ -11,6 +11,7 @@ return code) and cannot take pytest down.
 """
 
 import io
+import os
 import struct
 import subprocess
 import sys
@@ -20,10 +21,19 @@ import pytest
 
 from databricks.labs.gbx.ds import lidar as L
 
-pytestmark = pytest.mark.skipif(
-    not L._lazrs_bounds_gps_recursion(),
-    reason="lazrs 0.9.0 or later is not installed",
-)
+
+@pytest.fixture(autouse=True)
+def _lazrs_0_9_is_installed():
+    """These tests prove that lazrs survives damaged GPS-time data, so they fail,
+    not skip, where lazrs is older than 0.9.0: a skip would go green on an
+    environment that the lock failed to update. Set ``GBX_ALLOW_OLD_LAZRS=1`` only
+    where an old lazrs is expected (the DCS image until it is relocked); it turns
+    the failure into a skip."""
+    if not L._lazrs_bounds_gps_recursion():
+        if os.environ.get("GBX_ALLOW_OLD_LAZRS"):
+            pytest.skip("lazrs before 0.9.0 is expected here (GBX_ALLOW_OLD_LAZRS)")
+        pytest.fail("lazrs 0.9.0 or later is not installed; the floor is lazrs>=0.9.0")
+
 
 _LAZRS_CHILD = r"""
 import io, sys

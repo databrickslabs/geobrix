@@ -758,14 +758,18 @@ def test_lidar_laz_with_a_wrong_by_return_sum_is_not_read_by_it(tmp_path):
     assert [i for i, _ in _classes(recs)] == ["points=0-5999"]
 
 
-def test_lidar_las_1_4_laz_declaring_more_points_than_it_holds_reads_the_real_ones(
-    tmp_path,
-):
-    """LAS 1.4, point format 6: the extended count says 6000, the extended
-    points-by-return counts sum to 5000."""
+@pytest.mark.parametrize("point_format", [3, 6])
+def test_lidar_las_1_4_laz_declaring_more_points_than_it_holds(tmp_path, point_format):
+    """LAS 1.4: the extended count says 6000, the extended points-by-return counts
+    sum to 5000. Point format 3 (a classic format): the chunk decodes whole to
+    exactly 5000 and to no more, so its 5000 points are read and a record says the
+    header declared more. Point format 6 (a layered format, as in every COPC
+    file): the chunk is lost whole, because a layered chunk carries its own point
+    count, so a damaged chunk also ends at the count the header states and the end
+    proves nothing (8 of 40 damaged, over-declared chunks were taken for sound)."""
     import laspy
 
-    header = laspy.LasHeader(point_format=6, version="1.4")
+    header = laspy.LasHeader(point_format=point_format, version="1.4")
     header.offsets = np.array([500000.0, 4000000.0, 100.0])
     header.scales = np.array([0.01, 0.01, 0.01])
     las = laspy.LasData(header)
@@ -781,8 +785,52 @@ def test_lidar_las_1_4_laz_declaring_more_points_than_it_holds_reads_the_real_on
         fh.seek(255)
         fh.write(struct.pack("<15Q", 5000, *([0] * 14)))
     rows, recs = _read(tmp_path, path, "lidar_gbx")
+    if point_format == 3:
+        assert len(rows) == 5000
+        assert _classes(recs) == [("points=5000-5999", Q.RECORDS_NOT_READ)]
+    else:
+        assert rows == []
+        assert [i for i, _ in _classes(recs)] == ["points=0-5999"]
+
+
+@pytest.mark.parametrize("chunk_size", ["5500", "3000", "1000000"])
+def test_lidar_laz_declaring_more_points_reads_its_last_chunk_in_any_range(
+    tmp_path, chunk_size
+):
+    """The header says 6000 points, the by-return sum 5000, the file holds 5000. The
+    last chunk is one range, whatever chunkSize is: 5000 rows and one record that
+    says so. Before, chunkSize 5500 lost the chunk in two records that overlapped,
+    the second claiming 5000 points read."""
+    path = _laz(tmp_path / "a.laz")
+    _declare_points(path, 6000)
+    _set_by_return(path, (5000, 0, 0, 0, 0))
+    rows, recs = _read(tmp_path, path, "lidar_gbx", {"chunkSize": chunk_size})
     assert len(rows) == 5000
     assert _classes(recs) == [("points=5000-5999", Q.RECORDS_NOT_READ)]
+    assert "declares 6000 points" in recs[0]["error_message"]
+
+
+def test_lidar_laz_with_a_stated_count_above_the_real_one_is_lost_whole(tmp_path):
+    """By-return sum 5500 for a chunk that holds 5000: a read of 5500 fails, so
+    5500 is not where the chunk ends."""
+    path = _laz(tmp_path / "a.laz")
+    _declare_points(path, 6000)
+    _set_by_return(path, (5500, 0, 0, 0, 0))
+    rows, recs = _read(tmp_path, path, "lidar_gbx")
+    assert rows == []
+    assert [i for i, _ in _classes(recs)] == ["points=0-5999"]
+
+
+def test_lidar_laz_over_declared_count_is_the_headers_not_the_tables(tmp_path):
+    """The record names the count the header declares (10**9), not the count the
+    chunk table caps it to."""
+    path = _laz(tmp_path / "a.laz")
+    _declare_points(path, 10**9)
+    _set_by_return(path, (5000, 0, 0, 0, 0))
+    rows, recs = _read(tmp_path, path, "lidar_gbx")
+    assert len(rows) == 5000
+    held = [r for r in recs if r["record_index"] == "points=5000-49999"]
+    assert len(held) == 1 and "declares 1000000000 points" in held[0]["error_message"]
 
 
 def test_lidar_laz_declaring_a_huge_point_count_fabricates_none(tmp_path):
@@ -1006,6 +1054,124 @@ def test_lidar_all_zero_points_read_after_a_reopen_are_data(tmp_path):
     assert len(_at_offset_corner(rows)) == 3
     assert [r for r in rows if _raw_xyz(r) not in original] == []
     assert len(rows) + _recorded_points(recs) == 210_000
+
+
+def _assert_chunks_lost_whole(rows, recs, original, lost_chunks, chunk_points=50_000):
+    """No row is a point that is not in the file, and each lost chunk is one record
+    that names it and its points."""
+    assert [r for r in rows if _raw_xyz(r) not in original] == []
+    spans = [(c * chunk_points, (c + 1) * chunk_points - 1) for c in lost_chunks]
+    assert [r["record_index"] for r in recs] == [f"points={a}-{b}" for a, b in spans]
+    for r, c in zip(recs, lost_chunks):
+        assert f"LAZ chunk {c}, {chunk_points} points lost" in r["error_message"]
+
+
+@pytest.mark.parametrize("bounds", [True, False], ids=["bounds", "no_bounds"])
+@pytest.mark.parametrize("chunk_size", ["30000", "70000", "12345", "49999", "100000"])
+@pytest.mark.parametrize("at, chunk", [(0.3, 1), (0.5, 2)])
+def test_lidar_garbled_laz_chunk_is_lost_whole_for_any_chunk_size(
+    tmp_path, at, chunk, chunk_size, bounds
+):
+    """chunkSize that is not a multiple of the LAZ chunk size (50,000 points): a
+    range ending inside a damaged chunk would succeed, as lazrs 0.9.0 raises only
+    where the decoder reaches the end of the chunk, and emit the garbage up to
+    there. The ranges of a LAZ file end on LAZ chunk boundaries, so each is whole
+    chunks and a damaged chunk fails whole."""
+    path, original = _garbled_laz(tmp_path, at)
+    options = {"dimensions": "x,y,z", "chunkSize": chunk_size}
+    if not bounds:
+        options.update(_NO_BOUNDS)
+    rows, recs = _read(tmp_path, path, "lidar_gbx", options)
+    assert len(rows) == 160_000
+    _assert_chunks_lost_whole(rows, recs, original, [chunk])
+
+
+def _garbled_variable_laz(tmp_path, chunk, sizes, nbytes=64):
+    """A variable-chunk LAZ (COPC-like) with ``nbytes`` garbled in the middle of
+    chunk ``chunk``; returns its path and the raw X/Y/Z of its points before."""
+    import laspy
+
+    path = str(_variable_chunk_laz(tmp_path / "v.laz", sizes))
+    original = set()
+    las = laspy.read(path)
+    original = set(zip(las.X.tolist(), las.Y.tolist(), las.Z.tolist()))
+    entries = _chunk_entries(path)
+    begin = _start_of_points(path) + 8 + sum(n for _, n in entries[:chunk])
+    _garble(path, begin + entries[chunk][1] // 2, nbytes)
+    return path, original
+
+
+@pytest.mark.parametrize("bounds", [True, False], ids=["bounds", "no_bounds"])
+@pytest.mark.parametrize("chunk_size", ["1000000", "50000", "30000", "7000"])
+@pytest.mark.parametrize("chunk", [1, 3])
+def test_lidar_garbled_variable_chunk_laz_loses_the_chunk_whole(
+    tmp_path, chunk, chunk_size, bounds
+):
+    """Chunks of 10,000, 25,000, 7,000, 40,000 and 38,000 points, as in a COPC
+    file: the chunk boundaries fall on no multiple of chunkSize. The damaged chunk
+    is lost whole, as one record naming it, and every row is in the file."""
+    sizes = (10_000, 25_000, 7_000, 40_000, 38_000)
+    path, original = _garbled_variable_laz(tmp_path, chunk, sizes)
+    options = {"dimensions": "x,y,z", "chunkSize": chunk_size}
+    if not bounds:
+        options.update(_NO_BOUNDS)
+    rows, recs = _read(tmp_path, path, "lidar_gbx", options)
+    first = sum(sizes[:chunk])
+    assert [r for r in rows if _raw_xyz(r) not in original] == []
+    assert len(rows) == sum(sizes) - sizes[chunk]
+    assert [r["record_index"] for r in recs] == [
+        f"points={first}-{first + sizes[chunk] - 1}"
+    ]
+    assert f"LAZ chunk {chunk}, {sizes[chunk]} points lost" in recs[0]["error_message"]
+
+
+def test_lidar_adjacent_lost_laz_chunks_are_one_record_naming_all_of_them(tmp_path):
+    """Chunks 1 and 2 of five are damaged: one record, chunks 1 to 2 and their
+    100,000 points."""
+    path, original = _garbled_laz(tmp_path, 0.3)
+    _garble(path, int(os.path.getsize(path) * 0.5), 64)
+    rows, recs = _read(tmp_path, path, "lidar_gbx", {"dimensions": "x,y,z"})
+    assert [r for r in rows if _raw_xyz(r) not in original] == []
+    assert [r["record_index"] for r in recs] == ["points=50000-149999"]
+    assert "LAZ chunk 1 to 2, 100000 points lost" in recs[0]["error_message"]
+
+
+def test_lidar_give_up_record_names_the_chunks_it_covers(tmp_path):
+    """Three lost chunks in a row end the read (250,000 points in a row that could
+    not be read is the bound, and a file of five chunks reaches it with chunkSize
+    49,999 ranges of one chunk); the one record still names every chunk and the
+    points of the whole range."""
+    path, original = _garbled_laz(tmp_path, 0.3)
+    for at in (0.5, 0.7, 0.9):
+        _garble(path, int(os.path.getsize(path) * at), 64)
+    rows, recs = _read(tmp_path, path, "lidar_gbx", {"dimensions": "x,y,z"})
+    assert [r for r in rows if _raw_xyz(r) not in original] == []
+    for r in recs:
+        first, last = (int(v) for v in r["record_index"][len("points=") :].split("-"))
+        assert f"{last - first + 1} points lost" in r["error_message"]
+
+
+def test_lidar_reader_ranges_end_on_laz_chunk_boundaries(tmp_path):
+    """A batch is whole LAZ chunks: chunkSize is rounded down to a chunk boundary,
+    and is at least one chunk. So a batch holds at most max(chunkSize, the biggest
+    LAZ chunk) points."""
+    path = _laz(tmp_path / "a.laz", 210_000)
+
+    def sizes(chunk_size):
+        bad = Q.BadRecords(str(tmp_path / f"bad{chunk_size}"))
+        options = {"dimensions": "x", "chunkSize": chunk_size}
+        expected = P.path_schema("lidar_gbx", options, path)
+        batches = P.iter_path_batches(
+            path, MTIME_US, "lidar_gbx", options, expected, True, bad
+        )
+        out = [len(b) for b in batches]
+        bad.close()
+        return out
+
+    assert sizes("12345") == [50_000] * 4 + [10_000]  # one chunk is the least
+    assert sizes("70000") == [50_000, 50_000, 50_000, 60_000]
+    assert sizes("120000") == [100_000, 110_000]
+    assert sizes("1000000") == [210_000]
 
 
 # --- LAZ chunk table ------------------------------------------------------------------

@@ -77,10 +77,10 @@ dependencies = [
     # Entity-hardened XML parsing for external-origin GDAL .vrt mosaic indexes (the stdlib
     # parser is open to XXE / billion-laughs on an untrusted .vrt).
     "defusedxml>=0.7",
-    # LiDAR point clouds (lidar_gbx; lazrs is the pure-Rust LAZ backend). lazrs 0.8.2 returns
-    # an error where 0.8.0 / 0.8.1 printed a Rust panic on a short LAZ file.
+    # LiDAR point clouds (lidar_gbx; lazrs is the pure-Rust LAZ backend). lazrs 0.9.0 returns
+    # an error where 0.8.x overflowed the stack on LAZ whose GPS-time data is damaged.
     "laspy>=2.7",
-    "lazrs>=0.8.2",
+    "lazrs>=0.9.0",
     # Camera / GPS EXIF from drone imagery (exif_gbx), pure Python.
     "exifread>=3.0",
 ]

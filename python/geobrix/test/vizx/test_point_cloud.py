@@ -116,16 +116,14 @@ def test_load_point_cloud_refuses_a_laz_with_a_bad_chunk_table(tmp_path, monkeyp
         load_point_cloud(str(p))
 
 
-def test_load_point_cloud_refuses_a_laz_with_a_run_of_ff(tmp_path, monkeypatch):
-    """Compressed points holding a run of 0xFF bytes (a failed copy) overflow the
-    decoder's stack and end the process: a ValueError naming the file, raised
-    before laspy decodes."""
+def _laz_with_a_run_of_ff(tmp_path):
+    """A LAZ file (a format with GPS time) whose first chunk is its first point
+    record and 4 KiB of 0xFF, with a chunk table that is sound."""
     import io
     import struct
 
     laspy = pytest.importorskip("laspy")
     lazrs = pytest.importorskip("lazrs")
-    from databricks.labs.gbx.vizx._pointcloud import load_point_cloud
 
     df = _synthetic_xyz(150)
     las = laspy.LasData(laspy.LasHeader(point_format=3))  # a format with GPS time
@@ -146,6 +144,19 @@ def test_load_point_cloud_refuses_a_laz_with_a_run_of_ff(tmp_path, monkeypatch):
     p.write_bytes(
         raw[:start] + struct.pack("<q", start + 8 + len(body)) + body + table.getvalue()
     )
+    return p
+
+
+def test_load_point_cloud_refuses_a_laz_with_a_run_of_ff(tmp_path, monkeypatch):
+    """With a lazrs before 0.9.0, compressed points holding a run of 0xFF bytes (a
+    failed copy) overflow the decoder's stack and end the process: a ValueError
+    naming the file, raised before laspy decodes."""
+    from databricks.labs.gbx.ds import lidar
+    from databricks.labs.gbx.vizx._pointcloud import load_point_cloud
+
+    laspy = pytest.importorskip("laspy")
+    p = _laz_with_a_run_of_ff(tmp_path)
+    monkeypatch.setattr(lidar, "_lazrs_bounds_gps_recursion", lambda: False)
 
     def decoder_reached(*a, **k):
         raise AssertionError("laspy decoded a file with a run of 0xFF bytes")
@@ -153,3 +164,17 @@ def test_load_point_cloud_refuses_a_laz_with_a_run_of_ff(tmp_path, monkeypatch):
     monkeypatch.setattr(laspy, "read", decoder_reached)
     with pytest.raises(ValueError, match=r"ff\.laz.*a run of 0xFF bytes"):
         load_point_cloud(str(p))
+
+
+def test_load_point_cloud_with_lazrs_0_9_gets_the_decoders_error(tmp_path):
+    """lazrs 0.9.0 raises on the run of 0xFF, so the file is not refused up front
+    and the read ends in the decoder's own Python error, with the process alive."""
+    from databricks.labs.gbx.ds import lidar
+    from databricks.labs.gbx.vizx._pointcloud import load_point_cloud
+
+    if not lidar._lazrs_bounds_gps_recursion():
+        pytest.skip("lazrs 0.9.0 or later is not installed")
+    p = _laz_with_a_run_of_ff(tmp_path)
+    with pytest.raises(Exception) as err:
+        load_point_cloud(str(p))
+    assert "Lazrs" in type(err.value).__name__

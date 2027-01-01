@@ -1,16 +1,21 @@
-"""LAZ point data with a dense run of 0xFF bytes is set aside before it is decoded.
+"""LAZ point data with a dense run of 0xFF bytes is set aside before it is decoded,
+for a lazrs that would crash on it.
 
-The GPS-time decompressor of the native LAZ decoder (lazrs, the ``laz`` crate)
-recurses without a depth limit, and 0xFF bytes keep it recursing: the stack
+The GPS-time decompressor of the native LAZ decoder (lazrs before 0.9.0, the ``laz``
+crate) recurses without a depth limit, and 0xFF bytes keep it recursing: the stack
 overflows, a SIGSEGV that no ``except`` can catch, and the whole Python worker
 dies. Only point formats with GPS time (1, 3-10) are affected. The chunk table
 check (see ``test_quarantine.py``) cannot see this: the damage is inside a chunk.
 
 ``lidar_gbx`` therefore scans the compressed points of the chunks a read needs
 for 256-byte blocks that are at least half 0xFF, before any decoder exists, and
-sets the file aside as unreadable. Every read that could crash runs in a CHILD
-process here, so a regression fails the test (the child's signal) instead of
-taking pytest down.
+sets the file aside as unreadable. lazrs 0.9.0 raises on such a run instead, so
+the scan runs only for an older lazrs (and for laszip, which still overflows).
+Most tests here force the older lazrs (``_old_lazrs``), which keeps the scan
+covered; ``test_lazrs_damaged_gps_time.py`` shows what lazrs 0.9.0 does with the
+same bytes, and the last tests here read them through the reader with no scan.
+Every read runs in a CHILD process, so a regression fails the test (the child's
+signal) instead of taking pytest down.
 """
 
 import io
@@ -30,6 +35,25 @@ VERDICT = (
     "the decoder would crash on it"
 )
 _BLOCK = 256
+
+
+@pytest.fixture(autouse=True)
+def _old_lazrs(request, monkeypatch):
+    """The scan runs for a lazrs before 0.9.0. A test that asks for ``real_lazrs``
+    keeps the installed lazrs, which is 0.9.0 or later."""
+    if not {"real_lazrs", "unpatched_lazrs"} & set(request.fixturenames):
+        monkeypatch.setattr(L, "_lazrs_bounds_gps_recursion", lambda: False)
+        monkeypatch.setenv("GBX_TEST_OLD_LAZRS", "1")
+
+
+@pytest.fixture
+def real_lazrs():
+    assert L._lazrs_bounds_gps_recursion(), "lazrs 0.9.0 or later is not installed"
+
+
+@pytest.fixture
+def unpatched_lazrs():
+    """Leaves the version check as it is, for a test of the check itself."""
 
 
 # --- fixtures ------------------------------------------------------------------
@@ -113,11 +137,13 @@ def _minimal_repro(path, point_format=1, ff_bytes=1286, n=100):
 # --- the child -----------------------------------------------------------------
 
 _CHILD = r"""
-import json, sys, warnings
-from databricks.labs.gbx.ds import _quarantine as Q, paths as P
+import json, os, sys, warnings
+from databricks.labs.gbx.ds import _quarantine as Q, lidar as L, paths as P
 from databricks.labs.gbx.ds.lidar import LidarGbxReader
 
 path, scratch, plain = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
+if os.environ.get("GBX_TEST_OLD_LAZRS"):  # read as a lazrs before 0.9.0 is read
+    L._lazrs_bounds_gps_recursion = lambda: False
 try:
     if plain:  # no bad-record hook: the plain reader
         with warnings.catch_warnings(record=True) as caught:
@@ -204,7 +230,7 @@ def _verdict(path):
 @pytest.mark.parametrize("plain", [False, True], ids=["on_error", "plain"])
 def test_the_minimal_crashing_file_is_set_aside_not_a_dead_process(tmp_path, plain):
     """1,663 bytes: the header, one point record, 1,286 bytes of 0xFF. It ends
-    the decoder's process (SIGSEGV / SIGBUS) on every release of lazrs."""
+    the decoder's process (SIGSEGV / SIGBUS) on every lazrs before 0.9.0."""
     path = _minimal_repro(str(tmp_path / "min.laz"))
     assert os.path.getsize(path) == 1663
     _is_set_aside(*_read_in_child(tmp_path, path, plain), plain)
@@ -218,7 +244,7 @@ def test_a_4_kib_run_of_ff_in_the_points_is_set_aside_not_a_dead_process(
     tmp_path, point_format, version, plain
 ):
     """4 KiB of 0xFF where the first chunk's compressed points start: the
-    decoder's stack overflows (formats 4 and 5, LAS 1.3 with waveform packets,
+    stack of a lazrs before 0.9.0 overflows (formats 4 and 5, LAS 1.3 with waveform packets,
     carry GPS time too and die the same way). The file is set aside, whole,
     with no row read."""
     path = _make_laz(tmp_path / "a.laz", point_format, version=version)
@@ -397,3 +423,87 @@ def test_a_laszip_only_install_scans_for_the_run_of_0xff(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="run of 0xFF"):
         L.check_laz(bad, "bad.laz")
     L.check_laz(good, "ok.laz")
+
+
+# --- lazrs 0.9.0 raises on the same bytes: no scan, the decoder's own error --------
+
+
+def test_the_scan_does_not_run_for_lazrs_0_9(tmp_path, monkeypatch, real_lazrs):
+    """lazrs 0.9.0 raises on a run of 0xFF, so the file is not set aside and its
+    compressed points are not read a second time."""
+
+    def scanned(*args, **kwargs):
+        raise AssertionError("the scan for 0xFF ran")
+
+    monkeypatch.setattr(L, "_dense_ff_in", scanned)
+    path = _make_laz(tmp_path / "a.laz", 3, 210_000)
+    _overwrite(path, 3, 20_000, b"\xff" * 4096)
+    assert not isinstance(_verdict(path), str)
+    L.check_laz(path, "a.laz")
+
+
+def test_lazrs_0_9_reads_the_chunks_that_decode_when_one_has_a_run_of_ff(
+    tmp_path, real_lazrs
+):
+    """4 KiB of 0xFF at the start of the first of five chunks: a live process
+    reads the other four and records the lost one with the decoder's error."""
+    path = _make_laz(tmp_path / "a.laz", 3, 210_000)
+    _overwrite(path, 0, 0, b"\xff" * 4096)
+    rows, found = _read_in_child(tmp_path, path, plain=False)
+    assert rows == 160_000
+    assert [(f["record_index"], f["error_class"]) for f in found] == [
+        ("points=0-49999", "lazrs.LazrsError")
+    ]
+    assert VERDICT not in json.dumps(found, default=str)
+
+
+def test_lazrs_0_9_without_a_hook_fails_the_read_with_the_decoders_error(
+    tmp_path, real_lazrs
+):
+    """No bad-record hook: the read raises the decoder's error in a live process
+    (lazrs 0.8.2 ended the process)."""
+    path = _make_laz(tmp_path / "a.laz", 3, 210_000)
+    _overwrite(path, 0, 0, b"\xff" * 4096)
+    rows, found = _read_in_child(tmp_path, path, plain=True)
+    assert rows is None and len(found) == 1 and found[0].startswith("LazrsError")
+
+
+@pytest.mark.parametrize(
+    "version,bounded",
+    [
+        ("0.8.2", False),
+        ("0.8.99", False),
+        ("0.9.0", True),
+        ("0.9.1", True),
+        ("0.10.0", True),
+        ("1.0", True),
+        ("0.9", True),
+        ("0.8", False),
+        ("not-a-version", False),
+    ],
+)
+def test_the_lazrs_version_that_bounds_the_recursion(
+    monkeypatch, version, bounded, unpatched_lazrs
+):
+    from importlib import metadata
+
+    monkeypatch.setattr(metadata, "version", lambda name: version)
+    L._lazrs_bounds_gps_recursion.cache_clear()
+    try:
+        assert L._lazrs_bounds_gps_recursion() is bounded
+    finally:
+        L._lazrs_bounds_gps_recursion.cache_clear()
+
+
+def test_an_unknown_lazrs_version_keeps_the_scan(monkeypatch, unpatched_lazrs):
+    from importlib import metadata
+
+    def missing(name):
+        raise metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(metadata, "version", missing)
+    L._lazrs_bounds_gps_recursion.cache_clear()
+    try:
+        assert L._lazrs_bounds_gps_recursion() is False
+    finally:
+        L._lazrs_bounds_gps_recursion.cache_clear()

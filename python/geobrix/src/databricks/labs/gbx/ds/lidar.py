@@ -7,8 +7,11 @@ Serverless-safe: session-free partitions()/read(); one InputPartition per file.
 Uses no forbidden Spark internal APIs — safe on Spark Connect / Serverless.
 """
 
+import bisect
+import functools
 import io
 import os
+import re
 import struct
 import warnings
 from typing import (
@@ -272,7 +275,7 @@ class LidarGbxReader(DataSourceReader):
 
         with opener as reader:
             if hook is None:
-                for chunk in reader.chunk_iterator(self.chunk_size):
+                for chunk in _plain_chunks(reader, table, self.chunk_size):
                     batch = _emit(chunk, 0)
                     if batch is not None:
                         yield batch
@@ -281,7 +284,7 @@ class LidarGbxReader(DataSourceReader):
                 bounds = _header_bounds(reader.header)
             limit = _readable_points(reader.header, local, st.st_size, hook, table)
             yield from _checked_chunks(
-                laspy, local, reader, limit, self.chunk_size, _emit, hook
+                laspy, local, reader, limit, self.chunk_size, _emit, hook, table
             )
 
     def _skip(self, local: str, message: str) -> None:
@@ -395,8 +398,8 @@ class LidarGbxReader(DataSourceReader):
             )
 
 
-# Points re-read at a time to narrow down a chunk that failed (a LAZ chunk is
-# then lost from where it stops decoding to its end, and nothing else).
+# Points re-read at a time to narrow down a range that failed in a file with no
+# LAZ chunk table (LAS, or laszip). A LAZ file with a table loses a chunk whole.
 _SALVAGE_POINTS = 1000
 # Unread points in a row after which the rest of a file is given up (a decoder
 # that fails on everything, a garbled huge point count): at least three chunks,
@@ -432,6 +435,27 @@ _DENSE_FF_PROBLEM = (
     "compressed point data looks damaged (a run of 0xFF bytes); "
     "the decoder would crash on it"
 )
+# lazrs 0.9.0 (the laz crate 0.14) caps the GPS-time decompressor's recursion and
+# raises a LazrsError on a stream that would overflow the stack (laz-rs-python#45).
+_LAZRS_BOUNDED_FROM = (0, 9, 0)
+
+
+@functools.lru_cache(maxsize=1)
+def _lazrs_bounds_gps_recursion() -> bool:
+    """True when the installed lazrs raises on damaged GPS-time data (0.9.0 and
+    later) instead of overflowing the stack, so the scan for 0xFF runs (see
+    :func:`_dense_ff_in`) is not needed for it. False for an older lazrs, and
+    when the version cannot be read."""
+    from importlib import metadata
+
+    try:
+        numbers = [
+            int(re.match(r"\d+", p).group())
+            for p in metadata.version("lazrs").split(".")[:3]
+        ]
+        return tuple(numbers + [0] * (3 - len(numbers))) >= _LAZRS_BOUNDED_FROM
+    except Exception:  # noqa: BLE001 - not installed, or a version that is no number
+        return False
 
 
 class _ChunkTable(NamedTuple):
@@ -635,10 +659,12 @@ def _dense_ff_in(f, start: int, needed: list, item: int) -> bool:
     the chunks a read decodes) hold a 256-byte block that is at least half 0xFF.
 
     The GPS-time decompressor of the native LAZ decoder (the ``laz`` crate, in
-    lazrs) calls itself once for every "switch to another sequence" symbol with no
-    depth limit, and 0xFF bytes make the arithmetic decoder return that symbol
-    for ever: the stack overflows, which no ``except`` catches. Erased flash or a
-    failed copy leaves such runs. The chunks lie one after another from
+    lazrs before 0.9.0, and laszip) calls itself once for every "switch to another
+    sequence" symbol with no depth limit, and 0xFF bytes make the arithmetic
+    decoder return that symbol for ever: the stack overflows, which no ``except``
+    catches. Erased flash or a failed copy leaves such runs. lazrs 0.9.0 stops the
+    recursion and raises, so this scan runs only for an older lazrs and for laszip
+    (see :func:`_lazrs_bounds_gps_recursion`). The chunks lie one after another from
     ``start + 8``; the first record of each (``item`` bytes) is stored
     uncompressed and never reaches the decoder, so it is not counted. ``f`` is
     read in pieces of ``_FF_SCAN_BYTES``, in order. Measured on a 250 MB file
@@ -705,9 +731,14 @@ def _chunk_table_in(h, record: _LaszipRecord, f, size: int) -> Union[str, _Chunk
     if not entries:
         return "the chunk table cannot be found"
     problem = _chunk_sizes_problem(entries, points, item, size - (start + 8))
-    if problem is None and "gps_time" in h.point_format.dimension_names:
+    if (
+        problem is None
+        and "gps_time" in h.point_format.dimension_names
+        and not _lazrs_bounds_gps_recursion()
+    ):
         # Only a format with GPS time can overflow the decoder's stack on a run of
-        # 0xFF (formats 0 and 2 decode it into garbage or an error).
+        # 0xFF (formats 0 and 2 decode it into garbage or an error). lazrs 0.9.0
+        # raises instead, and the read then keeps the chunks that decode.
         if _dense_ff_in(handle, start, _needed_chunks(entries, points), item):
             problem = _DENSE_FF_PROBLEM
     return (
@@ -788,14 +819,15 @@ def _read_chunk_table(h, local: str, size: int) -> Union[str, _ChunkTable, None]
     file, against the point count of the header and against what a chunk can be.
     Whatever else is wrong with the table (sizes that do not add up, a chunk that
     does not decode) is left to the decoder and the salvage that follows: it
-    raises. A point format with GPS time also has the compressed points of the
-    chunks the read needs scanned for dense runs of 0xFF, which overflow the
-    decoder's stack (see :func:`_dense_ff_in`); other damage inside the points
-    reaches the decoder. Cost: a second open of the file (retried like the
-    first), three small reads, lazrs's own reads of the table through that
-    handle (a few seeks and 8 KiB reads; more reads for a table of thousands of
-    chunks), and for a format with GPS time one more sequential read of the
-    compressed points."""
+    raises. With a lazrs before 0.9.0, a point format with GPS time also has the
+    compressed points of the chunks the read needs scanned for dense runs of
+    0xFF, which overflow the decoder's stack (see :func:`_dense_ff_in`); lazrs
+    0.9.0 raises on such a run, so the chunk is lost and the others are kept. Other
+    damage inside the points reaches the decoder. Cost: a second open of the file
+    (retried like the first), three small reads, lazrs's own reads of the table
+    through that handle (a few seeks and 8 KiB reads; more reads for a table of
+    thousands of chunks), and, for a format with GPS time under an older lazrs, one
+    more sequential read of the compressed points."""
     record = _laszip_record(h)
     if record is None and not _laszip_decodes(h):
         return None
@@ -816,8 +848,8 @@ def check_laz(source, name: str) -> None:
 
     What is checked depends on the decoder laspy will pick. With lazrs: a LASzip
     record that cannot be decoded, a chunk table that is implausible, or (a point
-    format with GPS time) compressed points with a dense run of 0xFF bytes (see
-    :func:`_read_chunk_table`). With laszip and no lazrs: the chunk count, and
+    format with GPS time, lazrs before 0.9.0) compressed points with a dense run
+    of 0xFF bytes (see :func:`_read_chunk_table`). With laszip and no lazrs: the chunk count, and
     that run of 0xFF bytes for a point format with GPS time. Anything else passes: an
     uncompressed file, a LAZ file under any other decoder, and a LAZ file whose
     table and points are sound as far as these checks go (other damage can still
@@ -950,7 +982,7 @@ def _readable_points(
                 return max(0, most)
             return total
         # lazrs gives ``chunk_size`` points for every entry of a fixed-size table,
-        # the partial last chunk's too (verified on lazrs 0.8.2: a 5,000-point file
+        # the partial last chunk's too (verified on lazrs 0.8.2 and 0.9.0: a 5,000-point file
         # has the entry (50000, ...), 120,000 points have (50000, ...) x 3), so
         # entries x chunk_size is an upper bound, never fewer than the points held.
         # A variable-size table counts the points of each chunk.
@@ -1126,11 +1158,21 @@ class _Cursor:
             self._owned = None
 
 
-def _lost(hook, first, end, exc) -> None:
+def _lost(hook, first, end, exc, chunks=None) -> None:
+    """A bad record for points ``[first, end)``. ``chunks`` (first and last LAZ
+    chunk index, or None) is named in the message with the points lost."""
+    where = ""
+    if chunks is not None:
+        a, b = chunks
+        where = (
+            f" (LAZ chunk {a}"
+            + (f" to {b}" if b != a else "")
+            + f", {end - first} points lost)"
+        )
     hook(
         f"points={first}-{end - 1}",
         _quarantine.error_class(exc),
-        f"points {first} to {end - 1} could not be decoded: "
+        f"points {first} to {end - 1}{where} could not be decoded: "
         + _quarantine.describe(exc),
     )
 
@@ -1140,13 +1182,24 @@ class _Losses:
 
     def __init__(self, hook):
         self.hook, self.first, self.end, self.exc = hook, None, None, None
+        self.chunks = None  # (first, last) LAZ chunk index of the record, or None
 
-    def add(self, first: int, end: int, exc) -> None:
+    def add(self, first: int, end: int, exc, chunks=None) -> None:
+        """Lose ``[first, end)``. ``chunks`` is the (first, last) LAZ chunk index the
+        range holds, or None (no chunk table). A range merged into a record keeps
+        every chunk name; one with no names makes the record name none."""
         if self.end == first:
             self.end = end
+            if self.chunks is not None and chunks is not None:
+                self.chunks = (
+                    min(self.chunks[0], chunks[0]),
+                    max(self.chunks[1], chunks[1]),
+                )
+            else:
+                self.chunks = None
             return
         self.flush()
-        self.first, self.end, self.exc = first, end, exc
+        self.first, self.end, self.exc, self.chunks = first, end, exc, chunks
 
     def unread_before(self, at: int) -> int:
         """Points not read in a row up to ``at`` (0 when ``at`` was read)."""
@@ -1154,8 +1207,8 @@ class _Losses:
 
     def flush(self) -> None:
         if self.first is not None:
-            _lost(self.hook, self.first, self.end, self.exc)
-        self.first = self.end = None
+            _lost(self.hook, self.first, self.end, self.exc, self.chunks)
+        self.first = self.end = self.chunks = None
 
 
 def _raise_if_environment(exc: BaseException) -> None:
@@ -1211,10 +1264,158 @@ def _next_readable(cur, at: int, end: int) -> int:
     return at + hi * step
 
 
-def _narrow(cur, start: int, end: int, emit, lost):
-    """Re-read the failed chunk ``[start, end)`` in pieces: the points that
+def _laz_spans(table, limit: int):
+    """``[(first, end, index), ...]``: the points of each LAZ chunk of ``table``
+    below ``limit``, or None when there is no table (a LAS file, or laszip)."""
+    if table is None:
+        return None
+    spans, at = [], 0
+    for i, (points, _) in enumerate(table.entries):
+        n = table.chunk_size if table.chunk_size is not None else int(points)
+        if n <= 0:
+            continue
+        if at >= limit:
+            break
+        spans.append((at, min(at + n, limit), i))
+        at += n
+    return spans
+
+
+def _stated_point_counts(local: str) -> list:
+    """The point counts a LAS header states in its own fields: the legacy count, the
+    sum of the legacy points-by-return counts and, from LAS 1.4, the extended count
+    and the sum of the extended points-by-return counts. laspy reads the count of
+    its version (the legacy one up to LAS 1.3, the extended one from 1.4), so the
+    caller keeps the ones below it. Zeros (a field a writer leaves empty) are left
+    out; an unreadable header gives []."""
+    try:
+        f = _listing._retry_transient(lambda: open(local, "rb"))
+        with f:
+            raw = f.read(375)
+        if len(raw) < 227 or raw[:4] != b"LASF":
+            return []
+        counts = [
+            struct.unpack_from("<I", raw, 107)[0],
+            sum(struct.unpack_from("<5I", raw, 111)),
+        ]
+        if raw[25] >= 4 and len(raw) >= 375:
+            counts.append(struct.unpack_from("<Q", raw, 247)[0])
+            counts.append(sum(struct.unpack_from("<15Q", raw, 255)))
+        return [c for c in counts if c > 0]
+    except _quarantine.PASS_THROUGH:
+        raise
+    except Exception:  # noqa: BLE001 - only a hint; the chunk is lost without it
+        return []
+
+
+_HEADER_COUNT_PROBLEM = (
+    "the header declares {declared} points, but the last chunk of the file holds "
+    "{held} (a count the header states in another field); {held} were read"
+)
+
+
+def _last_chunk_by_stated_count(cur, first, stop, stated):
+    """The points of the last LAZ chunk ``[first, stop)`` when its whole read
+    failed because the header declares more points than the chunk holds, or None.
+
+    Another field of the header (the extended count, a by-return sum) states a
+    count ``c`` below the declared one. The chunk is taken to hold ``c`` points only
+    when a whole read of exactly ``c`` points succeeds and a whole read of one more
+    fails: the chunk then ends where that field says. A count found by trying
+    sizes proves nothing, as a damaged chunk can decode to garbage without an
+    error. Tried from the largest; returns ``(points, c)``."""
+    for c in sorted({c for c in stated if first < c < stop}, reverse=True):
+        points, _ = _try(cur, first, c - first)
+        if points is None:
+            continue
+        more, _ = _try(cur, first, c - first + 1)
+        if more is None:
+            return points, c
+    return None
+
+
+def _narrow_laz(
+    cur, start: int, end: int, emit, lost, spans, stated=None, hook=None, declared=0
+):
+    """Re-read the failed range ``[start, end)`` of a LAZ file one LAZ chunk at a
+    time. A chunk is decoded whole, from its first point, and its points are kept
+    only when that read succeeds. Otherwise the part of it in the range is lost,
+    as a unit, and the record names the chunk and the points lost.
+
+    Where damage starts is not known: after a seek lazrs 0.9.0 decodes a damaged
+    chunk without an error up to the damage and returns garbage after it, so a
+    read of a piece of a chunk proves nothing about the points around it. This
+    holds for the last chunk too. A header that declares more points than the file
+    holds, with every byte of the chunk present, fails its whole read the same way
+    as a damaged chunk. Only when another field of the header states the real
+    count, and the chunk decodes whole to exactly that count and to no more
+    (:func:`_last_chunk_by_stated_count`), are its points kept; the rest is a
+    record of the mismatch. That holds for point formats 0 to 5 only (``stated``
+    is None for the others). Otherwise they are lost. The range holds whole
+    chunks (:func:`_range_end`), so the last chunk is never split across two
+    ranges. Returns True when any point was read."""
+    kept = False
+    last = spans[-1][2] if spans else None
+    for first, stop, index in spans:
+        a, b = max(start, first), min(end, stop)
+        if a >= b:
+            continue
+        points, err = _try(cur, first, stop - first)
+        if points is None and index == last and b == stop and stated is not None:
+            found = _last_chunk_by_stated_count(cur, first, stop, stated())
+            if found is not None:
+                points, held = found
+                kept = True
+                batch = emit(points if a == first else points[a - first :], a)
+                if batch is not None:
+                    yield batch
+                if hook is not None:
+                    hook(
+                        f"points={held}-{stop - 1}",
+                        _quarantine.RECORDS_NOT_READ,
+                        _HEADER_COUNT_PROBLEM.format(
+                            declared=declared or stop, held=held
+                        ),
+                    )
+                continue
+        if points is None:
+            lost.add(a, b, err, (index, index))
+            continue
+        kept = True
+        whole = (a, b) == (first, stop)
+        batch = emit(points if whole else points[a - first : b - first], a)
+        if batch is not None:
+            yield batch
+    return kept
+
+
+def _narrow(
+    cur,
+    start: int,
+    end: int,
+    emit,
+    lost,
+    spans=None,
+    stated=None,
+    hook=None,
+    declared=0,
+):
+    """Re-read the failed chunk ``[start, end)``: a LAZ file (``spans``) one LAZ
+    chunk at a time (:func:`_narrow_laz`), any other file in pieces
+    (:func:`_narrow_pieces`). Returns True when any point was read."""
+    if spans is not None:
+        return (
+            yield from _narrow_laz(
+                cur, start, end, emit, lost, spans, stated, hook, declared
+            )
+        )
+    return (yield from _narrow_pieces(cur, start, end, emit, lost))
+
+
+def _narrow_pieces(cur, start: int, end: int, emit, lost, chunks=None):
+    """Re-read the failed range ``[start, end)`` in pieces: the points that
     decode are kept; a stretch that does not is skipped to where reading works
-    again and is a loss; the rest of the chunk is then tried in one read.
+    again and is a loss; the rest of the range is then tried in one read.
     Returns True when any point was read."""
     s, kept = start, False
     while s < end:
@@ -1222,11 +1423,11 @@ def _narrow(cur, start: int, end: int, emit, lost):
         points, err = _try(cur, s, m)
         if points is None:
             nxt = _next_readable(cur, s, end)
-            lost.add(s, nxt, err)
+            lost.add(s, nxt, err, chunks)
             s = nxt
             if s >= end:
                 break
-            points, _ = _try(cur, s, end - s)  # the rest of the chunk at once
+            points, _ = _try(cur, s, end - s)  # the rest of the range at once
             if points is None:
                 continue
             m = end - s
@@ -1238,33 +1439,105 @@ def _narrow(cur, start: int, end: int, emit, lost):
     return kept
 
 
-def _checked_chunks(laspy, local, reader, limit, chunk_size, emit, hook):
-    """Read points ``[0, limit)`` chunk by chunk. A chunk that fails (a LAZ
-    decode error, a Rust panic included) is re-read in pieces of
-    :data:`_SALVAGE_POINTS` to keep every point that decodes (see
-    :func:`_narrow`); points that do not are bad records
-    (``points=<first>-<last>``, contiguous ones merged). After
+def _plan_ranges(limit: int, chunk_size: int, spans):
+    """The read ranges ``(start, end)`` that cover ``[0, limit)``, each about
+    ``chunk_size`` points, one at a time (a generator: a file with no chunk table
+    and a huge point count holds no plan in memory). With a LAZ chunk table (``spans``)
+    a range is cut back to the last LAZ chunk boundary at or below ``chunk_size``
+    points on, and holds at least one chunk. lazrs 0.9.0 raises on a damaged chunk
+    only where the decoder reaches its end, so a range that ended inside one would
+    succeed and return garbage. A range of whole chunks fails whole. A range
+    therefore holds at most ``max(chunk_size, the points of the biggest LAZ chunk)``
+    points. The list of chunk ends is built once, and searched by bisection, so
+    planning costs O(ranges x log chunks)."""
+    stops = [stop for _, stop, _ in spans] if spans else None
+    start = 0
+    while start < limit:
+        end = min(start + chunk_size, limit)
+        if stops is not None and end < limit:
+            k = bisect.bisect_right(stops, end) - 1
+            end = (
+                stops[k]
+                if k >= 0 and stops[k] > start
+                else stops[bisect.bisect_right(stops, start)]
+            )
+        yield start, end
+        start = end
+
+
+def _chunk_names(spans, first: int, end: int):
+    """The (first, last) LAZ chunk index that hold ``[first, end)``, or None."""
+    if spans is None:
+        return None
+    held = [i for a, b, i in spans if a < end and b > first]
+    return (held[0], held[-1]) if held else None
+
+
+def _plain_chunks(reader, table, chunk_size: int):
+    """The points of a file read with no bad-record hook, in ranges. A LAZ file with
+    a chunk table is read in the ranges of :func:`_plan_ranges`, whole LAZ chunks,
+    and the first range that fails raises before any of its rows is yielded. A
+    range that ended inside a damaged chunk would succeed, and an action that stops
+    early (``limit``, ``take``, ``show``) would return its garbage with no error.
+    The rows of the sound chunks before the damage are yielded first. Any other
+    file is read ``chunk_size`` points at a time (laspy's ``chunk_iterator``)."""
+    total = int(reader.header.point_count)
+    spans = _laz_spans(table, total) if reader.header.are_points_compressed else None
+    if spans is None:
+        yield from reader.chunk_iterator(chunk_size)
+        return
+    covered = spans[-1][1] if spans else 0
+    for start, end in _plan_ranges(covered, chunk_size, spans):
+        points = reader.read_points(end - start)
+        if len(points) != end - start:
+            raise ValueError(f"read {len(points)} of {end - start} points")
+        yield points
+    if total > covered:
+        raise ValueError(
+            f"the header declares {total} points, more than the {covered} "
+            "its chunk table holds"
+        )
+
+
+def _checked_chunks(laspy, local, reader, limit, chunk_size, emit, hook, table=None):
+    """Read points ``[0, limit)`` in ranges of about ``chunk_size`` points. A
+    LAZ file with a chunk table is read in ranges of whole LAZ chunks
+    (:func:`_range_end`). A range that fails (a LAZ decode error, a Rust panic
+    included) is re-read one LAZ chunk at a time and a chunk that does not decode
+    whole is lost whole (:func:`_narrow_laz`); any other file is re-read in pieces
+    of :data:`_SALVAGE_POINTS` to keep every point that decodes (:func:`_narrow`).
+    Points that are not read are bad records (``points=<first>-<last>``,
+    contiguous ones merged). After
     ``max(_GIVE_UP_CHUNKS * chunk_size, _GIVE_UP_POINTS)`` points in a row that
     could not be read, the rest of the file is one record. Environment errors
     (memory, a missing LAZ backend) fail the read."""
     cur = _Cursor(laspy, local, reader)
     lost = _Losses(hook)
     give_up = max(_GIVE_UP_CHUNKS * chunk_size, _GIVE_UP_POINTS)
-    start = 0
+    spans = _laz_spans(table, limit) if reader.header.are_points_compressed else None
+    declared = int(reader.header.point_count)
+    # A chunk of a classic point format (0 to 5) can be read by a count another
+    # header field states (:func:`_last_chunk_by_stated_count`); a layered one (6 to
+    # 10) cannot: its chunk carries its own point count, so a damaged chunk also ends
+    # where the header says.
+    stated = (
+        (lambda: _stated_point_counts(local))
+        if int(reader.header.point_format.id) <= 5
+        else None
+    )
     try:
-        while start < limit:
-            end = min(start + chunk_size, limit)
+        for start, end in _plan_ranges(limit, chunk_size, spans):
             points, err = _try(cur, start, end - start)
             if points is not None:
                 batch = emit(points, start)
-                start = end
                 if batch is not None:
                     yield batch
                 continue
-            yield from _narrow(cur, start, end, emit, lost)
-            start = end
-            if lost.unread_before(start) >= give_up and start < limit:
-                lost.add(start, limit, err)
+            yield from _narrow(
+                cur, start, end, emit, lost, spans, stated, hook, declared
+            )
+            if lost.unread_before(end) >= give_up and end < limit:
+                lost.add(end, limit, err, _chunk_names(spans, end, limit))
                 break
         lost.flush()
     finally:

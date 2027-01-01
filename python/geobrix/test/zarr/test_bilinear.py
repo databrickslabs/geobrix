@@ -637,7 +637,7 @@ def test_time_slabs_through_tasks_agree_with_the_driver(
         _sample, "_split_steps", lambda *a: (real(*a)[0], ((0, 1), (1, 3), (3, 4)))
     )
     seen, through = [], _sample._bilinear_through_spark
-    monkeypatch.setattr(_sample, "_bilinear_through_spark", lambda df, cfg, units, schema: seen.append(cfg.n_slabs) or through(df, cfg, units, schema))  # fmt: skip
+    monkeypatch.setattr(_sample, "_bilinear_through_spark", lambda df, cfg, units, schema, *more: seen.append(cfg.n_slabs) or through(df, cfg, units, schema, *more))  # fmt: skip
     got = _rows_of(
         gbx_zarr_sample(spark_delta, _pts(spark_delta, xy), src, method="bilinear")
     )
@@ -759,11 +759,12 @@ def test_batch_budget_counts_the_folds_working_memory(tmp_path):
 
 
 @pytest.mark.parametrize("which", ["apart", "shared"])
-def test_only_the_points_of_chunks_with_seam_points_enter_the_merge(
+def test_a_chunk_with_seam_points_sends_its_few_inner_points_to_the_merge(
     spark_delta, tmp_path, monkeypatch, which
 ):
-    """A chunk goes to one branch, so it is read once. A chunk with no seam point is finished in its task; a chunk
-    with one sends all its points to the merge, its inner points too."""
+    """A chunk with no seam point is finished in its task. A chunk with one, whose inner points as state rows cost
+    less than its read (``_merge_limit``; a few points here), sends all its points to the merge, so it is read once.
+    """
     src = str(H.era5_box_store(tmp_path / "s.zarr", hours=3, nan_box=False))
     a, lat, lon = _field(src)
     seams, inner = _seam_and_inner_points(lat, lon)
@@ -1278,10 +1279,12 @@ def test_the_parse_and_weights_run_once_for_the_solo_and_seam_branches(
 
 
 @pytest.mark.parametrize("limit", [None, 10], ids=["tasks", "large"])
-def test_a_chunk_with_seam_and_inner_points_is_read_once(
+def test_a_chunk_with_seam_and_few_inner_points_is_read_once(
     spark_delta, tmp_path, monkeypatch, limit
 ):
-    """Inner points finish in one chunk, seam points span chunks: a chunk that holds both is still read once."""
+    """Inner points finish in one chunk, seam points span chunks. A chunk that holds both is still read once when its
+    inner points cost less to merge than its read (``_merge_limit``), as these few do.
+    """
     src = str(H.era5_box_store(tmp_path / "s.zarr", hours=2, nan_box=False))
     a, lat, lon = _field(src)
     seams, inner = _seam_and_inner_points(lat, lon)
@@ -1300,3 +1303,88 @@ def test_a_chunk_with_seam_and_inner_points_is_read_once(
     opened = reads()
     assert len(set(opened)) >= 2  # the seam points touch more than one chunk
     assert len(opened) == len(set(opened))  # each chunk read once, not once a branch
+
+
+@pytest.mark.parametrize("kind", ["inner", "seam"])
+def test_a_unit_of_more_rows_than_an_arrow_batch_is_read_once(
+    spark_delta, tmp_path, monkeypatch, kind
+):
+    """A task takes its rows in Arrow batches of 10,000. A unit whose cells fill more than one batch is still opened
+    once: the task holds the unit's rows together, up to 4 x ``_ROWS_A_TASK`` rows and its share of the memory budget
+    (past that, once for each part it holds). Inner points fill one unit; seam points fill two.
+    """
+    src = str(H.era5_box_store(tmp_path / "s.zarr", hours=1, nan_box=False))
+    a, lat, lon = _field(src)
+    rng = np.random.default_rng(3)
+    n = (
+        3_000 if kind == "inner" else 6_000
+    )  # 12,000 cells in one unit, or in each of two
+    ys = rng.uniform(lat[30], lat[5], n)
+    if kind == "inner":
+        xy = list(zip(rng.uniform(lon[5], lon[40], n), ys))
+    else:
+        xy = list(zip(rng.uniform(lon[49] + 0.01, lon[50] - 0.01, n), ys))
+    want = _rows_of(
+        gbx_zarr_sample(spark_delta, _pts(spark_delta, xy), src, method="bilinear")
+    )
+    monkeypatch.setattr(_sample, "_DRIVER_BYTES", -1)
+    reads = H.log_unit_reads(monkeypatch, _sample, tmp_path / "reads.log")
+    got = _rows_of(
+        gbx_zarr_sample(spark_delta, _pts(spark_delta, xy), src, method="bilinear")
+    )
+    assert [(i, t) for i, t, _ in got] == [(i, t) for i, t, _ in want]
+    assert np.allclose([v for *_, v in got], [v for *_, v in want], rtol=1e-12)
+    opened = reads()
+    assert len(set(opened)) == (1 if kind == "inner" else 2)
+    assert len(opened) == len(set(opened))  # not once for each Arrow batch
+
+
+def test_a_unit_whose_merge_would_cost_more_than_its_read_keeps_the_split(
+    spark_delta, tmp_path, monkeypatch
+):
+    """The merge saves a unit's second read at the cost of shuffling its solo points. A unit of 1,200 inner points
+    and one seam point would shuffle far more than its chunk (40 x 50 cells, one hour), so its inner points finish in
+    their task and only the seam point enters the merge: the unit is read by both branches.
+    """
+    src = str(H.era5_box_store(tmp_path / "s.zarr", hours=1, nan_box=False))
+    a, lat, lon = _field(src)
+    rng = np.random.default_rng(5)
+    inner = list(
+        zip(rng.uniform(lon[5], lon[40], 1_200), rng.uniform(lat[30], lat[5], 1_200))
+    )
+    seam = [(lon[49] + 0.05, lat[20])]
+    xy = seam + inner
+    want = _rows_of(
+        gbx_zarr_sample(spark_delta, _pts(spark_delta, xy), src, method="bilinear")
+    )
+    monkeypatch.setattr(_sample, "_DRIVER_BYTES", -1)
+    entered, real = [], _sample._merge_seam
+    monkeypatch.setattr(_sample, "_merge_seam", lambda states, *a, **k: entered.append(states.select(_sample._KEY, _sample._KEY2).distinct().count()) or real(states, *a, **k))  # fmt: skip
+    got = _rows_of(
+        gbx_zarr_sample(spark_delta, _pts(spark_delta, xy), src, method="bilinear")
+    )
+    assert got == want
+    assert entered == [1]  # the seam point only
+
+
+def _plan_one():
+    import tempfile
+
+    d = tempfile.mkdtemp()
+    return _plan(H.era5_box_store(f"{d}/s.zarr", hours=2, nan_box=False))[1]
+
+
+def test_the_merge_limit_weighs_the_solo_rows_against_the_units_read():
+    """The rule: a unit with seam rows goes to the merge whole when its solo rows, as state rows, hold no more bytes
+    than the unit's decoded chunk. 40 x 50 float32 cells over 2 hours is 16,000 bytes; a state row here is 48 bytes
+    and a bilinear point has 4 cells, so up to 16,000 * 4 // (2 * 48) = 666 solo cell rows.
+    """
+    from pyspark.sql import types as T
+
+    cfg = _plan_one()
+    state = T.StructType(
+        [T.StructField(f"c{i}", T.LongType()) for i in range(6)]
+    )  # 48 bytes a row
+    assert _sample._unit_bytes(cfg) == 40 * 50 * 2 * 4
+    assert _sample._merge_limit(cfg, state, cells_a_state=4) == 16_000 * 4 // (2 * 48)
+    assert _sample._merge_limit(cfg, state, cells_a_state=1) == 16_000 // (2 * 48)

@@ -617,7 +617,7 @@ def test_time_slabs_with_a_level_read_at_the_rows_own_labels_agree_with_the_driv
     seen = []
     for name in ("_through_spark", "_bilinear_through_spark"):
         inner = getattr(_sample, name)
-        monkeypatch.setattr(_sample, name, lambda df, cfg, units, schema, inner=inner: seen.append(cfg.n_slabs) or inner(df, cfg, units, schema))  # fmt: skip
+        monkeypatch.setattr(_sample, name, lambda df, cfg, units, schema, *more, inner=inner: seen.append(cfg.n_slabs) or inner(df, cfg, units, schema, *more))  # fmt: skip
     assert run() == want
     assert seen == [2]  # two slabs of the three hours
     by = {(i, t): v for i, t, _, v in want}
@@ -1131,9 +1131,9 @@ def test_a_unit_that_straddles_an_arrow_batch_is_still_opened_once(
     through = "_through_spark" if method == "nearest" else "_bilinear_through_spark"
     inner = getattr(_sample, through)
 
-    def tap(df, cfg, units, schema):
+    def tap(df, cfg, units, schema, *more):
         seen.update(df=df, cfg=cfg, units=units, schema=schema)
-        return inner(df, cfg, units, schema)
+        return inner(df, cfg, units, schema, *more)
 
     monkeypatch.setattr(_sample, through, tap)
     rows = [
@@ -1249,7 +1249,8 @@ def test_a_linear_sample_reads_each_unit_once_with_rows_on_and_between_the_hours
     spark_delta, box, monkeypatch, tmp_path, limit
 ):
     """A row exactly on an hour reads one unit, a row between two hours reads two. With both kinds in a unit, the unit
-    is still read once: the spec's measure is that the chunks read equal the distinct chunks needed.
+    is still read once when its rows on the hour cost less to merge than its read (``_merge_limit``), as these do:
+    the spec's measure is that the chunks read equal the distinct chunks needed.
     """
     want = {}
     rows = [

@@ -1696,12 +1696,11 @@ def _group_start(batch, keys) -> int:
 
 
 def _whole_units(cfg: _SampleConfig, batches):
-    """``batches`` as a task of ``cfg`` takes them: with ``at_cols`` a partition holds many units (a few KiB each) and
-    up to ``_ROWS_A_TASK`` rows, more than a batch of the default size, so the batches are re-cut at unit boundaries
-    and a unit is not opened once for each batch it straddles. Otherwise they are as they came.
+    """``batches`` as a task of ``cfg`` takes them: re-cut at unit boundaries, so a unit is not opened once for each
+    batch it straddles. A partition can hold many units (with ``at_cols``, a few KiB each) and a unit can hold more
+    rows than an Arrow batch (10,000 by default). A unit is cut only past ``4 * _ROWS_A_TASK`` rows or the held share
+    of the budget, and is then opened once for each piece.
     """
-    if cfg.at is None:
-        return batches
     return _stitched(
         batches, (_UID,), 4 * _ROWS_A_TASK, share=_held_bytes()
     )  # a sample task takes its rows in any pieces
@@ -1715,16 +1714,12 @@ def _solo_task(cfg: _SampleConfig, units: dict[int, str]):
 
     def run(batches):
         dims = _dimension_columns(cfg, 1)  # one row per selected step
-        for batch in (
-            _stitched(batches)
-            if cfg.at is None
-            else _stitched(
-                batches,
-                (_UID,),
-                4 * _ROWS_A_TASK,
-                (_UID, _KEY, _KEY2),
-                share=_held_bytes(),
-            )
+        for batch in _stitched(
+            batches,
+            (_UID,),
+            4 * _ROWS_A_TASK,
+            (_UID, _KEY, _KEY2),
+            share=_held_bytes(),
         ):  # a point is never split
             carry = _carry_of(batch)
             _, first, ids = _dense_keys(batch)
@@ -1836,44 +1831,146 @@ def _merge_seam(states, cfg: _SampleConfig, carry, schema):
     )
 
 
-_WHOLE = "__gbx_whole"  # all the rows of the row's unit are solo: the solo branch reads that unit, else the seam one
+_SEAMED = "__gbx_seamed"  # the row goes to the merge branch: it is a seam row, or its unit is merged whole
+# Spark's default size of a value, by type name (PySpark types carry no ``defaultSize``); 8 for any other type.
+_SIZES = {
+    "boolean": 1,
+    "byte": 1,
+    "short": 2,
+    "integer": 4,
+    "float": 4,
+    "date": 4,
+    "string": 20,
+    "binary": 20,
+}
 
 
-def _by_unit_kind(shuffled):
-    """``shuffled`` (partitioned by ``_UID``) with ``_WHOLE``: whether every row of the row's unit is ``_SOLO``.
+def _unit_bytes(cfg: _SampleConfig) -> int:
+    """The decoded bytes one unit reads: a spatial chunk of each variable over the unit's steps (and its chunk of each
+    ``at_cols`` dimension). From the store's metadata; a lower bound where a unit reads whole chunks along time.
+    """
+    steps = -(-cfg.n_steps // cfg.n_slabs)
+    if cfg.at is not None:
+        for lo, hi in cfg.at.ranges(0):
+            steps *= max(1, hi - lo)
+    total = 0
+    for v in cfg.variables:
+        a = cfg.read.arrays[v]
+        total += (
+            a.chunks[cfg.ypos] * a.chunks[cfg.xpos] * steps * np.dtype(a.dtype).itemsize
+        )
+    return int(total)
 
-    A unit is read by one branch only, so each chunk is read once. A unit whose rows are all solo goes to the solo
-    branch. A unit with any seam row goes to the seam branch whole, its solo rows too: a solo point there has one
-    partial state a step, which the merge finishes as it is. The window needs no exchange of its own, because the rows
-    are already partitioned by ``_UID``.
+
+def _merge_limit(cfg: _SampleConfig, state_schema, cells_a_state: int = 4) -> int:
+    """The solo cell rows a unit with seam rows may send to the merge, so that the unit is read once.
+
+    The merge saves the unit's second read, about ``_unit_bytes`` decoded. It costs the unit's solo points as state
+    rows: ``solo cell rows / cells_a_state`` points (4 cells a bilinear point, 1 a nearest one or a zone's piece),
+    times the unit's steps, times the bytes of a state row (Spark's default sizes of ``state_schema``, ``_SIZES``).
+    A unit goes to the merge when that cost is at most the read; otherwise its solo rows finish in their task, and
+    the unit is read by both branches, as before the merge existed. 0: no unit is ever worth merging.
+    """
+    steps = max(1, -(-cfg.n_steps // cfg.n_slabs))
+    row = max(1, sum(_SIZES.get(f.dataType.typeName(), 8) for f in state_schema.fields))
+    return int(_unit_bytes(cfg) * cells_a_state // (steps * row))
+
+
+def _merged_units(counts, limit: int) -> list[int]:
+    """The units whose solo rows go to the merge with their seam rows, so that each is read once: a unit with a seam
+    row and at most ``limit`` solo rows (``_merge_limit``). ``counts`` is ``(unit, solo rows, seam rows)`` for each
+    unit, before the time slabs (a unit's slabs hold the same rows, so they are merged or not together).
+    """
+    return sorted(int(u) for u, solo, seam in counts if seam > 0 and solo <= limit)
+
+
+def _unit_counts(uid: np.ndarray, solo: np.ndarray) -> list[tuple[int, int, int]]:
+    """``(unit, solo rows, seam rows)`` of the rows with a cell (``uid >= 0``), for ``_merged_units``."""
+    has = uid >= 0
+    units, at = np.unique(uid[has], return_inverse=True)
+    n_solo = np.bincount(at, weights=solo[has].astype(np.int64), minlength=units.size)
+    n_all = np.bincount(at, minlength=units.size)
+    return [(int(u), int(a), int(b - a)) for u, a, b in zip(units, n_solo, n_all)]
+
+
+def _no_seams(cfg: _SampleConfig) -> bool:
+    """Whether no point can span two units: one spatial chunk, and at most one chunk along the ``at_cols``."""
+    a = cfg.read.arrays[cfg.variables[0]]
+    one = all(a.shape[p] <= a.chunks[p] for p in (cfg.ypos, cfg.xpos))
+    return one and (cfg.at is None or cfg.at.n == 1)
+
+
+def _branch_rows(shuffled, cfg: _SampleConfig, limit: int):
+    """``(rows, to_merge, sorted)``: the rows of ``shuffled`` (partitioned by ``_UID``) and the condition that sends a
+    row to the merge branch, not the solo one. For a route that learns a unit's solo and seam rows only in its tasks
+    (zonal: a zone's pieces are cut there); the bilinear route knows them before the shuffle (``_merged_units``).
+
+    A row goes to the merge when it is a seam row, or when its unit has a seam row and at most ``limit`` solo rows
+    (``_merge_limit``): that unit is then read once, by the merge branch. Any other unit is read by each branch that
+    has rows of it. When no unit can be merged (``limit`` 0, or a grid where no point spans two units), the condition
+    is the row's own, with no window, as it was before. Otherwise the rows are sorted by unit and point first, so the
+    window (over the unit, whose rows one partition holds) adds no sort and no exchange (``sorted`` True).
     """
     from pyspark.sql import Window
     from pyspark.sql import functions as F
 
-    return shuffled.withColumn(
-        _WHOLE,
-        F.min(F.col(_SOLO).cast("int")).over(Window.partitionBy(_UID)) == 1,
+    if limit < 1 or _no_seams(cfg):
+        return shuffled, ~F.col(_SOLO), False
+    solo = F.col(_SOLO).cast("int")
+    unit = Window.partitionBy(_UID)
+    rows = shuffled.sortWithinPartitions(_UID, _KEY, _KEY2).withColumn(
+        _SEAMED,
+        ~F.col(_SOLO)
+        | ((F.sum(1 - solo).over(unit) > 0) & (F.sum(solo).over(unit) <= limit)),
     )
+    return rows, F.col(_SEAMED), True
 
 
-def _bilinear_through_spark(df, cfg: _SampleConfig, units: dict[int, str], schema):
+def _bilinear_through_spark(
+    df, cfg: _SampleConfig, units: dict[int, str], schema, counts=()
+):
     """``df`` (the weighted cells of the points: their columns, ``_KEY``, ``_KEY2``, ``_WGT``, ``_UID``, ``_ROW``,
     ``_COL``, ``_SOLO``, and ``_N`` when identical rows were folded) read in tasks, a unit's cells together (the
-    partitioning of ``_through_spark``, sorted by unit then point). A unit whose points all lie in one chunk is
-    finished in its task. A unit with any point across chunks sends the partial states of all its points to one
-    ``groupBy`` (spec 3.5.2), and the two results are one frame.
+    partitioning of ``_through_spark``, sorted by unit then point). A point whose cells lie in one chunk is finished
+    in its task. A point across chunks sends its partial states to one ``groupBy`` (spec 3.5.2), and the two results
+    are one frame.
 
     The cells are shuffled once, to both branches: the parse, the projection and the weights run once, not once a
-    branch. Each unit goes to one branch (``_by_unit_kind``), so each chunk is read once. The cost is that the solo
-    points of a unit with seam points are merged too. A folded row (``_N`` identical rows) is read once and its
-    finished rows are repeated ``_N`` times at the end.
+    branch. A unit that holds both kinds of rows would be read by both branches. It goes to the merge whole instead,
+    and is read once, when shuffling its solo points costs less than its read (``_merge_limit``). The route knows
+    each unit's solo and seam rows before the shuffle (``counts``, from its mapping pass), so ``_merged_units`` picks
+    those units on the driver and their rows are marked not solo: the plan is the same as with no merged unit, with
+    no window. A task holds a unit's rows together, so a unit is opened once in a task unless its rows pass the held
+    limit (``_stitched``). A folded row (``_N`` identical rows) is read once and its finished rows are repeated
+    ``_N`` times at the end.
     """
     from pyspark.sql import functions as F
     from pyspark.sql import types as T
 
     carry = [f for f in df.schema.fields if _carried(f.name)]
     parts = cfg.parts or max(1, min(len(units), _MAX_PARTITIONS))
-    shuffled = _by_unit_kind(_fan_out(df, cfg.n_slabs).repartition(parts, _UID))
+    names = _state_names(cfg)
+    state_schema = T.StructType(
+        [
+            *carry,
+            T.StructField(_KEY, T.LongType()),
+            T.StructField(_KEY2, T.LongType()),
+            T.StructField(_STEP, T.IntegerType()),
+            *(
+                T.StructField(n, _spark_type(k), True)
+                for n, k in cfg.dim_columns + cfg.at_columns
+            ),
+            *(T.StructField(c, T.DoubleType()) for _, _, c in names),
+        ]
+    )
+    merged = _merged_units(
+        counts, _merge_limit(cfg, state_schema, 4 if cfg.method == "bilinear" else 1)
+    )
+    if (
+        merged
+    ):  # their solo rows go to the merge too; before the fan-out a unit is its chunk (with at_cols, its chunk pair)
+        df = df.withColumn(_SOLO, F.col(_SOLO) & ~F.col(_UID).isin(merged))
+    shuffled = _fan_out(df, cfg.n_slabs).repartition(parts, _UID)
 
     def read(kind, task, out_schema):
         # The optimizer moves a filter on a plain column below the exchange, which would give each branch its own
@@ -1890,7 +1987,6 @@ def _bilinear_through_spark(df, cfg: _SampleConfig, units: dict[int, str], schem
         )
         return (
             shuffled.where(kept)
-            .drop(_WHOLE)
             .sortWithinPartitions(_UID, _KEY, _KEY2)
             .mapInArrow(closure, out_schema)
         )
@@ -1901,23 +1997,9 @@ def _bilinear_through_spark(df, cfg: _SampleConfig, units: dict[int, str], schem
             *(f for f in schema.fields if f.name not in {c.name for c in carry}),
         ]
     )
-    solo = read(F.col(_WHOLE), _solo_task, solo_schema)
-    names = _state_names(cfg)
-    state_schema = T.StructType(
-        [
-            *carry,
-            T.StructField(_KEY, T.LongType()),
-            T.StructField(_KEY2, T.LongType()),
-            T.StructField(_STEP, T.IntegerType()),
-            *(
-                T.StructField(n, _spark_type(k), True)
-                for n, k in cfg.dim_columns + cfg.at_columns
-            ),
-            *(T.StructField(c, T.DoubleType()) for _, _, c in names),
-        ]
-    )
+    solo = read(F.col(_SOLO), _solo_task, solo_schema)
     seam = _merge_seam(
-        read(~F.col(_WHOLE), _seam_task, state_schema), cfg, carry, solo_schema
+        read(~F.col(_SOLO), _seam_task, state_schema), cfg, carry, solo_schema
     )
     out = solo.unionByName(seam)
     if _N not in df.columns:
@@ -2129,10 +2211,14 @@ def _sample_bilinear(spark, points_df, geom_col, src, cfg, schema, key_col=None)
                 geoms.mapInArrow(add_cells, geom_cells)
                 .where(F.col(_UID) >= 0)
                 .groupBy(_UID)
-                .count()
+                .agg(
+                    F.count("*").alias("count"),
+                    F.sum(F.col(_SOLO).cast("long")).alias("solo"),
+                )
                 .collect()
             )
         chunks = sorted(r[_UID] for r in found)
+        counts = [(r[_UID], r["solo"], r["count"] - r["solo"]) for r in found]
         slots = _task_slots(spark)
         total, slabs = _split_steps(cfg, len(chunks), slots, _budget_bytes())
         cfg = dataclasses.replace(cfg, slabs=slabs)
@@ -2153,7 +2239,7 @@ def _sample_bilinear(spark, points_df, geom_col, src, cfg, schema, key_col=None)
             ]
         )
         return _bilinear_through_spark(
-            keyed_df.mapInArrow(add_cells, large_cells), cfg, units, schema
+            keyed_df.mapInArrow(add_cells, large_cells), cfg, units, schema, counts
         )
     w, labels = _cell_rows(
         cfg,
@@ -2176,7 +2262,11 @@ def _sample_bilinear(spark, points_df, geom_col, src, cfg, schema, key_col=None)
     )
     numbered = spark.createDataFrame([(*r, i, 0) for i, r in enumerate(rows)], keyed)
     return _bilinear_through_spark(
-        numbered.mapInArrow(add_cells, cells), cfg, units, schema
+        numbered.mapInArrow(add_cells, cells),
+        cfg,
+        units,
+        schema,
+        _unit_counts(w.uid, _solo_flags(w.key, w.uid)),
     )
 
 

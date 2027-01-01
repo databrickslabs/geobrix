@@ -1037,11 +1037,12 @@ def test_the_weight_outside_the_grid_is_the_same_on_every_route(
         _same(base[k], got[k], ["time", *cols])
 
 
-def test_a_chunk_with_a_zone_across_chunks_and_a_zone_inside_is_read_once(
+def test_a_chunk_with_a_zone_across_chunks_and_a_small_zone_inside_is_read_once(
     spark_delta, tmp_path, monkeypatch
 ):
     """One zone spans two chunks (the merge), one lies inside the second chunk (finished in its task). The chunk that
-    holds both is still read once: the spec's measure is that the chunks read equal the distinct chunks needed.
+    holds both is still read once, as the inner zone costs less to merge than the chunk's read (``_merge_limit``):
+    the spec's measure is that the chunks read equal the distinct chunks needed.
     """
     from databricks.labs.gbx.zarr import _sample, _zonal
 
@@ -1070,3 +1071,41 @@ def test_a_chunk_with_a_zone_across_chunks_and_a_zone_inside_is_read_once(
     opened = reads()
     assert len(set(opened)) == 2  # the two chunks the zones touch
     assert len(opened) == len(set(opened))  # each read once, not once a branch
+
+
+def test_a_unit_of_more_pieces_than_an_arrow_batch_is_read_once(
+    spark_delta, tmp_path, monkeypatch
+):
+    """12,000 small zones inside one chunk are 12,000 pieces, more than one Arrow batch (10,000): the chunk is still
+    opened once, as the task holds a unit's rows together up to 4 x ``_ROWS_A_TASK`` and its share of the budget.
+    """
+    from databricks.labs.gbx.zarr import _sample, _zonal
+
+    src = str(
+        H.era5_box_store(
+            tmp_path / "s.zarr", hours=1, nan_box=False, chunks=(1, 40, 50)
+        )
+    )
+    rng = np.random.default_rng(9)
+    x0, y0 = rng.uniform(-97.0, -90.0, 12_000), rng.uniform(26.0, 33.0, 12_000)
+    wkts = [
+        f"POLYGON (({x} {y}, {x + 0.01} {y}, {x + 0.01} {y + 0.01}, {x} {y + 0.01}, {x} {y}))"
+        for x, y in zip(x0, y0)
+    ]
+    cols = ["cells", "mean_sea_level_pressure_mean"]
+    driver = _by_zone(
+        gbx_zarr_zonal_stats(spark_delta, _zones(spark_delta, wkts), src).collect(),
+        "time",
+    )
+    monkeypatch.setattr(_sample, "_POINT_LIMIT", 0)
+    reads = H.log_unit_reads(monkeypatch, _zonal, tmp_path / "reads.log")
+    spark = _by_zone(
+        gbx_zarr_zonal_stats(spark_delta, _zones(spark_delta, wkts), src).collect(),
+        "time",
+    )
+    assert spark.keys() == driver.keys()
+    for k in driver:
+        _same(driver[k], spark[k], cols)
+    opened = reads()
+    assert len(set(opened)) == 1  # one chunk holds every zone
+    assert len(opened) == 1  # not once for each Arrow batch

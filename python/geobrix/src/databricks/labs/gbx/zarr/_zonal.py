@@ -1146,14 +1146,10 @@ def _solo_task(cfg, units, stats, cap):
 
     def run(batches):
         dims = _sample._dimension_columns(cfg, 1)
-        held = (
-            _sample._stitched(batches)
-            if cfg.at is None
-            else _sample._stitched(
-                batches, (_sample._UID,), 4 * _sample._ROWS_A_TASK,
-                (_sample._UID, _sample._KEY, _sample._KEY2), share=_sample._held_bytes(),
-            )
-        )  # fmt: skip
+        held = _sample._stitched(
+            batches, (_sample._UID,), 4 * _sample._ROWS_A_TASK,
+            (_sample._UID, _sample._KEY, _sample._KEY2), share=_sample._held_bytes(),
+        )  # fmt: skip  # a unit's pieces together, a zone never split
         for batch in held:
             points, first, key, step, state = _read_batch(
                 cfg, units, batch, fields, second, cap
@@ -1282,19 +1278,36 @@ def _finished_spark_fields(cfg, stats):
 
 def _through_spark(df, cfg, units, stats):
     """``df`` (the pieces of the zones, ``_piece_fields``) read in tasks, a unit's pieces together, and finished: the
-    zones of a unit whose zones all lie in it in its task, the zones of the other units by one ``groupBy`` of their
-    partial states. A unit goes to one branch, so each chunk is read once. Returns the finished rows (``_KEY``,
-    ``_KEY2``, the dimension columns, ``cells``, the statistics).
+    zones that lie in one unit in its task, the others by one ``groupBy`` of their partial states. A unit with both
+    kinds goes to the merge whole, and is read once, when shuffling its solo zones costs less than its read
+    (``_sample._branch_rows``, counting each piece as a state row). Returns the finished rows (``_KEY``, ``_KEY2``,
+    the dimension columns, ``cells``, the statistics).
     """
     from pyspark.sql import functions as F
     from pyspark.sql import types as T
 
     parts = cfg.parts or max(1, min(len(units), _sample._MAX_PARTITIONS))
-    shuffled = _sample._by_unit_kind(
-        _sample._fan_out(df, cfg.n_slabs).repartition(parts, _sample._UID)
-    )  # a unit goes to one branch, so each chunk is read once
+    shuffled = _sample._fan_out(df, cfg.n_slabs).repartition(parts, _sample._UID)
     fields, second = _fields_of(stats), "sum" in stats
     cap = _cell_cap()
+    keys = [
+        T.StructField(_sample._KEY, T.LongType()),
+        T.StructField(_sample._KEY2, T.LongType()),
+    ]
+    finished = T.StructType([*keys, *_finished_spark_fields(cfg, stats)])
+    names = _state_cols(cfg, (*fields, _SUM_F) if second else fields)
+    plain = _finished_spark_fields(cfg, stats)[: -len(_out_names(cfg, stats))]
+    state_schema = T.StructType(
+        [
+            *keys,
+            T.StructField(_sample._STEP, T.IntegerType()),
+            *plain,
+            *(T.StructField(c, T.DoubleType()) for _, _, c in names),
+        ]
+    )
+    rows, to_merge, ordered = _sample._branch_rows(
+        shuffled, cfg, _sample._merge_limit(cfg, state_schema, cells_a_state=1)
+    )  # a zone's pieces are not known per zone here: each piece counts as a state row
 
     def read(kind, task, schema):
         # a condition that is not deterministic as a whole stays above the exchange, so both branches share it
@@ -1309,30 +1322,16 @@ def _through_spark(df, cfg, units, stats):
                 cap,
             ),
         )
-        return (
-            shuffled.where(kept)
-            .drop(_sample._WHOLE)
-            .sortWithinPartitions(_sample._UID, _sample._KEY, _sample._KEY2)
-            .mapInArrow(closure, schema)
+        picked = rows.where(kept)
+        picked = (
+            picked.drop(_sample._SEAMED)
+            if ordered
+            else picked.sortWithinPartitions(_sample._UID, _sample._KEY, _sample._KEY2)
         )
+        return picked.mapInArrow(closure, schema)
 
-    keys = [
-        T.StructField(_sample._KEY, T.LongType()),
-        T.StructField(_sample._KEY2, T.LongType()),
-    ]
-    finished = T.StructType([*keys, *_finished_spark_fields(cfg, stats)])
-    solo = read(F.col(_sample._WHOLE), _solo_task, finished)
-    names = _state_cols(cfg, (*fields, _SUM_F) if second else fields)
-    plain = _finished_spark_fields(cfg, stats)[: -len(_out_names(cfg, stats))]
-    state_schema = T.StructType(
-        [
-            *keys,
-            T.StructField(_sample._STEP, T.IntegerType()),
-            *plain,
-            *(T.StructField(c, T.DoubleType()) for _, _, c in names),
-        ]
-    )
-    states = read(~F.col(_sample._WHOLE), _seam_task, state_schema)
+    solo = read(~to_merge, _solo_task, finished)
+    states = read(to_merge, _seam_task, state_schema)
     agg = [F.first(_sample._q(f.name)).alias(f.name) for f in plain]
     for _, f, c in names:
         op = F.min if f == "min" else F.max if f == "max" else F.sum

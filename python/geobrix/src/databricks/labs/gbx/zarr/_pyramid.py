@@ -1629,18 +1629,21 @@ def _units(plan, b: _Build, i: int) -> list[_PUnit]:
             pending.append((v, body, boxes))
     if i > 0 or plan.src.kind != "table":
         return [_PUnit(body) for _, body, _ in pending]
-    by_var: dict[str, dict] = {}
+    wanted = []
     for v in plan.variables:
         meta = plan.src.arrays[plan.paths[v]]
-        keys = list(
-            dict.fromkeys(
+        keys = sorted(
+            {
                 k
                 for pv, _, boxes in pending
                 if pv == v
                 for k in keys_of_boxes(meta, boxes)
-            )
+            }
         )
-        by_var[v] = plan.src.rows(meta, keys)
+        wanted.append((meta, keys))
+    # one manifest query for the variables that share their chunk keys (one grid)
+    fetched = plan.src.rows_of(wanted)
+    by_var = {v: fetched[plan.paths[v]] for v in plan.variables}
     out = []
     for v, body, boxes in pending:
         meta = plan.src.arrays[plan.paths[v]]

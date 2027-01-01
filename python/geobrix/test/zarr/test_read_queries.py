@@ -111,13 +111,13 @@ READS = {
 def _count_sql(monkeypatch, spark):
     """Every ``spark.sql`` statement (on Spark Connect each is a round trip before its action)."""
     statements = []
-    real = type(spark).sql
+    real = spark.sql
 
-    def counting(self, query, *a, **k):
-        statements.append(query.split()[0:2])
-        return real(self, query, *a, **k)
+    def counting(query, *a, **k):
+        statements.append(" ".join(query.split()))
+        return real(query, *a, **k)
 
-    monkeypatch.setattr(type(spark), "sql", counting)
+    monkeypatch.setattr(spark, "sql", counting)  # on the session, as test_manifest does
     return statements
 
 
@@ -126,12 +126,26 @@ def test_a_read_plans_with_five_queries(spark_delta, forecast_table, monkeypatch
     """Props, history, metadata (with the tag check), all coordinate rows, all variable rows;
     three statements: SHOW TBLPROPERTIES, DESCRIBE HISTORY and one SELECT of the version.
     """
+    from databricks.labs.gbx.zarr._manifest import snapshot
+
+    latest = snapshot(
+        spark_delta, forecast_table
+    ).read_at  # a tag is read at the latest too
     actions = _count_actions(monkeypatch)
     statements = _count_sql(monkeypatch, spark_delta)
     df = gbx_zarr_read(spark_delta, forecast_table, **READS[name])
     planned = list(actions)
     assert len(planned) <= 5, planned
-    assert len(statements) <= 3, statements
+    q = ".".join(f"`{p}`" for p in forecast_table.split("."))
+    assert statements[:2] == [
+        f"SHOW TBLPROPERTIES {q}",
+        f"DESCRIBE HISTORY {q} LIMIT 64",
+    ], statements
+    # one SELECT, of one pinned version, for the metadata, coordinate and variable rows
+    (select,) = statements[2:]
+    assert select.startswith("SELECT ") and select.endswith(
+        f" FROM {q} VERSION AS OF {latest}"
+    ), select
     rows = df.collect()
     assert rows  # the read still reads
 
@@ -168,3 +182,86 @@ def test_a_tag_that_does_not_exist_still_raises(spark_delta, forecast_table):
     with pytest.raises(ZarrVersionUnavailable) as ei:
         gbx_zarr_read(spark_delta, forecast_table, version_as_of="tag:nope")
     assert "tag 'nope' does not exist" in str(ei.value)
+
+
+def _count_row_queries(monkeypatch):
+    """The arrays of every manifest row query (``_manifest.read_rows``), one entry a query."""
+    from databricks.labs.gbx.zarr import _manifest
+
+    real, queries = _manifest.read_rows, []
+
+    def counting(spark, snap, **kw):
+        queries.append(sorted(kw.get("arrays") or []))
+        return real(spark, snap, **kw)
+
+    monkeypatch.setattr(_manifest, "read_rows", counting)
+    return queries
+
+
+@pytest.mark.parametrize("method", ["nearest", "bilinear"])
+def test_a_sample_fetches_its_variables_rows_in_one_query(
+    spark_delta, forecast_table, monkeypatch, method
+):
+    from databricks.labs.gbx.zarr import gbx_zarr_sample
+
+    points = spark_delta.createDataFrame(
+        [("a", "POINT(-89.7 29.8)"), ("b", "POINT(-88.9 29.2)")],
+        "id STRING, geom STRING",
+    )
+    queries = _count_row_queries(monkeypatch)
+    rows = gbx_zarr_sample(
+        spark_delta,
+        points,
+        forecast_table,
+        crs=4326,
+        method=method,
+        version_as_of="tag:first",
+    ).collect()
+    variable_queries = [q for q in queries if set(q) & set(VARIABLES)]
+    assert variable_queries == [sorted(VARIABLES)], queries
+    assert len(rows) == 2 * SHAPE[0] * SHAPE[1] * SHAPE[2]
+    if (
+        method == "nearest"
+    ):  # point a's cell: latitude 30.0 (index 0), longitude -89.5 (index 1)
+        for k, v in enumerate(VARIABLES):
+            got = sorted(r[v] for r in rows if r["id"] == "a")
+            assert got == sorted(_values(k)[:, :, :, 0, 1].ravel().tolist()), v
+
+
+def test_a_tile_read_fetches_its_variables_rows_in_one_query(
+    spark_delta, forecast_table, monkeypatch
+):
+    queries = _count_row_queries(monkeypatch)
+    tiles = gbx_zarr_read(
+        spark_delta,
+        forecast_table,
+        output="tiles",
+        virtual_tiles=False,
+        version_as_of="tag:first",
+    ).collect()
+    assert [q for q in queries if set(q) & set(VARIABLES)] == [
+        sorted(VARIABLES)
+    ], queries
+    assert (
+        len(tiles) == len(VARIABLES) * SHAPE[0] * SHAPE[1] * SHAPE[2]
+    )  # a tile a plane
+
+
+def test_a_pyramid_build_fetches_its_variables_rows_in_one_query(
+    spark_delta, forecast_table, monkeypatch, tmp_path
+):
+    from databricks.labs.gbx.zarr import gbx_zarr_pyramid
+
+    queries = _count_row_queries(monkeypatch)
+    result = gbx_zarr_pyramid(
+        spark_delta,
+        forecast_table,
+        str(tmp_path / "pyr.zarr"),
+        tms="WebMercatorQuad",
+        variables=list(VARIABLES),
+        version_as_of="tag:first",
+    )
+    assert result["steps_written"]
+    assert [q for q in queries if set(q) & set(VARIABLES)] == [
+        sorted(VARIABLES)
+    ], queries

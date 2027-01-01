@@ -913,13 +913,23 @@ def _units(src: _Source, cfg: _SampleConfig, uids) -> dict[int, str]:
             )
     rows_of: dict[str, dict] = {}
     if src.kind == "table":
-        for v in cfg.variables:
-            keys = {
-                k
-                for _, boxes in wanted.values()
-                for k in keys_of_boxes(arrays[v], boxes)
-            }
-            rows_of[v] = src.rows(arrays[v], sorted(keys))
+        # one manifest query for the variables that share their chunk keys (one grid);
+        # each variable still gets exactly the rows its own query returned
+        rows_of = src.rows_of(
+            [
+                (
+                    arrays[v],
+                    sorted(
+                        {
+                            k
+                            for _, boxes in wanted.values()
+                            for k in keys_of_boxes(arrays[v], boxes)
+                        }
+                    ),
+                )
+                for v in cfg.variables
+            ]
+        )
     return {
         uid: Unit(
             ref.name,

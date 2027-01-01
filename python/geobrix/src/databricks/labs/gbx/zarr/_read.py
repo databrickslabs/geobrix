@@ -268,8 +268,10 @@ _SLOT_CONFS = (
 
 # session -> the slot confs its server refuses to read (_refused_confs)
 _REFUSED_CONFS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+# the key the refusal names, bare or in quotes or backticks, on the same line or a later one
 _NOT_AVAILABLE = re.compile(
-    r"CONFIG_NOT_AVAILABLE.*?Configuration (\S+) is not available"
+    r"CONFIG_NOT_AVAILABLE.*?Configuration [`\"']?([^\s`\"']+)[`\"']? is not available",
+    re.S,
 )
 
 
@@ -337,9 +339,8 @@ def _slots_and_source(spark) -> tuple[int, str]:
             return batch[key]
         try:
             return spark.conf.get(key, None)
-        except (
-            Exception
-        ) as e:  # noqa: BLE001 - a conf the session refuses is just not there
+        # a conf the session refuses is just not there
+        except Exception as e:  # noqa: BLE001
             if "CONFIG_NOT_AVAILABLE" in str(e):
                 refused.add(key)
             return None
@@ -2742,7 +2743,7 @@ def _plan_tile_set(
     # cannot measure it, so the driver does, and it travels with the tiles
     cap = _connect_aware_lru_sizing(spark)[0] if cap_bytes is None else cap_bytes
     origins = tile_origins(src, names) or {}
-    plans, left_out = [], {}
+    plans, left_out, tileable = [], {}, []
     for v in names:
         meta = arrays[v]
         kwargs = dict(
@@ -2773,8 +2774,12 @@ def _plan_tile_set(
             left_out[v] = e.message
             continue
         touched = touched_chunks(axes[v], meta.chunks)
-        rows = src.rows(meta, sorted({unit_key(meta, c) for c in touched}))
-        plans.append(plan_tiles(meta, by_dim, axes[v], rows, **kwargs))
+        keys = sorted({unit_key(meta, c) for c in touched})
+        tileable.append((v, meta, by_dim, kwargs, keys))
+    # one manifest query for the variables that share their chunk keys (one grid)
+    rows_of = src.rows_of([(meta, keys) for _, meta, _, _, keys in tileable])
+    for v, meta, by_dim, kwargs, _ in tileable:
+        plans.append(plan_tiles(meta, by_dim, axes[v], rows_of[meta.name], **kwargs))
     if left_out:
         _LOG.warning(
             "%s: %d variable(s) cannot be tiled and are left out of the tiles: %s",

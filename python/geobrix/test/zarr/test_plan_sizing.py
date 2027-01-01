@@ -260,17 +260,22 @@ def test_the_time_slabs_cover_every_step_once(meta, monkeypatch):
     assert cols.tolist() == list(range(30)) and len(slabs) == 3
 
 
-def _not_available(key):
-    return RuntimeError(
+def _serverless_text(key):
+    return (
         "[CONFIG_NOT_AVAILABLE.WITHOUT_SUGGESTION] Configuration "
         f"{key} is not available.  SQLSTATE: 42K0I"
     )  # the text Serverless sends
 
 
-def _connect_session(confs, refuse=False, refused=()):
+def _not_available(key, text=_serverless_text):
+    return RuntimeError(text(key))
+
+
+def _connect_session(confs, refuse=False, refused=(), text=_serverless_text):
     """A stand-in Spark Connect session: its type's module names ``connect``, and its client
     answers a Config call as the server would (``calls`` counts them). ``refuse`` refuses
-    every call without naming a key; ``refused`` are keys refused as Serverless refuses them.
+    every call without naming a key; ``refused`` are keys refused as Serverless refuses them,
+    with the error ``text(key)``.
     """
     calls = []
 
@@ -281,14 +286,14 @@ def _connect_session(confs, refuse=False, refused=()):
                 raise RuntimeError("CONFIG_NOT_AVAILABLE")
             for p in op.get_with_default.pairs:
                 if p.key in refused:
-                    raise _not_available(p.key)
+                    raise _not_available(p.key, text)
             pairs = [(p.key, confs.get(p.key)) for p in op.get_with_default.pairs]
             return types.SimpleNamespace(pairs=pairs)
 
     def get(key, default=None):
         calls.append(key)
         if key in refused:
-            raise _not_available(key)
+            raise _not_available(key, text)
         return confs.get(key, default)
 
     Session = type("SparkSession", (), {"__module__": "pyspark.sql.connect.session"})
@@ -341,3 +346,45 @@ def test_a_refused_conf_is_left_out_and_the_rest_read_in_one_call():
     assert _read._task_slots(spark) == 5
     calls.clear()
     assert _read._task_slots(spark) == 5 and len(calls) == 1
+
+
+_PREFIX = "[CONFIG_NOT_AVAILABLE.WITHOUT_SUGGESTION]"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        lambda k: f'{_PREFIX} Configuration "{k}" is not available.',
+        lambda k: f"{_PREFIX} Configuration `{k}` is not available.",
+        lambda k: f"{_PREFIX} Configuration '{k}' is not available.",
+        lambda k: f"{_PREFIX}\nConfiguration {k} is not available.",
+    ],
+    ids=["double quotes", "backticks", "single quotes", "newline"],
+)
+def test_a_refused_key_in_quotes_or_after_a_newline_is_learned_too(text):
+    pytest.importorskip("pyspark.sql.connect.proto")
+    spark, calls = _connect_session({}, refused=set(_read._SLOT_CONFS), text=text)
+    assert _read._slots_and_source(spark) == (1, "fallback")
+    calls.clear()
+    assert _read._slots_and_source(spark) == (1, "fallback")
+    assert calls == []  # every refusal was learned on the first read
+
+
+def test_a_refusal_that_names_another_key_falls_back_conf_by_conf_and_never_raises():
+    """A refusal whose named key was not asked for (the text changed, say) ends the one-call
+    path; each conf is then asked for on its own, and the ones refused there are learned.
+    """
+    pytest.importorskip("pyspark.sql.connect.proto")
+    spark, calls = _connect_session(
+        {},
+        refused=set(_read._SLOT_CONFS),
+        text=lambda k: _serverless_text("spark.other"),
+    )
+    assert _read._slots_and_source(spark) == (1, "fallback")
+    asked_alone = {c for c in calls if isinstance(c, str)}
+    assert asked_alone  # the fallback ran
+    calls.clear()
+    assert _read._slots_and_source(spark) == (1, "fallback")
+    assert not asked_alone & {
+        c for c in calls if isinstance(c, str)
+    }  # learned, not asked again

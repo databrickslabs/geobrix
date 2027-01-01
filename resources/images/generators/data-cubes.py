@@ -4,7 +4,7 @@
 Renders two SVGs and their PNGs under resources/images/diagrams/data-cubes/:
 
     data-cubes-overview     the path every notebook of the series takes (series README, docs page, first notebook)
-    01-energy-assets-hrrr   notebook 01, Texas wells and pipelines in Winter Storm Uri
+    01-energy-assets-hrrr   notebook 01, University Lands wells and pipelines in Winter Storm Uri
 
 Re-render after editing:
 
@@ -117,8 +117,8 @@ OVERVIEW = dict(
 
 ENERGY_ASSETS = dict(
     badge_label="01",
-    title="Texas wells and pipelines in Winter Storm Uri",
-    subtitle="HRRR hourly analyses → a Zarr cube → 28,000 wells and 1,400 pipelines → two SQL recipes → two pyramids",
+    title="University Lands wells and pipelines in Winter Storm Uri",
+    subtitle="HRRR hourly analyses → a Zarr cube → 28,000 wells and 1,400 pipeline segments → two SQL recipes → two pyramids",
     series_text="Data cubes · Part 1",
     accent=ACCENT,
     tint=TINT,
@@ -131,19 +131,19 @@ ENERGY_ASSETS = dict(
         ),
         Stage(
             title="Wells and pipelines",
-            subtitle="Well locations and EIA pipelines for the same box, the lines cut to it",
+            subtitle="University Lands wells and EIA pipeline segments for the same box, the lines cut to it",
             glyph=g_assets_on_grid,
             chip_text="WellsDownloader",
         ),
         Stage(
             title="Register, tag, sample",
-            subtitle="Bilinear at each well, cell by cell along each pipeline, the cube version on every row",
+            subtitle="Bilinear at each well, cell by cell along each segment, the cube version on every row",
             glyph=ex.g_sites_series,
             chip_text="gbx_zarr_sample",
         ),
         Stage(
             title="Two SQL recipes",
-            subtitle="Wells below minus 10 C for six hours, and the mean temperature along each pipeline",
+            subtitle="Wells below minus 10 C for six hours, and the mean temperature along each pipeline segment",
             glyph=g_cold_hours,
             chip_text="%sql",
         ),
@@ -155,7 +155,7 @@ ENERGY_ASSETS = dict(
         ),
     ],
     footer_chips=["gbx_zarr_register", "gbx_zarr_tag", "gbx_zarr_sample", "gbx_zarr_sample_lines", "gbx_zarr_pyramid", "zarr_cube_layer"],
-    footer_note="NOAA HRRR · EIA · Texas RRC",
+    footer_note="NOAA HRRR · EIA · University Lands",
 )
 
 

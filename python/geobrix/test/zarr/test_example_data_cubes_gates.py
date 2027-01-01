@@ -1,0 +1,195 @@
+"""The data-cubes example notebooks: the helpers that decide whether a step is kept or rebuilt.
+
+``config_nb`` gives every notebook of the series ``stamp``, ``tree_digest``, ``persist`` and
+``stamped_dir``. A kept table or folder carries the stamp of what it was built from, so a changed
+input, a changed parameter or an interrupted build rebuilds it. These rows pin that, on the local
+Delta session, by running the notebook's own helper cell.
+"""
+
+import json
+import os
+import pathlib
+
+import pytest
+
+CONFIG_NB = (
+    pathlib.Path(__file__).resolve().parents[4]
+    / "examples/notebooks/data-cubes/config_nb.ipynb"
+)
+
+pytestmark = pytest.mark.skipif(
+    not CONFIG_NB.exists(), reason="the example notebook is not in this checkout"
+)
+
+
+def _helper_cell():
+    for c in json.loads(CONFIG_NB.read_text())["cells"]:
+        src = "".join(c["source"])
+        if c["cell_type"] == "code" and "def persist(" in src:
+            return src
+    raise AssertionError("config_nb has no cell that defines persist")
+
+
+@pytest.fixture
+def gates(spark_delta, tmp_path):
+    """The helper cell's namespace on the local session, with FORCE_RELOAD False; tables are dropped after."""
+    ns = {"spark": spark_delta, "FORCE_RELOAD": False}
+    exec(compile(_helper_cell(), str(CONFIG_NB), "exec"), ns)
+    ns["tmp"] = tmp_path
+    made = []
+    ns["table"] = lambda name: made.append(name) or name
+    yield ns
+    for t in made:
+        spark_delta.sql(f"DROP TABLE IF EXISTS {t}")
+
+
+class Counter:
+    """A make() that counts its calls and can be told to die."""
+
+    def __init__(self, spark, rows=3, fail=False):
+        self.spark, self.rows, self.fail, self.calls = spark, rows, fail, 0
+
+    def __call__(self):
+        self.calls += 1
+        if self.fail:
+            raise RuntimeError("the build died")
+        return self.spark.range(self.rows)
+
+
+def test_a_stamp_changes_with_any_part(gates):
+    stamp = gates["stamp"]
+    base = stamp("wells", (-104.5, 30.5, -100.5, 33.5), 28753)
+    assert stamp("wells", (-104.5, 30.5, -100.5, 33.5), 28753) == base
+    assert stamp("wells", (-104.5, 30.5, -100.5, 33.6), 28753) != base  # the box
+    assert (
+        stamp("wells", (-104.5, 30.5, -100.5, 33.5), 28754) != base
+    )  # the source count
+    assert stamp((-104.5, 30.5, -100.5, 33.5), "wells", 28753) != base  # the order
+    assert isinstance(base, str) and len(base) == 16
+
+
+def test_a_table_is_kept_only_for_the_same_stamp(gates, spark_delta):
+    persist, table = gates["persist"], gates["table"]("gate_kept")
+    make = Counter(spark_delta)
+    df, built = persist(table, make, "a")
+    assert built and make.calls == 1 and df.count() == 3
+    df, built = persist(table, make, "a")
+    assert not built and make.calls == 1 and df.count() == 3  # same stamp: kept
+    df, built = persist(table, make, "b")
+    assert built and make.calls == 2  # a changed input: rebuilt
+    assert gates["table_stamp"](table) == "b"
+
+
+def test_force_reload_rebuilds_a_kept_table(gates, spark_delta):
+    persist, table = gates["persist"], gates["table"]("gate_force")
+    make = Counter(spark_delta)
+    persist(table, make, "a")
+    gates["FORCE_RELOAD"] = True
+    _, built = persist(table, make, "a")
+    assert built and make.calls == 2
+
+
+def test_a_table_without_a_stamp_is_rebuilt(gates, spark_delta):
+    """A table from an older run, or one written by hand, says nothing about its input."""
+    persist, table = gates["persist"], gates["table"]("gate_legacy")
+    spark_delta.range(5).write.saveAsTable(table)
+    make = Counter(spark_delta)
+    df, built = persist(table, make, "a")
+    assert built and df.count() == 3
+
+
+def test_an_interrupted_rebuild_never_keeps_the_old_stamp(gates, spark_delta):
+    """A built, B dies mid-build, A again: the table must be rebuilt, not kept as A."""
+    persist, table = gates["persist"], gates["table"]("gate_interrupted")
+    good = Counter(spark_delta, rows=3)
+    persist(table, good, "a")
+    with pytest.raises(RuntimeError, match="died"):
+        persist(table, Counter(spark_delta, fail=True), "b")
+    assert gates["table_stamp"](table) is None
+    again = Counter(spark_delta, rows=4)
+    df, built = persist(table, again, "a")
+    assert built and again.calls == 1 and df.count() == 4
+
+
+def test_a_folder_is_built_once_per_stamp(gates):
+    stamped_dir, root = gates["stamped_dir"], gates["tmp"] / "out"
+    calls = []
+
+    def build(path):
+        calls.append(path)
+        (pathlib.Path(path) / "sub").mkdir(parents=True)
+        (pathlib.Path(path) / "sub" / f"f{len(calls)}").write_text("x")
+
+    assert stamped_dir(str(root), "a", build) is True
+    assert stamped_dir(str(root), "a", build) is False  # kept
+    assert len(calls) == 1
+    assert stamped_dir(str(root), "b", build) is True  # changed input
+    assert [p.name for p in (root / "sub").iterdir()] == [
+        "f2"
+    ]  # rebuilt from an empty folder
+
+
+def test_a_partial_folder_is_repaired(gates):
+    """A copy that died leaves files and no stamp: the next run removes them and builds again."""
+    stamped_dir, root = gates["stamped_dir"], gates["tmp"] / "out"
+
+    def dying(path):
+        (pathlib.Path(path)).mkdir(parents=True)
+        (pathlib.Path(path) / "half").write_text("x")
+        raise RuntimeError("the copy died")
+
+    with pytest.raises(RuntimeError, match="died"):
+        stamped_dir(str(root), "a", dying)
+    assert not pathlib.Path(f"{root}.stamp").exists()
+
+    def whole(path):
+        (pathlib.Path(path)).mkdir(parents=True)
+        (pathlib.Path(path) / "whole").write_text("y")
+
+    assert stamped_dir(str(root), "a", whole) is True  # same stamp, yet rebuilt
+    assert [p.name for p in root.iterdir()] == ["whole"]
+
+
+def test_a_folder_with_files_but_no_stamp_is_rebuilt(gates):
+    stamped_dir, root = gates["stamped_dir"], gates["tmp"] / "out"
+    root.mkdir()
+    (root / "old").write_text("x")
+
+    def build(path):
+        pathlib.Path(path).mkdir(parents=True, exist_ok=True)
+        (pathlib.Path(path) / "new").write_text("y")
+
+    assert stamped_dir(str(root), "a", build) is True
+    assert [p.name for p in root.iterdir()] == ["new"]
+
+
+def test_force_reload_rebuilds_a_kept_folder(gates):
+    stamped_dir, root = gates["stamped_dir"], gates["tmp"] / "out"
+    n = []
+
+    def build(path):
+        n.append(1)
+        pathlib.Path(path).mkdir(parents=True, exist_ok=True)
+
+    stamped_dir(str(root), "a", build)
+    gates["FORCE_RELOAD"] = True
+    assert stamped_dir(str(root), "a", build) is True and len(n) == 2
+
+
+def test_the_tree_digest_follows_the_files(gates):
+    tree_digest, root = gates["tree_digest"], gates["tmp"] / "cube"
+    (root / "TMP").mkdir(parents=True)
+    (root / "TMP" / "0.0.0").write_bytes(b"abcd")
+    first = tree_digest(str(root))
+    assert tree_digest(str(root)) == first
+    (root / "TMP" / "0.0.1").write_bytes(b"ab")  # a chunk is added: a longer cube
+    added = tree_digest(str(root))
+    assert added != first
+    (root / "TMP" / "0.0.1").write_bytes(b"abc")  # a chunk of another size
+    assert tree_digest(str(root)) not in (first, added)
+    same_size = tree_digest(str(root))
+    os.utime(
+        root / "TMP" / "0.0.1", (1_000_000_000, 1_000_000_000)
+    )  # copied again: same names and sizes
+    assert tree_digest(str(root)) != same_size
+    assert tree_digest(str(root / "missing")) == tree_digest(str(gates["tmp"] / "none"))

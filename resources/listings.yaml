@@ -259,7 +259,7 @@ examples:
         from the public hrrrzarr archive and writes them as one Zarr data cube on a Volume. It registers the cube as a
         Unity Catalog table and tags the version.
       - >-
-        It samples the cube at 28,753 Texas wells for every hour with the bilinear method, and along 1,475 pipelines
+        It samples the cube at 28,753 University Lands wells for every hour with the bilinear method, and along 1,475 pipeline segments
         cell by cell, with the cube version on every row. Two SQL recipes then find the wells below minus 10 degrees
         Celsius for six hours or more, and the mean temperature along each pipeline.
       - >-
@@ -272,7 +272,7 @@ examples:
       - Serverless environment 6 on Python 3.12, with no JAR. The install cell adds the `zarr` and `vizx` extras of the environment 6 wheel.
       - GeoBrix 0.6.2. The install cell takes the wheel from the GitHub release.
       - A catalog you can write to. The notebook creates a schema and a Volume named `data` if they are missing, and writes two Unity Catalog tables and a cube.
-      - Network access to the public `hrrrzarr` bucket on AWS, and to the ArcGIS services of the wells and the pipelines. The cube is a few hundred MB at the default size.
+      - Network access to the public `hrrrzarr` bucket on AWS, and to the ArcGIS services of the wells and the pipelines. The cube is 8.1 MB at the default size, and the two pyramids add 43.7 MB.
     tags: [zarr, data-cube, hrrr, weather, wells, pipelines, oil-and-gas, time-series, sampling, pyramid, unity-catalog]
   bigdata-formats:
     tagline: "Take open GeoParquet to governed tables, fast spatial queries and map tiles"
@@ -640,7 +640,7 @@ assets:
       Find and download satellite imagery and open datasets from STAC and Earthdata. Search STAC catalogs and download
       imagery and elevation data, or pull NASA Earthdata products. The sample downloaders fetch open datasets for the
       examples: Overture buildings, NAIP, 3DEP elevation, LiDAR, Sentinel-5P, EMIT, HLS, WorldPop, gridded weather,
-      Texas wells and any ArcGIS feature layer. The sample data bundles are in the get-started guide. Search terms:
+      University Lands wells and any ArcGIS feature layer. The sample data bundles are in the get-started guide. Search terms:
       STAC, Sentinel-2, NAIP, 3DEP elevation, NASA Earthdata, HLS, EMIT, Overture, WorldPop, LiDAR download. This is a
       guide to one area of GeoBrix. It names every Python package that covers the area, with links to the docs pages
       that describe them.

@@ -277,7 +277,7 @@ series:
     links: [writers/tile-series, api/tiles-functions, api/vectorx-functions, api/vizx-pmtiles, installation]
 
   - id: data-cubes
-    title: "Data cubes: Texas wells and pipelines in Winter Storm Uri"
+    title: "Data cubes: University Lands wells and pipelines in Winter Storm Uri"
     path: examples/notebooks/data-cubes
     docs_page: notebooks/data-cubes
     type: notebook-series

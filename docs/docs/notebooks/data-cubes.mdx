@@ -6,7 +6,7 @@ sidebar_label: Data Cubes
 
 import ZarrNav from '@site/src/components/ZarrNav';
 
-# Data Cubes from Real Data: Texas Wells and Pipelines in Winter Storm Uri
+# Data Cubes from Real Data: University Lands Wells and Pipelines in Winter Storm Uri
 
 <ZarrNav current="notebook" />
 
@@ -46,23 +46,23 @@ Python helpers: `sample.EiaPipelinesDownloader`, `sample.HrrrZarrDownloader`, `s
 Tested with GeoBrix 0.6.1.
 {/* END GENERATED what-this-shows */}
 
-## Notebook 01: Texas wells and pipelines in Winter Storm Uri
+## Notebook 01: University Lands wells and pipelines in Winter Storm Uri
 
-The notebook reads a week of hourly weather at every well and along every pipeline of the Permian Basin. Winter Storm Uri brought a week of severe cold to Texas in mid-February 2021. The question is how cold it got at each asset, and for how many hours.
+The notebook reads a week of hourly weather at each University Lands well and along each pipeline segment in a box on the Permian Basin. Winter Storm Uri brought a week of severe cold to Texas in mid-February 2021. The question is how cold it got at each asset, and for how many hours.
 
-The data is NOAA HRRR, the High-Resolution Rapid Refresh, a 3 km weather model over the United States. The University of Utah keeps one small Zarr store for each hour. The assets are 28,753 well records of the Texas Railroad Commission and the pipelines of the U.S. Energy Information Administration.
+The data is NOAA HRRR, the High-Resolution Rapid Refresh, a 3 km weather model over the United States. The University of Utah keeps one small Zarr store for each hour. The wells are the 28,753 records of the University Lands layer that fall in the box. University Lands is the land manager of the University of Texas System, so the layer lists the wells on its acreage in West Texas. It is not every well of the Permian Basin or of Texas. The pipeline segments are from the U.S. Energy Information Administration. The box reaches into southeast New Mexico, so a segment can lie there.
 
 It takes the cube through seven steps:
 
-1. **Stage** 192 hourly analyses, 2021-02-13 to 2021-02-20, over the Permian Basin as one Zarr cube on a Volume: `HrrrZarrDownloader`.
-2. **Load** the wells with `WellsDownloader` and the pipelines with `EiaPipelinesDownloader`. The pipelines are cut to the box.
+1. **Stage** 192 hourly analyses, 2021-02-13 to 2021-02-20, over a box on the Permian Basin as one Zarr cube on a Volume: `HrrrZarrDownloader`.
+2. **Load** the wells with `WellsDownloader` and the pipeline segments with `EiaPipelinesDownloader`. The segments are cut to the box.
 3. **Register and tag** the cube with `gbx_zarr_register` and `gbx_zarr_tag`, so every sample says which version it read.
-4. **Sample** the cube at each well with the bilinear method, and at every cell along each pipeline: `gbx_zarr_sample` and `gbx_zarr_sample_lines`. Both go to Delta tables clustered by asset and time.
-5. **Read one hour in place** from the archive's own layout, with the coordinates found two groups up and `grid_crs` giving the projection. It agrees with the cube.
-6. **Run two SQL recipes** on the tables. One finds wells below minus 10 degrees Celsius for six hours or more. The other gives the mean temperature along each pipeline.
+4. **Sample** the cube at each well with the bilinear method, and at every cell along each pipeline segment: `gbx_zarr_sample` and `gbx_zarr_sample_lines`. Both go to Delta tables clustered by asset and time.
+5. **Read one hour in place** from the archive's own layout, with the coordinates found two groups up and `grid_crs` giving the projection. It agrees with the cube at every well.
+6. **Run two SQL recipes** on the tables. One finds wells below minus 10 degrees Celsius for six hours or more. The other gives the mean temperature along each pipeline segment.
 7. **Build two pyramids** of the cube with `gbx_zarr_pyramid`: one on the HRRR grid and one on the web map grid. Each is drawn on a map with `zarr_cube_layer`, with a slider for the hours.
 
-![Texas wells and pipelines in Winter Storm Uri: stage HRRR, register and tag it, sample wells and pipelines, run two warehouse recipes, build two pyramids](../../../resources/images/diagrams/data-cubes/01-energy-assets-hrrr.png)
+![University Lands wells and pipelines in Winter Storm Uri: stage HRRR, register and tag it, sample wells and pipeline segments, run two warehouse recipes, build two pyramids](../../../resources/images/diagrams/data-cubes/01-energy-assets-hrrr.png)
 
 :::tip View on GitHub
 **[examples/notebooks/data-cubes](https://github.com/databrickslabs/geobrix/tree/main/examples/notebooks/data-cubes)** — download `01_energy_assets_hrrr.ipynb` and `config_nb.ipynb`, and import both into your Databricks workspace to run.
@@ -74,30 +74,30 @@ The notebook needs no JAR. It targets **Serverless environment 6** with the env6
 
 ### What the run measured
 
-On Serverless environment 6, a cold run of the whole notebook takes 7.7 minutes. Downloads and copies are included. A rerun keeps the cube and the tables, and skips them.
+On Serverless environment 6, a cold run of the whole notebook takes 7.7 minutes. Downloads and copies are included. A rerun keeps each step whose input is the same, and builds again each step whose input changed. Only the `default` size was run.
 
 | Step | Result |
 |---|---|
-| Copy 192 hours of 3 variables | 59 s, 0.31 s an hour. The cube is 120 x 133 cells of 3 km, in 14 files and 8.1 MB. |
-| Sample the wells | 5,520,576 well-hours in 45 s, about 122,000 a second. |
-| Sample the pipelines | 1,802,880 samples in 22 s. 1,475 pipelines, 9,390 cells an hour, 18,897 km. |
-| Native pyramid | 1 level, 16 objects, 7.9 MB, 18 s. |
-| Web map pyramid | 7 levels, z0 to z6, 106 objects, 35.8 MB, 79 s. |
+| Copy 192 hours of 3 variables | 58 s, 0.30 s an hour. The cube is 120 x 133 cells of 3 km, in 14 files and 8.1 MB. |
+| Sample the wells | 5,520,576 well-hours in 45 s, about 123,000 a second. The time is end to end: the sample, the Delta write and the count. |
+| Sample the pipeline segments | 1,802,880 samples in 21 s. 1,475 segments, 9,390 cells an hour, 18,897 km. |
+| Native pyramid | 1 level, 16 objects, 7.9 MB, 17 s. |
+| Web map pyramid | 7 levels, z0 to z6, 106 objects, 35.8 MB, 79 s. Level z6 is 25.5 MB. The six coarser levels add 10.3 MB. |
 
-The native pyramid is 4.5 times smaller, because it keeps the cube's own grid and the web map pyramid also holds six coarser levels. The archive stores float16 numbers. On one local core, decoding one 150 x 150 chunk takes 0.4 ms, and widening it to float64 takes 0.02 ms. Decoding is not a cost here.
+The two pyramids have different numbers of levels, so their sizes do not rank them. The finest web map level is 3.2 times the native level. The archive stores float16 numbers. On one local core, decoding one 150 x 150 chunk takes 0.4 ms, and widening it to float64 takes 0.02 ms. Decoding is not a cost here.
 
 ### What the week shows
 
 - The wells averaged minus 13.9 degrees Celsius on 2021-02-15. The coldest hour, 13:00 UTC that day, averaged minus 17.5.
-- Every well-hour was below freezing from 2021-02-13 to 2021-02-15. By 2021-02-20 the share was 45%.
-- The coldest sample at any well was minus 20.9 degrees Celsius. All 28,753 wells had a run of six hours or more below minus 10 degrees. The longest run was 52 hours.
-- The coldest mean along a pipeline was minus 22.4 degrees, on a natural gas line at 13:00 UTC on 2021-02-19.
+- The share of well-hours below freezing rounds to 100% on each of 2021-02-13, 2021-02-14 and 2021-02-15. By 2021-02-20 the share was 45%.
+- The coldest sample at any well was minus 20.9 degrees Celsius. All 28,753 wells had a run of six hours or more below minus 10 degrees, so the recipe does not separate them here. The longest run was 52 hours.
+- The coldest mean along a pipeline segment was minus 22.4 degrees, on a natural gas segment at 13:00 UTC on 2021-02-19.
 
-The tables say only what the cube holds. They say nothing about what any operator did. The well layer includes shut-in and plugged wells, and the `status` column lets a query leave them out.
+The tables say only what the cube holds. They say nothing about what any operator did. The well layer includes closed wells, and the `status` column, the University Lands `Cycle`, lets a query leave them out.
 
 ### The paths agree
 
-The staged cube is one cube with its projection. The archive is not. One hour is a store whose array sits three groups deep. Its coordinates sit two groups above it, and it has no grid mapping. GeoBrix finds a coordinate in the nearest ancestor group, and `grid_crs` gives the projection. The notebook registers one archive hour in place and samples the same wells. The two paths give the same temperature at every well.
+The staged cube is one cube with its projection. The archive is not. One hour is a store whose array sits three groups deep. Its coordinates sit two groups above it, and it has no grid mapping. GeoBrix finds a coordinate in the nearest ancestor group, and `grid_crs` gives the projection. The notebook registers one archive hour in place and samples the same wells. All 28,753 wells match, none lacks a value, and the largest difference is 0.000000 K. Both paths read the same archive, so this shows that the two read paths agree.
 
 ---
 
@@ -106,14 +106,14 @@ The staged cube is one cube with its projection. The archive is not. One hour is
 | File | Purpose |
 |---|---|
 | `01_energy_assets_hrrr.ipynb` | The walk-through: stage, load, register, sample, read in place, recipes, pyramids. |
-| `config_nb.ipynb` | The install, the Unity Catalog location, the function registration and a helper that writes a table once. The notebook runs it with `%run`. |
+| `config_nb.ipynb` | The install, the Unity Catalog location, the function registration and the helpers that keep a step when its input is the same and build it again when it changed. The notebook runs it with `%run`. |
 | `README.md` | Setup instructions, the `SIZE` settings and what the notebook writes. |
 
 ## Data
 
 - **Weather: NOAA HRRR.** The archive `hrrrzarr` is the University of Utah copy of the NOAA High-Resolution Rapid Refresh. It is listed with the NOAA HRRR entry in the AWS Registry of Open Data. NOAA states that its data "are open to the public and can be used as desired". NOAA asks for attribution, and does not allow a claim of endorsement. The cube is cut to a box, so it is modified data and not NOAA's original. See the [HRRR downloader](../sample-data/hrrr-zarr-downloader#licence).
 - **Pipelines: U.S. Energy Information Administration.** The crude oil and natural gas pipeline layers state "None (public use)" and give no warranty. They date from January 2020. See the [EIA pipelines downloader](../sample-data/eia-pipelines-downloader).
-- **Wells: Texas Railroad Commission well records.** The `WellSHL` layer is a public ArcGIS Online feature service. It states no licence. It holds 28,840 wells, all in West Texas. See the [wells downloader](../sample-data/wells-downloader).
+- **Wells: University Lands, University of Texas System.** The `WellSHL` layer is a public ArcGIS Online feature service owned by University Lands. It states no licence, no copyright and no description, so nothing written allows or forbids reuse. Credit University Lands, and check its terms before you redistribute the data. The layer holds 28,840 wells on University Lands acreage, in 22 counties of West Texas, and is edited daily. It is not the Texas Railroad Commission's well data. See the [wells downloader](../sample-data/wells-downloader).
 
 ## Sizes
 
@@ -121,8 +121,8 @@ The staged cube is one cube with its projection. The archive is not. One hour is
 
 | `SIZE` | Box | Hours |
 |---|---|---|
-| `default` | the Permian Basin, 104.5 W to 100.5 W and 30.5 N to 33.5 N | 192, 2021-02-13 to 2021-02-20 |
+| `default` | a box on the Permian Basin, 104.5 W to 100.5 W and 30.5 N to 33.5 N | 192, 2021-02-13 to 2021-02-20 |
 | `ladder1` | all of Texas, 106.7 W to 93.5 W and 25.8 N to 36.6 N | 192, the same week |
 | `ladder2` | all of Texas | 672, the whole of 2021-02 |
 
-The well layer holds 28,840 wells, all in West Texas. A bigger box grows the cube and the pipelines, not the wells.
+Only `default` has been run and timed. The other two sizes use the same code, and their times and sizes are not measured. The University Lands layer holds 28,840 wells, all in West Texas. A bigger box grows the cube and the pipeline segments, not the wells.

@@ -3686,7 +3686,8 @@ def gbx_zarr_write(
       must not exist, or be empty; it gets an ownership ledger (the Delta table
       ``_gbx_owner``, which decides which table owns the root, one winner even when
       several claim it at once) and an owner marker naming the table. ``chunks``
-      (``"maps"``, ``"series"``, ``"balanced"`` or a dict of dimension to size), ``shards``
+      (``"maps"``, ``"series"``, ``"balanced"``, ``"web"`` (since 0.6.2: 256 x 256 cells, one step per
+      chunk, one web map tile) or a dict of dimension to size), ``shards``
       (``None`` computes them, a dict sets some, ``False`` means none) and ``codecs`` (the
       inner chunk's codec chain, as Zarr v3 codec documents or zarr codec objects; default
       ``bytes`` + ``zstd`` level 3 + ``crc32c``) lay out each array; coordinates are one

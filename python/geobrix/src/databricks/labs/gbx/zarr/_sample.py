@@ -2432,8 +2432,9 @@ def gbx_zarr_sample(
     ``nearest`` take it), ``"previous"`` (the label at or before: an exact label is read as itself), ``"linear"`` (the
     two labels either side, blended by distance; in time and in space together the weights multiply, and a variable
     comes out ``DOUBLE``; the label column is the row's own label) or ``"exact"`` (the label itself, compared in the
-    labels' own dtype). A label outside the store's range is read by ``nearest`` and ``previous`` as the end label,
-    unless ``at_tolerance`` is given; ``linear`` and ``exact`` give ``NULL`` there. ``linear`` needs an order and a
+    labels' own dtype). A label outside the store's range is read by ``nearest`` as the end label on either side, and
+    by ``previous`` as the last label after the range and ``NULL`` before it, unless ``at_tolerance`` refuses it;
+    ``linear`` and ``exact`` give ``NULL`` there. ``linear`` needs an order and a
     distance, so it takes time, duration and number dimensions; ``previous`` takes those and not text or boolean
     dimensions (``ValueError``), which take ``exact`` and ``nearest`` (an equal label). With ``linear``, a step that has
     no data (``NaN``, a masked cell) is dropped and the other weights are renormalised to one, as they are for

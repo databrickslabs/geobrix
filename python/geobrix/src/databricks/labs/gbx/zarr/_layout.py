@@ -145,7 +145,8 @@ def chunk_layout(
 ) -> tuple[tuple[int, ...], tuple[int, ...]]:
     """``(chunks, shards)`` for an array of ``shape`` and ``dtype`` with dimensions ``dims``.
 
-    ``preset`` is ``"maps"``, ``"series"``, ``"balanced"`` or a dict of dimension name to
+    ``preset`` is ``"maps"``, ``"series"``, ``"balanced"``, ``"web"`` (since 0.6.2: 256 x 256 spatial
+    cells, one step on every leading dimension, so one chunk is one web map tile) or a dict of dimension name to
     chunk size; a dimension the dict does not name takes the ``balanced`` size. Sizes in a
     dict are used as given (an append dimension may want chunks longer than today's data).
     """

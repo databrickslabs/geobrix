@@ -1281,15 +1281,18 @@ def _finished_spark_fields(cfg, stats):
 
 
 def _through_spark(df, cfg, units, stats):
-    """``df`` (the pieces of the zones, ``_piece_fields``) read in tasks, a unit's pieces together, and finished: a zone
-    whose cells lie in one unit in its task, the others by one ``groupBy`` of their partial states. Returns the
-    finished rows (``_KEY``, ``_KEY2``, the dimension columns, ``cells``, the statistics).
+    """``df`` (the pieces of the zones, ``_piece_fields``) read in tasks, a unit's pieces together, and finished: the
+    zones of a unit whose zones all lie in it in its task, the zones of the other units by one ``groupBy`` of their
+    partial states. A unit goes to one branch, so each chunk is read once. Returns the finished rows (``_KEY``,
+    ``_KEY2``, the dimension columns, ``cells``, the statistics).
     """
     from pyspark.sql import functions as F
     from pyspark.sql import types as T
 
     parts = cfg.parts or max(1, min(len(units), _sample._MAX_PARTITIONS))
-    shuffled = _sample._fan_out(df, cfg.n_slabs).repartition(parts, _sample._UID)
+    shuffled = _sample._by_unit_kind(
+        _sample._fan_out(df, cfg.n_slabs).repartition(parts, _sample._UID)
+    )  # a unit goes to one branch, so each chunk is read once
     fields, second = _fields_of(stats), "sum" in stats
     cap = _cell_cap()
 
@@ -1308,6 +1311,7 @@ def _through_spark(df, cfg, units, stats):
         )
         return (
             shuffled.where(kept)
+            .drop(_sample._WHOLE)
             .sortWithinPartitions(_sample._UID, _sample._KEY, _sample._KEY2)
             .mapInArrow(closure, schema)
         )
@@ -1317,7 +1321,7 @@ def _through_spark(df, cfg, units, stats):
         T.StructField(_sample._KEY2, T.LongType()),
     ]
     finished = T.StructType([*keys, *_finished_spark_fields(cfg, stats)])
-    solo = read(F.col(_sample._SOLO), _solo_task, finished)
+    solo = read(F.col(_sample._WHOLE), _solo_task, finished)
     names = _state_cols(cfg, (*fields, _SUM_F) if second else fields)
     plain = _finished_spark_fields(cfg, stats)[: -len(_out_names(cfg, stats))]
     state_schema = T.StructType(
@@ -1328,7 +1332,7 @@ def _through_spark(df, cfg, units, stats):
             *(T.StructField(c, T.DoubleType()) for _, _, c in names),
         ]
     )
-    states = read(~F.col(_sample._SOLO), _seam_task, state_schema)
+    states = read(~F.col(_sample._WHOLE), _seam_task, state_schema)
     agg = [F.first(_sample._q(f.name)).alias(f.name) for f in plain]
     for _, f, c in names:
         op = F.min if f == "min" else F.max if f == "max" else F.sum

@@ -1284,3 +1284,46 @@ def exact_sum_reference(vals, lat, lon, lv, periodic=False):
     valid = ~np.isnan(vals)
     total = Wy @ np.where(valid, vals, 0.0).astype("f8") @ Wx.T
     return total, Wy @ valid.astype("f8") @ Wx.T
+
+
+def log_unit_reads(monkeypatch, module, log):
+    """Log each unit the read tasks of ``module`` open, one JSON line a unit, to the file ``log``.
+
+    The tasks run in Spark's Python workers, where a patch made in the test process does not reach. So this wraps the
+    closure that ``module.bounded_closure`` returns: the wrapper is a local function (pickled by value), and it patches
+    ``_UnitReader`` in the worker for the length of the task. Returns a function that gives the logged units.
+    """
+    real_bounded = module.bounded_closure
+    path = str(log)
+
+    def bounded(spark, access, make):
+        closure, rest = real_bounded(spark, access, make)
+
+        def run(batches, closure=closure, path=path):
+            from databricks.labs.gbx.zarr import _read
+
+            real = _read._UnitReader.__init__
+
+            def counting(self, cfg, unit, *a, **k):
+                with open(path, "a") as f:
+                    f.write(unit.to_json() + "\n")
+                return real(self, cfg, unit, *a, **k)
+
+            _read._UnitReader.__init__ = counting
+            try:
+                yield from closure(batches)
+            finally:
+                _read._UnitReader.__init__ = real
+
+        return run, rest
+
+    monkeypatch.setattr(module, "bounded_closure", bounded)
+
+    def units():
+        try:
+            with open(path) as f:
+                return [line.strip() for line in f if line.strip()]
+        except FileNotFoundError:
+            return []
+
+    return units

@@ -1035,3 +1035,38 @@ def test_the_weight_outside_the_grid_is_the_same_on_every_route(
     assert got.keys() == base.keys()
     for k in base:
         _same(base[k], got[k], ["time", *cols])
+
+
+def test_a_chunk_with_a_zone_across_chunks_and_a_zone_inside_is_read_once(
+    spark_delta, tmp_path, monkeypatch
+):
+    """One zone spans two chunks (the merge), one lies inside the second chunk (finished in its task). The chunk that
+    holds both is still read once: the spec's measure is that the chunks read equal the distinct chunks needed.
+    """
+    from databricks.labs.gbx.zarr import _sample, _zonal
+
+    src = str(
+        H.era5_box_store(
+            tmp_path / "s.zarr", hours=1, nan_box=False, chunks=(1, 20, 20)
+        )
+    )
+    wkts = [
+        "POLYGON ((-96 26, -94 26, -94 29, -96 29, -96 26))",  # across lon -95, a chunk edge
+        "POLYGON ((-93 26, -92 26, -92 27, -93 27, -93 26))",  # inside the chunk east of it
+    ]
+    cols = ["cells", "mean_sea_level_pressure_mean"]
+    driver = _by_zone(
+        gbx_zarr_zonal_stats(spark_delta, _zones(spark_delta, wkts), src).collect(),
+        "time",
+    )
+    monkeypatch.setattr(_sample, "_POINT_LIMIT", 0)
+    reads = H.log_unit_reads(monkeypatch, _zonal, tmp_path / "reads.log")
+    spark = _by_zone(
+        gbx_zarr_zonal_stats(spark_delta, _zones(spark_delta, wkts), src).collect(),
+        "time",
+    )
+    for k in driver:
+        _same(driver[k], spark[k], cols)
+    opened = reads()
+    assert len(set(opened)) == 2  # the two chunks the zones touch
+    assert len(opened) == len(set(opened))  # each read once, not once a branch

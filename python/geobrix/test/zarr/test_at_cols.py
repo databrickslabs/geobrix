@@ -1242,3 +1242,35 @@ def test_a_unit_held_for_stitching_respects_the_memory_budget(monkeypatch):
     assert all(
         b.nbytes <= share + 100 * 2_100 for b in cut
     )  # never more than the share plus the batch that crossed it
+
+
+@pytest.mark.parametrize("limit", [None, 10], ids=["tasks", "large"])
+def test_a_linear_sample_reads_each_unit_once_with_rows_on_and_between_the_hours(
+    spark_delta, box, monkeypatch, tmp_path, limit
+):
+    """A row exactly on an hour reads one unit, a row between two hours reads two. With both kinds in a unit, the unit
+    is still read once: the spec's measure is that the chunks read equal the distinct chunks needed.
+    """
+    want = {}
+    rows = [
+        (i, _wkt(20 + i % 5, 39 + i % 7), _h(i % 5, 0 if i % 4 == 0 else (7 * i) % 60 or 1))
+        for i in range(200)
+    ]  # fmt: skip  # a quarter exactly on the hour, the rest between hours 0 and 5
+    want = _by_id(
+        _sample_at(spark_delta, box, rows, at_method="linear", method="bilinear")
+    )
+    monkeypatch.setattr(_sample, "_DRIVER_BYTES", -1)
+    if limit:
+        monkeypatch.setattr(_sample, "_POINT_LIMIT", limit)
+    reads = H.log_unit_reads(monkeypatch, _sample, tmp_path / "reads.log")
+    got = _by_id(
+        _sample_at(spark_delta, box, rows, at_method="linear", method="bilinear")
+    )
+    assert {k: (r["time"], r[VAR]) for k, r in got.items()} == {
+        k: (r["time"], r[VAR]) for k, r in want.items()
+    }
+    opened = reads()
+    assert (
+        len(set(opened)) == 6
+    )  # hours 0 to 5, one chunk each: the units the rows need
+    assert len(opened) == len(set(opened))  # each read once, not once for each branch

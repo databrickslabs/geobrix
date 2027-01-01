@@ -1836,25 +1836,44 @@ def _merge_seam(states, cfg: _SampleConfig, carry, schema):
     )
 
 
+_WHOLE = "__gbx_whole"  # all the rows of the row's unit are solo: the solo branch reads that unit, else the seam one
+
+
+def _by_unit_kind(shuffled):
+    """``shuffled`` (partitioned by ``_UID``) with ``_WHOLE``: whether every row of the row's unit is ``_SOLO``.
+
+    A unit is read by one branch only, so each chunk is read once. A unit whose rows are all solo goes to the solo
+    branch. A unit with any seam row goes to the seam branch whole, its solo rows too: a solo point there has one
+    partial state a step, which the merge finishes as it is. The window needs no exchange of its own, because the rows
+    are already partitioned by ``_UID``.
+    """
+    from pyspark.sql import Window
+    from pyspark.sql import functions as F
+
+    return shuffled.withColumn(
+        _WHOLE,
+        F.min(F.col(_SOLO).cast("int")).over(Window.partitionBy(_UID)) == 1,
+    )
+
+
 def _bilinear_through_spark(df, cfg: _SampleConfig, units: dict[int, str], schema):
     """``df`` (the weighted cells of the points: their columns, ``_KEY``, ``_KEY2``, ``_WGT``, ``_UID``, ``_ROW``,
     ``_COL``, ``_SOLO``, and ``_N`` when identical rows were folded) read in tasks, a unit's cells together (the
-    partitioning of ``_through_spark``, sorted by unit then point). A point whose cells lie in one chunk (nearly all
-    of them) is finished in its task. A point across chunks sends its partial states to one ``groupBy`` (spec 3.5.2),
-    and the two results are one frame.
+    partitioning of ``_through_spark``, sorted by unit then point). A unit whose points all lie in one chunk is
+    finished in its task. A unit with any point across chunks sends the partial states of all its points to one
+    ``groupBy`` (spec 3.5.2), and the two results are one frame.
 
     The cells are shuffled once, to both branches: the parse, the projection and the weights run once, not once a
-    branch. Each branch then reads only the cells of its own kind, so a chunk that holds cells of both kinds is read by
-    both (a read stage that served both would send every finished row through a second shuffle: the solo rows are
-    most of the output). A folded row (``_N`` identical rows) is read once and its finished rows are repeated ``_N``
-    times at the end.
+    branch. Each unit goes to one branch (``_by_unit_kind``), so each chunk is read once. The cost is that the solo
+    points of a unit with seam points are merged too. A folded row (``_N`` identical rows) is read once and its
+    finished rows are repeated ``_N`` times at the end.
     """
     from pyspark.sql import functions as F
     from pyspark.sql import types as T
 
     carry = [f for f in df.schema.fields if _carried(f.name)]
     parts = cfg.parts or max(1, min(len(units), _MAX_PARTITIONS))
-    shuffled = _fan_out(df, cfg.n_slabs).repartition(parts, _UID)
+    shuffled = _by_unit_kind(_fan_out(df, cfg.n_slabs).repartition(parts, _UID))
 
     def read(kind, task, out_schema):
         # The optimizer moves a filter on a plain column below the exchange, which would give each branch its own
@@ -1871,6 +1890,7 @@ def _bilinear_through_spark(df, cfg: _SampleConfig, units: dict[int, str], schem
         )
         return (
             shuffled.where(kept)
+            .drop(_WHOLE)
             .sortWithinPartitions(_UID, _KEY, _KEY2)
             .mapInArrow(closure, out_schema)
         )
@@ -1881,7 +1901,7 @@ def _bilinear_through_spark(df, cfg: _SampleConfig, units: dict[int, str], schem
             *(f for f in schema.fields if f.name not in {c.name for c in carry}),
         ]
     )
-    solo = read(F.col(_SOLO), _solo_task, solo_schema)
+    solo = read(F.col(_WHOLE), _solo_task, solo_schema)
     names = _state_names(cfg)
     state_schema = T.StructType(
         [
@@ -1897,7 +1917,7 @@ def _bilinear_through_spark(df, cfg: _SampleConfig, units: dict[int, str], schem
         ]
     )
     seam = _merge_seam(
-        read(~F.col(_SOLO), _seam_task, state_schema), cfg, carry, solo_schema
+        read(~F.col(_WHOLE), _seam_task, state_schema), cfg, carry, solo_schema
     )
     out = solo.unionByName(seam)
     if _N not in df.columns:

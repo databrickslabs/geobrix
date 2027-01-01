@@ -758,12 +758,19 @@ def test_batch_budget_counts_the_folds_working_memory(tmp_path):
     assert bilinear.batch_cells == nearest.batch_cells * _sample._CELL_BYTES // (_sample._CELL_BYTES + _sample._FOLD_BYTES)  # fmt: skip
 
 
-def test_only_points_whose_cells_span_chunks_enter_the_merge(
-    spark_delta, tmp_path, monkeypatch
+@pytest.mark.parametrize("which", ["apart", "shared"])
+def test_only_the_points_of_chunks_with_seam_points_enter_the_merge(
+    spark_delta, tmp_path, monkeypatch, which
 ):
+    """A chunk goes to one branch, so it is read once. A chunk with no seam point is finished in its task; a chunk
+    with one sends all its points to the merge, its inner points too."""
     src = str(H.era5_box_store(tmp_path / "s.zarr", hours=3, nan_box=False))
     a, lat, lon = _field(src)
     seams, inner = _seam_and_inner_points(lat, lon)
+    if which == "apart":
+        seams = seams[
+            2:
+        ]  # they touch the chunks (0, 1), (1, 0) and (1, 1); the inner points lie in (0, 0)
     xy = seams + inner
     _, cfg = _plan(src)
     w = cfg.grid.bilinear(_wkt(xy), None)
@@ -792,10 +799,13 @@ def test_only_points_whose_cells_span_chunks_enter_the_merge(
     )
     assert got == want and len(got) == 3 * len(xy)
     ((rows, keys, columns),) = entered
-    assert keys == len(seams)  # the merge saw the seam points only
-    assert (
-        len(seams) * 3 <= rows <= 4 * len(seams) * 3
-    )  # a piece of each seam point in each chunk it touches, a step each
+    if which == "apart":
+        assert keys == len(seams)  # the merge saw the seam points only
+        assert (
+            len(seams) * 3 <= rows <= 4 * len(seams) * 3
+        )  # a piece of each seam point in each chunk it touches, a step each
+    else:  # the first two seam points share chunk (0, 0) with the inner points
+        assert keys == len(xy)
     assert (
         sum(c.startswith("__gbx_p") for c in columns) == 2
     )  # sum_wv and sum_w of the one variable
@@ -1265,3 +1275,28 @@ def test_the_parse_and_weights_run_once_for_the_solo_and_seam_branches(
     # the weights stage, then one read stage a branch (solo and seam): 3, where the weights ran again in the second branch (4)
     assert plan.count("MapInArrow") == 3 and "ReusedExchange" in plan
     assert len(out.collect()) == 3 * len(xy)
+
+
+@pytest.mark.parametrize("limit", [None, 10], ids=["tasks", "large"])
+def test_a_chunk_with_seam_and_inner_points_is_read_once(
+    spark_delta, tmp_path, monkeypatch, limit
+):
+    """Inner points finish in one chunk, seam points span chunks: a chunk that holds both is still read once."""
+    src = str(H.era5_box_store(tmp_path / "s.zarr", hours=2, nan_box=False))
+    a, lat, lon = _field(src)
+    seams, inner = _seam_and_inner_points(lat, lon)
+    xy = seams + inner
+    want = _rows_of(
+        gbx_zarr_sample(spark_delta, _pts(spark_delta, xy), src, method="bilinear")
+    )
+    monkeypatch.setattr(_sample, "_DRIVER_BYTES", -1)
+    if limit:
+        monkeypatch.setattr(_sample, "_POINT_LIMIT", limit)
+    reads = H.log_unit_reads(monkeypatch, _sample, tmp_path / "reads.log")
+    got = _rows_of(
+        gbx_zarr_sample(spark_delta, _pts(spark_delta, xy), src, method="bilinear")
+    )
+    assert got == want
+    opened = reads()
+    assert len(set(opened)) >= 2  # the seam points touch more than one chunk
+    assert len(opened) == len(set(opened))  # each chunk read once, not once a branch

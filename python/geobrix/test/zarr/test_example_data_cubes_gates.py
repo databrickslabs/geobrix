@@ -242,14 +242,26 @@ def test_the_tree_digest_follows_the_files(gates):
 
 
 NOTEBOOK_01 = CONFIG_NB.parent / "01_energy_assets_hrrr.ipynb"
+NOTEBOOK_02 = CONFIG_NB.parent / "02_crop_fields_gridmet.ipynb"
 
 
-def _stamp_inputs():
-    """Each ``stamp("<label>", ...)`` call of notebook 01 as label -> the source text of its other arguments."""
+def _code_of(notebook):
+    """The Python code cells of ``notebook`` (magics left out), joined."""
+    cells = json.loads(notebook.read_text())["cells"]
+    return "\n".join(
+        "".join(c["source"])
+        for c in cells
+        if c["cell_type"] == "code"
+        and not "".join(c["source"]).lstrip().startswith("%")
+    )
+
+
+def _stamp_inputs(notebook=NOTEBOOK_01):
+    """Each ``stamp("<label>", ...)`` call of ``notebook`` as label -> the source text of its other arguments."""
     import ast
 
     found = {}
-    for c in json.loads(NOTEBOOK_01.read_text())["cells"]:
+    for c in json.loads(notebook.read_text())["cells"]:
         if c["cell_type"] != "code":
             continue
         src = "".join(c["source"])
@@ -287,3 +299,35 @@ def test_each_stamp_of_the_notebook_names_its_inputs(label, needs):
     assert label in inputs, f"the notebook has no stamp({label!r}, ...)"
     for need in needs:
         assert need in inputs[label], f"stamp({label!r}) no longer includes {need}"
+
+
+@pytest.mark.parametrize(
+    "label, needs",
+    [
+        ("csb", ["CSB_ZIP_URL", "'19'", "http_state(CSB_ZIP_URL)"]),
+        ("fields", ["csb_src", "county", "seasons", "CORN"]),
+        ("gridmet", ["http_state(u)", "urls"]),
+        ("cube", ["gridmet_src", "iowa", "seasons", "variables"]),
+        ("field_days", ["cube_stamp", "fields_stamp", "STATS", "SEASON", "tag:crops"]),
+        ("pyramid", ["native", "cube_stamp", "tmmx", "last", "SEASON"]),
+    ],
+)
+def test_each_stamp_of_notebook_02_names_its_inputs(label, needs):
+    """The same pin for the corn-field notebook: a stamp that drops an input keeps a stale table or store."""
+    inputs = _stamp_inputs(NOTEBOOK_02)
+    assert label in inputs, f"notebook 02 has no stamp({label!r}, ...)"
+    for need in needs:
+        assert need in inputs[label], f"stamp({label!r}) no longer includes {need}"
+
+
+def test_the_cube_of_notebook_02_is_stamped_with_its_files_last():
+    """The cube table's stamp is its inputs and the digest of its files, written after the write and the tag, and the
+    steps after it read that stamp."""
+    code = _code_of(NOTEBOOK_02)
+    gate = "table_stamp(cube_table) != stamp(cube_src, tree_digest(cube_root))"
+    write = "set_table_stamp(cube_table, stamp(cube_src, tree_digest(cube_root)))"
+    assert gate in code and write in code
+    assert code.index("gbx_zarr_tag(") < code.index(
+        write
+    )  # the stamp is the last step of the build
+    assert "cube_stamp = table_stamp(cube_table)" in code

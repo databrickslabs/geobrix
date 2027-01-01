@@ -277,7 +277,7 @@ series:
     links: [writers/tile-series, api/tiles-functions, api/vectorx-functions, api/vizx-pmtiles, installation]
 
   - id: data-cubes
-    title: "Data cubes: University Lands wells in Winter Storm Uri, and Iowa corn fields against gridMET"
+    title: "Data cubes: University Lands wells in Winter Storm Uri, and Story County corn fields against gridMET"
     path: examples/notebooks/data-cubes
     docs_page: notebooks/data-cubes
     type: notebook-series

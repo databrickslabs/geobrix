@@ -125,15 +125,15 @@ Coverage is the share of a field's area over cells with data. A field that reach
 
 ### What the run measured
 
-On Serverless environment 6, a cold run of the whole notebook takes 7.7 minutes, 464 seconds. Downloads and copies are included. A second run on the same Volume kept every step and took 141 seconds, the install included. Only the `default` size was run.
+On Serverless environment 6, a cold run of the whole notebook takes 7.1 minutes, 427 seconds. Downloads and copies are included. A separate second run on the same Volume kept every step and took 144 seconds, the install included. Its outputs are not the ones in the notebook. Only the `default` size was run.
 
 | Step | Result |
 |---|---|
-| Copy the national field zip and clip it to Iowa | 168 s for the 3.8 GB zip and 628,672 Iowa fields. |
-| Keep the Story County corn fields | 2,851 fields in 43 s, with their polygons in EPSG:5070. |
+| Copy the national field zip and clip it to Iowa | 148 s for the 3.8 GB zip and 628,672 Iowa fields. |
+| Keep the Story County corn fields | 2,851 fields in 40 s, with their polygons in EPSG:5070. |
 | Copy two gridMET files | 11 s for 151.3 MB and 137.4 MB. |
-| Write the cube | 57 s. Each variable is 366 days x 80 x 159 cells. The store is 9 files and 10.7 MB. |
-| Zonal statistics | 610,114 field-days in 24 s, 0.040 s for 1,000 fields a day. The time is end to end: the statistics, the Delta write and the count. |
+| Write the cube | 50 s. Each variable is 366 days x 80 x 159 cells. The store is 9 files and 10.7 MB. |
+| Zonal statistics | 610,114 field-days in 23 s, 0.038 s for 1,000 fields a day. The time is end to end: the statistics, the Delta write and the count. |
 | Native pyramid | 10 objects, 3.5 MB, 14 s. |
 
 ### What the season shows
@@ -142,7 +142,7 @@ On Serverless environment 6, a cold run of the whole notebook takes 7.7 minutes,
 - 2,302 fields had at least one heat-stress day above 35 degrees Celsius. No field had more than 2, and the mean was 0.81.
 - At lower thresholds the season was warmer. A field had 34.5 days above 30 degrees on average, and 12.5 days above 32.
 - The hottest field-day was 36.8 degrees, on 2024-08-26. The highest vapour pressure deficit over a field was 2.41 kPa.
-- The cube covered every field for more than 80% of its area on every day. So the coverage filter drops nothing here.
+- The cube covered every field for more than 80% of its area on every day, for both variables. So the coverage filter drops nothing here.
 
 ### A small field reads one cell
 
@@ -169,7 +169,7 @@ A gridMET cell is about 4 km across. A corn field here is tens of hectares. So 2
 
 ### Notebook 02
 
-- **Fields: USDA NASS Crop Sequence Boundaries.** NASS developed them with the USDA Economic Research Service. The notebook uses the national 2018-2025 release, revision 23. The metadata states that the boundaries "are provided to the public as is and are considered public domain and free to redistribute". It adds: "The USDA NASS does not warrant any conclusions drawn from these data." The boundaries are fields estimated from the Cropland Data Layer, not ownership lines. See the [CSB downloader](../sample-data/csb-downloader).
+- **Fields: USDA NASS Crop Sequence Boundaries.** NASS developed them with the USDA Economic Research Service. The notebook uses the national 2018-2025 release, revision 23. The [metadata](https://www.nass.usda.gov/research-and-science/crop-sequence-boundaries/metadata-crop-sequence-boundaries-2025) states that the boundaries "are provided to the public as is and are considered public domain and free to redistribute". It adds: "The USDA NASS does not warrant any conclusions drawn from these data." The boundaries are fields estimated from the Cropland Data Layer, not ownership lines. See the [CSB downloader](../sample-data/csb-downloader).
 - **Weather: gridMET.** gridMET is from the Climatology Lab of John Abatzoglou. Its page states: "To the extent possible under law, John Abatzoglou has waived all copyright and related or neighboring rights to gridMET." It carries the CC0 mark. Cite Abatzoglou, J. T. (2013), Development of gridded surface meteorological data for ecological applications and modelling, Int. J. Climatol., 33: 121-131. See the [gridMET downloader](../sample-data/gridmet-downloader).
 
 ## Sizes

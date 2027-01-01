@@ -7,7 +7,7 @@ title: Crop Sequence Boundaries Downloader
 
 `CsbDownloader` fetches the **USDA NASS Crop Sequence Boundaries (CSB)** 2018-2025 and clips one US state. It stages the state's field polys as a GeoPackage in a Unity Catalog Volume.
 
-CSB field polys carry the Cropland Data Layer crop code of each year, `CDL2018` to `CDL2025`. Corn is code 1. The national file is one zip of a FileGDB, about 3.76 GB, in Albers equal-area (EPSG:5070). It is public domain.
+CSB field polys carry the Cropland Data Layer crop code of each year, `CDL2018` to `CDL2025`. Corn is code 1. The national file is one zip of a FileGDB, about 3.76 GB, in Albers equal-area (EPSG:5070). Its [metadata](https://www.nass.usda.gov/research-and-science/crop-sequence-boundaries/metadata-crop-sequence-boundaries-2025) calls it public domain and free to redistribute.
 
 :::note Prerequisites
 - GeoBrix installed (the env wheel for the runtime). See [Installation](../installation#env-wheel).

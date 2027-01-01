@@ -172,14 +172,14 @@ It takes the positions and the cube through five steps:
 
 ### What the run measured
 
-On Serverless environment 6, a cold run of the whole notebook takes 6.2 minutes, 369 seconds. Downloads and copies are included. A separate second run on the same Volume kept every step and took 159 seconds, the install included. Its outputs are not the ones in the notebook. Only the `default` size was run on Serverless.
+On Serverless environment 6, a cold run of the whole notebook takes 6.0 minutes, 358 seconds. Downloads and copies are included. A separate second run on the same Volume kept every step and took 154 seconds, the install included. Its outputs are not the ones in the notebook. Only the `default` size was run on Serverless.
 
 | Step | Result |
 |---|---|
-| Copy five days of AIS | 53 s. 42.4 million reports read, 508,043 positions of 1,270 ships kept. |
-| Copy 121 hours of 3 variables | 18 s. The cube is 53 x 73 cells, in 382 files and 4.5 MB. |
+| Copy five days of AIS | 57 s. 42.4 million reports read, 508,043 positions of 1,270 ships kept. |
+| Copy 121 hours of 3 variables | 16 s. The cube is 53 x 73 cells, in 382 files and 4.5 MB. |
 | Register the cube | 26 s. |
-| Sample each position at its own time | 508,043 positions in 87 s, about 5,800 a second. The time is end to end: the sample, the Delta write and the count. Each of the 363 chunks it needs is read once. |
+| Sample each position at its own time | 508,043 positions in 80 s, about 6,400 a second. The time is end to end: the sample, the Delta write and the count. Each of the 363 chunks it needs is read once. |
 | Build the ship-hours | 91,659 ship-hours in 6 s. |
 
 One chunk of the source holds one hour of the whole globe, so the copy reads 363 chunks, 1,022 MB, whatever the box. That fetch takes about 3 seconds. Most of the copy is writing the 382 small files to the Volume, 16 at a time.

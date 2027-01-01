@@ -167,8 +167,14 @@ def publish_file(
     backoff: float = 2.0,
     sleep: Callable[[float], None] = time.sleep,
     copy: Optional[Callable[[str, str], None]] = None,
+    in_place: bool = False,
 ) -> Tuple[int, str]:
     """Write the local file ``src`` whole to ``dest``; return ``(size, sha256)`` of what landed.
+
+    The copy goes to a scratch folder beside ``dest`` and is renamed over it, so ``dest`` is never seen half written.
+    ``in_place=True`` writes ``dest`` itself: for a file inside a folder whose own marker says whether it is whole (a
+    stamp written after every file). A scratch folder and a rename are each a slow metadata step on a Volume, about
+    0.15 s a file on Serverless, so a folder of many small files costs far less in place.
 
     ``expected_size`` and ``expected_sha256`` are what the source says the file is. The local file must match them
     before any copy (a mismatch is a bad download, raised at once, never retried here). The Volume copy must have the
@@ -189,6 +195,16 @@ def publish_file(
     parent = os.path.dirname(dest)
     last: Optional[BaseException] = None
     for attempt in range(1, attempts + 1):
+        if in_place:
+            try:
+                (copy or copy_whole)(src, dest)
+                _check_volume_file(dest, size, sha if read_back_hash else None)
+                return size, sha
+            except (OSError, VolumeWriteError) as exc:
+                last = exc
+                if attempt < attempts:
+                    sleep(backoff * 2 ** (attempt - 1))
+                continue
         scratch = new_scratch_dir(parent)
         try:
             os.makedirs(scratch, exist_ok=True)

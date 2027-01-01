@@ -200,6 +200,35 @@ def test_short_file_on_the_volume_is_caught_and_rewritten(tmp_path):
     assert not os.path.exists(tmp_path / "vol" / "b.bin")
 
 
+def test_in_place_writes_the_file_itself_checked_and_rewritten_when_short(tmp_path):
+    """``in_place``: no scratch folder and no rename (each is a slow metadata step on a Volume). For a file inside a
+    folder whose own marker says whether it is whole; the size and hash are still checked and a short file rewritten.
+    """
+    src = make_src(tmp_path)
+    vol = tmp_path / "vol"
+    vol.mkdir()
+    dest = str(vol / "a.bin")
+    copies = []
+
+    def short_once(s, d):
+        copies.append(d)
+        if len(copies) == 1:
+            with open(d, "wb") as fh:
+                fh.write(open(s, "rb").read()[:1000])
+        else:
+            V.copy_whole(s, d)
+
+    size, sha = V.publish_file(
+        src, dest, copy=short_once, sleep=NO_SLEEP, in_place=True
+    )
+    assert copies == [
+        dest,
+        dest,
+    ]  # written at its own path both times, never staged beside it
+    assert size == 4096 and os.path.getsize(dest) == 4096 and sha == V.sha256_of(src)
+    assert sorted(os.listdir(vol)) == ["a.bin"]  # no scratch folder was made
+
+
 def test_a_bad_hash_on_the_volume_is_caught(tmp_path):
     src = make_src(tmp_path)
     dest = str(tmp_path / "vol" / "a.bin")

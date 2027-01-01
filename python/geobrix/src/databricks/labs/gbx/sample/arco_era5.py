@@ -7,7 +7,8 @@ the box only makes the copy small. Data: ERA5 (Copernicus Climate Change Service
 
 The cut streams. It is read and written a batch of hours at a time (``_BATCH_BYTES`` of the cut's own size, so a box
 cut takes many hours a batch and a global cut few), appended to a local Zarr store, then each file is copied whole to
-the Volume. Memory holds one batch of the cut plus the chunk being decoded, never the time range; the local disk holds
+the Volume, ``_PUBLISH_THREADS`` files at a time: a Volume write costs about the same per file whatever its size, so
+the copy, not the fetch, sets the time of a box cut. Memory holds one batch of the cut plus the chunk being decoded, never the time range; the local disk holds
 the cut and nothing else. No dask is needed.
 
 Needs ``xarray`` and ``zarr`` (the env6 wheel's ``zarr`` extra), and ``obstore`` for the public store (imported only
@@ -20,6 +21,7 @@ import hashlib
 import json
 import os
 import shutil
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from typing import Callable, Optional, Sequence, Tuple
 
 import numpy as np
@@ -35,6 +37,11 @@ PARTIAL = "_gbx_cut.partial"
 
 #: The most of the cut one batch of hours holds in memory (the chunk being decoded comes on top).
 _BATCH_BYTES = 256 * 1024 * 1024
+#: Files copied to the Volume at once. A cut holds a file for each variable and hour, and a Volume write costs about
+#: the same per file whatever its size, so the copy, not the fetch, sets the time of a box cut. Measured on Serverless,
+#: 382 files of 12 KB: 0.455 s a file one at a time through a scratch folder and a rename; 0.028 s a file written in
+#: place 16 at a time (8 or 32 gave the same).
+_PUBLISH_THREADS = 16
 
 
 class ArcoEra5Downloader:
@@ -186,12 +193,7 @@ class ArcoEra5Downloader:
             with open(marker, "w") as fh:
                 fh.write("copy in progress\n")
             _claim_target(out, marker)
-            for dirpath, _, files in os.walk(tree):
-                for f in files:
-                    path = os.path.join(dirpath, f)
-                    dest = os.path.join(out, os.path.relpath(path, tree))
-                    os.makedirs(os.path.dirname(dest), exist_ok=True)
-                    publish_file(path, dest)
+            _publish_tree(tree, out)
             stamp_src = os.path.join(local, STAMP)
             with open(stamp_src, "w") as fh:
                 json.dump({"request": request, "hours": len(range(start, stop))}, fh)
@@ -207,6 +209,35 @@ class ArcoEra5Downloader:
         finally:
             shutil.rmtree(local, ignore_errors=True)
         return out
+
+
+def _publish_tree(tree: str, out: str) -> None:
+    """Copy each file of the local ``tree`` whole to ``out``, ``_PUBLISH_THREADS`` at a time. The folders are made
+    first. The first file that does not land stops the copy and is raised; the caller writes the stamp only after.
+    """
+    jobs = []
+    for dirpath, _, files in os.walk(tree):
+        if files:
+            os.makedirs(
+                os.path.join(out, os.path.relpath(dirpath, tree)), exist_ok=True
+            )
+        for f in files:
+            path = os.path.join(dirpath, f)
+            jobs.append((path, os.path.join(out, os.path.relpath(path, tree))))
+    if not jobs:
+        return
+    with ThreadPoolExecutor(
+        max_workers=max(1, min(_PUBLISH_THREADS, len(jobs)))
+    ) as pool:
+        futures = [
+            pool.submit(publish_file, path, dest, in_place=True) for path, dest in jobs
+        ]  # in place: the stamp, written after every file, is what says the cut is whole
+        done, pending = wait(futures, return_when=FIRST_EXCEPTION)
+        for f in pending:
+            f.cancel()
+        for f in futures:
+            if f.done() and not f.cancelled() and f.exception() is not None:
+                raise f.exception()
 
 
 def _check_bbox(bbox) -> None:

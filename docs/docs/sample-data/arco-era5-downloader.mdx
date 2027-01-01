@@ -59,6 +59,7 @@ Returns the path `<out_dir>/<name>.zarr`.
 - The store is Zarr v2, consolidated. Its `longitude` runs -180 to 180, and its `latitude` runs as the source does, north to south. Its `time` keeps the source hours.
 - The longitude 180 is stored as -180, as in the source. A box takes that meridian only when it starts at -180.
 - The cut streams. It reads and writes a batch of hours at a time, so memory holds one batch and never the whole time range.
+- The cut holds one file for each variable and hour. It writes them on local disk, then copies them to the Volume 16 at a time. A Volume write costs about the same for each file, whatever its size, so the copy takes most of the time of a small cut. The store is marked whole only after the last file lands.
 - A rerun of the same request copies nothing.
 - A folder of the same name that this helper wrote is replaced when the request differs, or when a copy stopped. Any other folder of that name is refused and left alone.
 - Run one writer for each name at a time.

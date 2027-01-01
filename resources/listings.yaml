@@ -252,7 +252,7 @@ examples:
       - A SQL warehouse that you can use, for the last step of notebook 02. The taxi notebooks read the public trip files in `/databricks-datasets`.
     tags: [era5, weather, time-series, pmtiles, tile-tables, raster-tiles, vector-tiles, mvt, geojson, h3, taxi, map-slider, unity-catalog]
   data-cubes:
-    tagline: "Read hourly weather at University Lands wells and pipeline segments, kept as SQL tables"
+    tagline: "Read weather cubes at wells, pipelines and corn fields, kept as SQL tables"
     what:
       - >-
         A self-contained notebook that copies 192 hourly NOAA HRRR analyses of Winter Storm Uri over the Permian Basin
@@ -265,15 +265,21 @@ examples:
       - >-
         It reads one archive hour in place and checks that it agrees with the cube. It builds a native pyramid and a
         web map pyramid of the cube, and draws each on a map with a slider for the hours.
+      - >-
+        A second notebook takes the 2024 corn fields of Story County, Iowa, from the USDA Crop Sequence Boundaries. It
+        reads a year of daily gridMET temperature and vapour pressure deficit from NetCDF into one managed Zarr store.
+        It computes per-field zonal statistics for every day from April to October, and a SQL recipe counts each
+        field's heat-stress days.
     reuse: needs adaptation
-    reuse_note: Change the box, the hours and the asset tables in the settings cells. Any cube GeoBrix reads works the same way.
+    reuse_note: Change the box, the hours, the county and the asset tables in the settings cells. Any cube GeoBrix reads works the same way.
     business_user: No. A data engineer or analyst runs the notebook.
     prerequisites:
       - Serverless environment 6 on Python 3.12, with no JAR. The install cell adds the `zarr` and `vizx` extras of the environment 6 wheel.
       - GeoBrix 0.6.2. The install cell takes the wheel from the GitHub release.
       - A catalog you can write to. The notebook creates a schema and a Volume named `data` if they are missing, and writes two Unity Catalog tables and a cube.
       - Network access to the public `hrrrzarr` bucket on AWS, and to the ArcGIS services of the wells and the pipelines. The cube is 8.1 MB at the default size, and the two pyramids add 43.7 MB.
-    tags: [zarr, data-cube, hrrr, weather, wells, pipelines, oil-and-gas, time-series, sampling, pyramid, unity-catalog]
+      - For the second notebook, network access to the USDA NASS and gridMET servers. It copies the 3.8 GB national field zip and two gridMET files of about 290 MB.
+    tags: [zarr, data-cube, hrrr, gridmet, weather, wells, pipelines, crop-fields, oil-and-gas, agriculture, time-series, sampling, zonal-stats, pyramid, unity-catalog]
   bigdata-formats:
     tagline: "Take open GeoParquet to governed tables, fast spatial queries and map tiles"
     what:

@@ -7,6 +7,7 @@ Example notebooks that use **Zarr as the lens on a data cube**: a weather grid w
 | Notebook | What it shows |
 |---|---|
 | [`01_energy_assets_hrrr`](01_energy_assets_hrrr.ipynb) | University Lands wells and pipelines in Winter Storm Uri. It stages 192 hourly NOAA HRRR analyses over a box on the Permian Basin as one Zarr cube. It registers and tags the cube. It then samples the cube for every hour at 28,753 University Lands wells with the bilinear method, and along 1,475 pipeline segments. It reads one archive hour in place and checks it against the cube at every well. Two warehouse recipes run in SQL on the two tables. A native pyramid and a web map pyramid of the cube are each drawn on a map. |
+| [`02_crop_fields_gridmet`](02_crop_fields_gridmet.ipynb) | Corn fields against a season of daily weather. It takes the 2024 corn fields of Story County, Iowa, from the USDA Crop Sequence Boundaries. It reads gridMET daily maximum temperature and vapour pressure deficit for 2024 from NetCDF and writes them as one managed Zarr store over Iowa. It computes the mean, the maximum and the coverage of each field for every day from April to October. A SQL recipe counts the heat-stress days of each field. A native pyramid of July is drawn on a map. |
 
 `config_nb` holds the install, the Unity Catalog location and the function registration. It also holds the helpers that keep a step when its input is the same and build it again when it changed. Each notebook runs it with `%run ./config_nb`. You do not run it on its own.
 
@@ -17,6 +18,10 @@ Example notebooks that use **Zarr as the lens on a data cube**: a weather grid w
 > - **Pipelines.** `EiaPipelinesDownloader` reads the crude oil and natural gas pipeline layers of the U.S. Energy Information Administration. Each layer states "None (public use)" and gives no warranty. The layers date from January 2020.
 > - **Wells.** `WellsDownloader` reads the `WellSHL` feature service, a public ArcGIS Online layer. It is owned by University Lands, the land manager of the University of Texas System. The service states no licence, no copyright and no description, so credit University Lands and check its terms before you redistribute the data. It lists 28,840 wells on University Lands acreage in West Texas. It is not the Texas Railroad Commission's data, and not every well of the Permian Basin or of Texas.
 >
+> **Data, notebook 02: USDA NASS Crop Sequence Boundaries and gridMET.**
+> - **Fields.** `CsbDownloader` copies the national Crop Sequence Boundaries zip, 2018-2025 revision 23, and clips it to Iowa. The USDA National Agricultural Statistics Service developed the boundaries with the USDA Economic Research Service. Its metadata states that they "are provided to the public as is and are considered public domain and free to redistribute". NASS "does not warrant any conclusions drawn from these data". The boundaries are fields estimated from the Cropland Data Layer, not ownership lines.
+> - **Weather.** `GridmetDownloader` copies one NetCDF file a variable and year from the Climatology Lab's gridMET. Its page states: "To the extent possible under law, John Abatzoglou has waived all copyright and related or neighboring rights to gridMET." It carries the CC0 mark. Cite Abatzoglou, J. T. (2013), Int. J. Climatol., 33: 121-131.
+>
 > The notebooks need no login and no sample data.
 
 <!-- BEGIN GENERATED what-this-shows -->
@@ -24,18 +29,19 @@ Example notebooks that use **Zarr as the lens on a data cube**: a weather grid w
 
 ### Capabilities
 
-- [Zarr data cubes: read, write, version and maintain Zarr stores](https://databrickslabs.github.io/geobrix/docs/readers/zarr): 5 Python helpers.
-- [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](https://databrickslabs.github.io/geobrix/docs/api/stac): 4 Python helpers.
+- [Zarr data cubes: read, write, version and maintain Zarr stores](https://databrickslabs.github.io/geobrix/docs/readers/zarr): 8 Python helpers.
+- [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](https://databrickslabs.github.io/geobrix/docs/api/stac): 6 Python helpers.
 - [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](https://databrickslabs.github.io/geobrix/docs/api/vizx): 2 Python helpers.
+- [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers): 1 format.
 - [Read and write vector file formats: Shapefile, GeoPackage, File GDB and GeoJSON](https://databrickslabs.github.io/geobrix/docs/readers/vector): 1 format.
 
 ### Functions called
 
-Python helpers: `sample.EiaPipelinesDownloader`, `sample.HrrrZarrDownloader`, `sample.HrrrZarrDownloader.hour_path`, `sample.WellsDownloader`, `vizx.plot_interactive`, `vizx.zarr_cube_layer`, `zarr.gbx_zarr_pyramid`, `zarr.gbx_zarr_register`, `zarr.gbx_zarr_sample`, `zarr.gbx_zarr_sample_lines`, `zarr.gbx_zarr_tag`.
+Python helpers: `sample.CsbDownloader`, `sample.EiaPipelinesDownloader`, `sample.GridmetDownloader`, `sample.HrrrZarrDownloader`, `sample.HrrrZarrDownloader.hour_path`, `sample.WellsDownloader`, `vizx.plot_interactive`, `vizx.zarr_cube_layer`, `zarr.gbx_zarr_pyramid`, `zarr.gbx_zarr_read`, `zarr.gbx_zarr_register`, `zarr.gbx_zarr_sample`, `zarr.gbx_zarr_sample_lines`, `zarr.gbx_zarr_tag`, `zarr.gbx_zarr_write`, `zarr.gbx_zarr_zonal_stats`.
 
 ### Formats
 
-[`geojson_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/geojson)
+[`geojson_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/geojson), [`netcdf_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/netcdf)
 
 ### Compute and products
 
@@ -53,7 +59,7 @@ Tested with GeoBrix 0.6.1.
 
 ## Sizes
 
-`SIZE` in a notebook sets how much of the storm it handles. Replace the right-hand side of the `SIZE` line, for example `SIZE = "ladder1"`.
+`SIZE` in a notebook sets how much it handles. Replace the right-hand side of the `SIZE` line, for example `SIZE = "ladder1"`.
 
 ### Notebook 01
 
@@ -64,6 +70,16 @@ Tested with GeoBrix 0.6.1.
 | `ladder2` | all of Texas | 672, the whole of 2021-02 |
 
 Only `default` has been run and timed. The other two sizes use the same code, and their times and sizes are not measured. The University Lands layer holds 28,840 wells, all in West Texas, so a bigger box grows the cube and the pipeline segments, not the wells.
+
+### Notebook 02
+
+| `SIZE` | Fields | Seasons |
+|---|---|---|
+| `default` | the corn fields of Story County, Iowa | 2024 |
+| `ladder1` | the corn fields of all of Iowa | 2024 |
+| `ladder2` | the corn fields of all of Iowa | 2020 to 2024, the corn of each season |
+
+Only `default` has been run and timed on Serverless. The cube always covers all of Iowa, so `ladder1` grows the fields and not the cube. `ladder2` copies a gridMET file for each variable and year.
 
 ## What it writes
 
@@ -77,3 +93,14 @@ Names are for `default`. Another size adds `_<size>` to the table names and to t
 - A pipeline table `<catalog>.<schema>.uri_pipeline_cells` with one row for each cell a pipeline segment passes through and each hour. `length_m` is the length inside the cell. It is clustered by `line_id` and `time`.
 - One archive hour copied to `<Volume>/data-cubes/uri/hour/` and registered as `<catalog>.<schema>.uri_hrrr_<hour>`.
 - Two pyramids under `<Volume>/data-cubes/uri/pyramids/`: `native.zarr` and `webmercatorquad.zarr`.
+
+### Notebook 02
+
+The clip, the gridMET files and the cube are shared by the sizes. The cube is named by its seasons, so `ladder1` uses `gridmet_2024` too and `ladder2` writes `gridmet_2020_2024`.
+
+- The Iowa clip of the Crop Sequence Boundaries at `<Volume>/data-cubes/crops/csb_19/csb_19.gpkg`, in EPSG:5070.
+- A fields table `<catalog>.<schema>.crop_fields_corn` with one row for each corn field and season: `field_id`, `season`, `county`, `acres` and the polygon `geom`. It is clustered by `season` and `field_id`.
+- The gridMET NetCDF files at `<Volume>/data-cubes/crops/gridmet/`.
+- A managed Zarr store `<catalog>.<schema>.gridmet_2024`, with `tmmx` and `vpd` for each day over Iowa, tagged `crops`. Its files are under `<Volume>/data-cubes/crops/cubes/`.
+- A field-day table `<catalog>.<schema>.crop_field_days` with one row for each field and day from April to October. It holds `cells`, the mean, maximum and coverage of `tmmx` and `vpd`, and `cube_version`. It is clustered by `field_id` and `day`.
+- A native pyramid of `tmmx` for the season at `<Volume>/data-cubes/crops/pyramids/tmmx_native.zarr`.

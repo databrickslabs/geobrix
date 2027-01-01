@@ -6,31 +6,32 @@ sidebar_label: Data Cubes
 
 import ZarrNav from '@site/src/components/ZarrNav';
 
-# Data Cubes from Real Data: University Lands Wells and Pipelines in Winter Storm Uri
+# Data Cubes from Real Data
 
 <ZarrNav current="notebook" />
 
 ![Data cubes: stage a cube, register and tag it, sample it at assets, keep the samples as tables, and map the cube](../../../resources/images/diagrams/data-cubes/data-cubes-overview.png)
 
-A data cube is a weather grid with a time axis. This series uses [Zarr](../readers/zarr) as the lens on real cubes. Each notebook stages a public cube and reads it at real places. It keeps the result as a table that a SQL warehouse can query, and maps the cube. The first notebook is the only one so far.
+A data cube is a weather grid with a time axis. This series uses [Zarr](../readers/zarr) as the lens on real cubes. Each notebook stages a public cube and reads it at real places. It keeps the result as a table that a SQL warehouse can query, and maps the cube. The first notebook samples a weather cube at wells and pipelines. The second takes per-field zonal statistics of a daily cube over corn fields.
 
 {/* BEGIN GENERATED what-this-shows: edit the notebooks, then run gbx:sage:gen */}
 ## What this shows
 
 ### Capabilities
 
-- [Zarr data cubes: read, write, version and maintain Zarr stores](../readers/zarr): 5 Python helpers.
-- [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](../api/stac): 4 Python helpers.
+- [Zarr data cubes: read, write, version and maintain Zarr stores](../readers/zarr): 8 Python helpers.
+- [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](../api/stac): 6 Python helpers.
 - [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](../api/vizx): 2 Python helpers.
+- [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](../readers/overview.mdx): 1 format.
 - [Read and write vector file formats: Shapefile, GeoPackage, File GDB and GeoJSON](../readers/vector): 1 format.
 
 ### Functions called
 
-Python helpers: `sample.EiaPipelinesDownloader`, `sample.HrrrZarrDownloader`, `sample.HrrrZarrDownloader.hour_path`, `sample.WellsDownloader`, `vizx.plot_interactive`, `vizx.zarr_cube_layer`, `zarr.gbx_zarr_pyramid`, `zarr.gbx_zarr_register`, `zarr.gbx_zarr_sample`, `zarr.gbx_zarr_sample_lines`, `zarr.gbx_zarr_tag`.
+Python helpers: `sample.CsbDownloader`, `sample.EiaPipelinesDownloader`, `sample.GridmetDownloader`, `sample.HrrrZarrDownloader`, `sample.HrrrZarrDownloader.hour_path`, `sample.WellsDownloader`, `vizx.plot_interactive`, `vizx.zarr_cube_layer`, `zarr.gbx_zarr_pyramid`, `zarr.gbx_zarr_read`, `zarr.gbx_zarr_register`, `zarr.gbx_zarr_sample`, `zarr.gbx_zarr_sample_lines`, `zarr.gbx_zarr_tag`, `zarr.gbx_zarr_write`, `zarr.gbx_zarr_zonal_stats`.
 
 ### Formats
 
-[`geojson_gbx`](../readers/geojson)
+[`geojson_gbx`](../readers/geojson), [`netcdf_gbx`](../readers/netcdf)
 
 ### Compute and products
 
@@ -101,23 +102,81 @@ The staged cube is one cube with its projection. The archive is not. One hour is
 
 ---
 
+## Notebook 02: Corn fields against a season of daily weather
+
+The notebook reads the daily weather over each 2024 corn field of one Iowa county, for every day from April to October. The question is how many hot days each field had, and how dry the air was.
+
+The fields are the USDA NASS Crop Sequence Boundaries, fields estimated from the Cropland Data Layer. At the default size they are the 2,851 fields of Story County that grew corn in 2024. They are one county, not every field in Iowa. The weather is gridMET, a daily grid of 1/24 degree, about 4 km, over the United States. The cube covers all of Iowa.
+
+It takes the fields and the cube through six steps:
+
+1. **Load** the Crop Sequence Boundaries for Iowa with `CsbDownloader`. The notebook keeps the county's fields whose 2024 crop code is corn.
+2. **Ingest** gridMET daily maximum temperature, `tmmx`, and vapour pressure deficit, `vpd`, for 2024. `GridmetDownloader` copies the NetCDF files and the `netcdf_gbx` reader reads them a day at a time. `gbx_zarr_write` writes both variables into one managed Zarr store, and `gbx_zarr_tag` names the version.
+3. **Compute zonal statistics** with `gbx_zarr_zonal_stats`: the mean, the maximum and the coverage of each variable over each field, for each day. Each row carries the store version. The result is a Delta table clustered by field and day.
+4. **Run a SQL recipe** that counts the heat-stress days of each field, above 35 degrees Celsius. It keeps only the days the cube covers more than 80% of the field.
+5. **Check the small fields.** A field inside one gridMET cell takes that cell's value, so its mean equals its maximum.
+6. **Build a native pyramid** of `tmmx` for the season with `gbx_zarr_pyramid`, and draw July on a map with `zarr_cube_layer`.
+
+Coverage is the share of a field's area over cells with data. A field that reaches past the cube, or over cells without data, gets a coverage below 1. The recipe's filter then leaves out the days it cannot vouch for.
+
+:::tip View on GitHub
+**[examples/notebooks/data-cubes](https://github.com/databrickslabs/geobrix/tree/main/examples/notebooks/data-cubes)** — download `02_crop_fields_gridmet.ipynb` and `config_nb.ipynb`, and import both into your Databricks workspace to run.
+:::
+
+### What the run measured
+
+On Serverless environment 6, a cold run of the whole notebook takes 7.7 minutes, 464 seconds. Downloads and copies are included. A second run on the same Volume kept every step and took 141 seconds, the install included. Only the `default` size was run.
+
+| Step | Result |
+|---|---|
+| Copy the national field zip and clip it to Iowa | 168 s for the 3.8 GB zip and 628,672 Iowa fields. |
+| Keep the Story County corn fields | 2,851 fields in 43 s, with their polygons in EPSG:5070. |
+| Copy two gridMET files | 11 s for 151.3 MB and 137.4 MB. |
+| Write the cube | 57 s. Each variable is 366 days x 80 x 159 cells. The store is 9 files and 10.7 MB. |
+| Zonal statistics | 610,114 field-days in 24 s, 0.040 s for 1,000 fields a day. The time is end to end: the statistics, the Delta write and the count. |
+| Native pyramid | 10 objects, 3.5 MB, 14 s. |
+
+### What the season shows
+
+- The 2,851 corn fields cover 157,475 acres. The median field is 30.7 acres.
+- 2,302 fields had at least one heat-stress day above 35 degrees Celsius. No field had more than 2, and the mean was 0.81.
+- At lower thresholds the season was warmer. A field had 34.5 days above 30 degrees on average, and 12.5 days above 32.
+- The hottest field-day was 36.8 degrees, on 2024-08-26. The highest vapour pressure deficit over a field was 2.41 kPa.
+- The cube covered every field for more than 80% of its area on every day. So the coverage filter drops nothing here.
+
+### A small field reads one cell
+
+A gridMET cell is about 4 km across. A corn field here is tens of hectares. So 2,179 of the 2,851 fields, 76%, lie inside one cell. Their mean is that cell's value: the weather of the cell, not of the field. A field across a cell edge blends the cells it touches, by the share of its area in each. Across two to four cells, the maximum exceeds the mean by at most 1.39 K.
+
+---
+
 ## Files
 
 | File | Purpose |
 |---|---|
 | `01_energy_assets_hrrr.ipynb` | The walk-through: stage, load, register, sample, read in place, recipes, pyramids. |
-| `config_nb.ipynb` | The install, the Unity Catalog location, the function registration and the helpers that keep a step when its input is the same and build it again when it changed. The notebook runs it with `%run`. |
-| `README.md` | Setup instructions, the `SIZE` settings and what the notebook writes. |
+| `02_crop_fields_gridmet.ipynb` | The walk-through: load fields, ingest NetCDF, zonal statistics, the heat-stress recipe, a pyramid. |
+| `config_nb.ipynb` | The install, the Unity Catalog location, the function registration and the helpers that keep a step when its input is the same and build it again when it changed. Each notebook runs it with `%run`. |
+| `README.md` | Setup instructions, the `SIZE` settings and what each notebook writes. |
 
 ## Data
+
+### Notebook 01
 
 - **Weather: NOAA HRRR.** The archive `hrrrzarr` is the University of Utah copy of the NOAA High-Resolution Rapid Refresh. It is listed with the NOAA HRRR entry in the AWS Registry of Open Data. NOAA states that its data "are open to the public and can be used as desired". NOAA asks for attribution, and does not allow a claim of endorsement. The cube is cut to a box, so it is modified data and not NOAA's original. See the [HRRR downloader](../sample-data/hrrr-zarr-downloader#licence).
 - **Pipelines: U.S. Energy Information Administration.** The crude oil and natural gas pipeline layers state "None (public use)" and give no warranty. They date from January 2020. See the [EIA pipelines downloader](../sample-data/eia-pipelines-downloader).
 - **Wells: University Lands, University of Texas System.** The `WellSHL` layer is a public ArcGIS Online feature service owned by University Lands. It states no licence, no copyright and no description, so nothing written allows or forbids reuse. Credit University Lands, and check its terms before you redistribute the data. The layer holds 28,840 wells on University Lands acreage, in 22 counties of West Texas, and is edited daily. It is not the Texas Railroad Commission's well data. See the [wells downloader](../sample-data/wells-downloader).
 
+### Notebook 02
+
+- **Fields: USDA NASS Crop Sequence Boundaries.** NASS developed them with the USDA Economic Research Service. The notebook uses the national 2018-2025 release, revision 23. The metadata states that the boundaries "are provided to the public as is and are considered public domain and free to redistribute". It adds: "The USDA NASS does not warrant any conclusions drawn from these data." The boundaries are fields estimated from the Cropland Data Layer, not ownership lines. See the [CSB downloader](../sample-data/csb-downloader).
+- **Weather: gridMET.** gridMET is from the Climatology Lab of John Abatzoglou. Its page states: "To the extent possible under law, John Abatzoglou has waived all copyright and related or neighboring rights to gridMET." It carries the CC0 mark. Cite Abatzoglou, J. T. (2013), Development of gridded surface meteorological data for ecological applications and modelling, Int. J. Climatol., 33: 121-131. See the [gridMET downloader](../sample-data/gridmet-downloader).
+
 ## Sizes
 
-`SIZE` in the notebook sets how much of the storm it handles. Replace the right-hand side of the `SIZE` line, for example `SIZE = "ladder1"`.
+`SIZE` in a notebook sets how much it handles. Replace the right-hand side of the `SIZE` line, for example `SIZE = "ladder1"`.
+
+### Notebook 01
 
 | `SIZE` | Box | Hours |
 |---|---|---|
@@ -126,3 +185,13 @@ The staged cube is one cube with its projection. The archive is not. One hour is
 | `ladder2` | all of Texas | 672, the whole of 2021-02 |
 
 Only `default` has been run and timed. The other two sizes use the same code, and their times and sizes are not measured. The University Lands layer holds 28,840 wells, all in West Texas. A bigger box grows the cube and the pipeline segments, not the wells.
+
+### Notebook 02
+
+| `SIZE` | Fields | Seasons |
+|---|---|---|
+| `default` | the corn fields of Story County, Iowa | 2024 |
+| `ladder1` | the corn fields of all of Iowa | 2024 |
+| `ladder2` | the corn fields of all of Iowa | 2020 to 2024, the corn of each season |
+
+Only `default` has been run and timed on Serverless. The cube always covers all of Iowa, so `ladder1` grows the fields and not the cube. `ladder2` copies a gridMET file for each variable and year.

@@ -277,12 +277,12 @@ series:
     links: [writers/tile-series, api/tiles-functions, api/vectorx-functions, api/vizx-pmtiles, installation]
 
   - id: data-cubes
-    title: "Data cubes: University Lands wells and pipelines in Winter Storm Uri"
+    title: "Data cubes: University Lands wells in Winter Storm Uri, and Iowa corn fields against gridMET"
     path: examples/notebooks/data-cubes
     docs_page: notebooks/data-cubes
     type: notebook-series
     industry: oil-and-gas-upstream
-    other_industries: [energy-utilities]
+    other_industries: [energy-utilities, agriculture]
     products: [Unity Catalog, SQL warehouses]
     run:
       - Import the notebooks into a Databricks workspace.
@@ -292,7 +292,7 @@ series:
     tier: bronze
     tested_with: "0.6.1"
     screenshot: resources/images/diagrams/data-cubes/01-energy-assets-hrrr.png
-    links: [data-cubes, readers/zarr, api/zarr-functions, sample-data/hrrr-zarr-downloader, installation]
+    links: [data-cubes, readers/zarr, api/zarr-functions, sample-data/hrrr-zarr-downloader, sample-data/csb-downloader, sample-data/gridmet-downloader, installation]
 
   - id: uc-functions
     title: "GeoBrix Unity Catalog SQL examples"

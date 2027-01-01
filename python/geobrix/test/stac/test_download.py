@@ -892,7 +892,7 @@ def test_cached_copy_is_redownloaded_when_the_etag_differs(stream_server, tmp_pa
 
 def _range_server(
     monkeypatch, body, *, honor=True, last_modified=None, short=None, flood=None, length_off=0, sent=None,
-    encoding=None, drop=None, content_range=None, cut=None, drop_whole=0, drop_probe=0,
+    encoding=None, drop=None, content_range=None, cut=None, drop_whole=0, drop_probe=0, status_whole=None,
 ):  # fmt: skip
     """A local server of ``body`` at ``/f.zip`` that honors ``Range`` (206) unless ``honor`` is False (200, whole).
 
@@ -913,6 +913,13 @@ def _range_server(
         def do_GET(self):
             rng = self.headers.get("Range")
             asked.append(rng)
+            if (
+                rng is None and status_whole is not None
+            ):  # an HTTP error status for the whole file
+                self.send_response(status_whole)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if rng == "bytes=0-0" and dropped["probe"] < drop_probe:
                 dropped["probe"] += 1
                 self.close_connection = (
@@ -1192,6 +1199,87 @@ def test_download_does_not_try_a_refused_host_again(monkeypatch, tmp_path):
     finally:
         stop()
     assert asked == []
+
+
+def test_download_asks_once_for_an_http_error_status(monkeypatch, tmp_path):
+    url, asked, stop = _range_server(monkeypatch, _BODY, status_whole=503)
+    try:
+        with pytest.raises(Exception, match="503"):
+            _http.download(url, str(tmp_path / "f.zip"), allowed_hosts=[".public.test"])
+    finally:
+        stop()
+    assert asked == [None]  # a status is the server's answer, not a dropped connection
+
+
+@pytest.mark.parametrize("error", ["SSLError", "ProxyError"])
+@pytest.mark.parametrize("call", ["download", "probe_range"])
+def test_a_tls_or_proxy_failure_is_a_failed_check_not_tried_again(
+    monkeypatch, tmp_path, error, call
+):
+    import requests
+
+    tries = []
+
+    def once(*a, **k):
+        tries.append(1)
+        raise getattr(requests.exceptions, error)("refused")
+
+    monkeypatch.setattr(
+        _http, "_download_once" if call == "download" else "_probe_once", once
+    )
+    monkeypatch.setattr(_http, "_pause", lambda s: None)
+    with pytest.raises(getattr(requests.exceptions, error)):
+        if call == "download":
+            _http.download("https://public.test/f.zip", str(tmp_path / "f.zip"))
+        else:
+            _http.probe_range("https://public.test/f.zip")
+    assert tries == [1]
+
+
+@pytest.mark.parametrize("tries, ok", [(1, False), (2, True)])
+def test_download_takes_the_number_of_tries(monkeypatch, tmp_path, tries, ok):
+    # a caller that retries on its own (STAC) passes tries=1, so the tries do not multiply
+    url, asked, stop = _range_server(monkeypatch, _BODY, drop_whole=1)
+    out = str(tmp_path / "f.zip")
+    try:
+        if ok:
+            _http.download(url, out, allowed_hosts=[".public.test"], tries=tries)
+        else:
+            with pytest.raises(OSError):
+                _http.download(url, out, allowed_hosts=[".public.test"], tries=tries)
+    finally:
+        stop()
+    assert asked.count(None) == tries
+    assert os.path.exists(out) == ok
+
+
+def test_the_tries_are_spaced_by_a_short_bounded_pause(monkeypatch, tmp_path):
+    pauses = []
+    monkeypatch.setattr(_http, "_pause", pauses.append)
+    url, _, stop = _range_server(monkeypatch, _BODY, drop_whole=10, drop_probe=10)
+    try:
+        with pytest.raises(OSError):
+            _http.download(url, str(tmp_path / "f.zip"), allowed_hosts=[".public.test"])
+        with pytest.raises(OSError):
+            _http.probe_range(url, [".public.test"])
+    finally:
+        stop()
+    assert pauses == [0.5, 1.0, 0.5, 1.0]  # none after the last try
+
+
+def test_a_stac_href_is_tried_once_by_the_http_layer(monkeypatch, tmp_path):
+    # fetch_validate_publish backs off and tries again itself
+    from databricks.labs.gbx.stac import _download as stac_download
+
+    seen = {}
+
+    def fake(href, outpath, allowed_hosts=None, tries=None, **kw):
+        seen["tries"] = tries
+        return outpath
+
+    monkeypatch.setattr(_http, "download", fake)
+    stac_download.download_href("https://public.test/f.tif", str(tmp_path / "f.tif"))
+    assert seen["tries"] == 1
 
 
 def test_probe_range_tries_a_dropped_connection_again(monkeypatch):

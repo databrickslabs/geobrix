@@ -38,7 +38,8 @@ def download_href(
     redirect hop is checked the same way; no ``~/.netrc`` is read. ``get`` is a test seam (a fake fetcher that
     redirects nowhere): the href is checked before it is called."""
     if get is None:
-        return _http.download(href, outpath, allowed_hosts=allowed_hosts)
+        # one try: fetch_validate_publish tries again itself, with its own backoff
+        return _http.download(href, outpath, allowed_hosts=allowed_hosts, tries=1)
     _http.check_href(href, allowed_hosts)
     resp = get(href, timeout=100, stream=True)
     resp.raise_for_status()

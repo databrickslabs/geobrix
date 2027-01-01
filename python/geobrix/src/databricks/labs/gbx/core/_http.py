@@ -34,6 +34,7 @@ import ipaddress
 import os
 import re
 import socket
+import time
 import warnings
 from dataclasses import dataclass
 from typing import Iterable, List, Optional, Union
@@ -494,6 +495,7 @@ def download(
     expected_size: Optional[int] = None,
     expected_etag: Optional[str] = None,
     max_bytes: Optional[int] = None,
+    tries: Optional[int] = None,
 ) -> str:
     """Stream ``url`` to ``outpath`` under the checks above; an HTTP error status raises (``raise_for_status``), so a
     throttled or expired href is retried by the caller, not written as data.
@@ -511,37 +513,64 @@ def download(
     size matched ``expected_size`` (a CDN may send another ETag on a GET than on a probe), and an ``OSError`` when no
     size was expected to vouch for the file.
 
-    A connection that drops or times out is tried again from the start, ``_RANGE_TRIES`` times in all (since 0.6.2); a
-    refusal, an HTTP error status or a failed check is not."""
-    dropped = _dropped_errors()
-    for attempt in range(_RANGE_TRIES):
+    A connection that drops or times out is tried again from the start, ``tries`` times in all (default
+    ``_RANGE_TRIES``, 3; since 0.6.2), after a pause of 0.5 s, then 1 s. A refusal, an HTTP error status, a TLS or proxy
+    failure and a failed check are not tried again. A caller that retries on its own passes ``tries=1``.
+    """
+    return _tried(
+        lambda: _download_once(
+            url,
+            outpath,
+            allowed_hosts,
+            timeout,
+            expected_size,
+            expected_etag,
+            max_bytes,
+        ),
+        tries,
+    )
+
+
+_PAUSES = (
+    0.5,
+    1.0,
+)  # seconds before the second and later tries of a dropped connection
+
+
+def _pause(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def _tried(call, tries: Optional[int] = None):
+    """``call()``, tried again on a dropped or timed-out connection (``_dropped``), ``tries`` times in all."""
+    n = _RANGE_TRIES if tries is None else int(tries)
+    if n < 1:
+        raise ValueError(
+            f"tries must be 1 or more, got {tries!r}. Fix: pass tries=1 for a single try."
+        )
+    for attempt in range(n):
         try:
-            return _download_once(
-                url,
-                outpath,
-                allowed_hosts,
-                timeout,
-                expected_size,
-                expected_etag,
-                max_bytes,
-            )
-        except dropped:
-            if attempt == _RANGE_TRIES - 1:
+            return call()
+        except (
+            Exception
+        ) as exc:  # noqa: BLE001 - re-raised unless it is a dropped connection
+            if not _dropped(exc) or attempt == n - 1:
                 raise
+        _pause(_PAUSES[min(attempt, len(_PAUSES) - 1)])
     raise AssertionError("unreachable")  # pragma: no cover
 
 
-def _dropped_errors() -> tuple:
-    """The errors of a dropped or timed-out connection: the ones a request is tried again for. A refusal (the host
-    check, a redirect), an HTTP error status and a failed size or ETag check are none of them.
+def _dropped(exc: BaseException) -> bool:
+    """A dropped or timed-out connection: what a request is tried again for. A TLS failure and a proxy refusal are
+    failed checks (``requests`` makes them kinds of ``ConnectionError``), and a refusal (the host check, a redirect),
+    an HTTP error status and a failed size or ETag check are not connection errors at all.
     """
     import requests
 
-    return (
-        requests.exceptions.ConnectionError,
-        requests.exceptions.ChunkedEncodingError,
-        requests.exceptions.Timeout,
-    )
+    e = requests.exceptions
+    if isinstance(exc, (e.SSLError, e.ProxyError)):
+        return False
+    return isinstance(exc, (e.ConnectionError, e.ChunkedEncodingError, e.Timeout))
 
 
 def _download_once(
@@ -881,21 +910,15 @@ def probe_range(
     url: str,
     allowed_hosts: Union[None, str, Iterable[str]] = None,
     timeout: float = 100,
+    tries: Optional[int] = None,
 ) -> RangeProbe:
     """Whether ``url`` serves byte ranges, judged under the checks above (the same host and redirect checks as every
     fetch here). One byte is asked for (``Range: bytes=0-0``) and the body is not read: a 206 means ranges are
     honored (the size is the total in ``Content-Range``); a 200 means the server ignores ``Range`` and would send the
     whole file (the size is its ``Content-Length``), whatever ``Accept-Ranges`` advertises. A connection that drops or
-    times out is tried again, ``_RANGE_TRIES`` times in all (since 0.6.2).
+    times out is tried again as ``download`` tries it (``tries``, since 0.6.2).
     """
-    dropped = _dropped_errors()
-    for attempt in range(_RANGE_TRIES):
-        try:
-            return _probe_once(url, allowed_hosts, timeout)
-        except dropped:
-            if attempt == _RANGE_TRIES - 1:
-                raise
-    raise AssertionError("unreachable")  # pragma: no cover
+    return _tried(lambda: _probe_once(url, allowed_hosts, timeout), tries)
 
 
 def _probe_once(url, allowed_hosts, timeout) -> RangeProbe:

@@ -674,6 +674,7 @@ def test_attrs_on_a_managed_create_and_its_append(spark_delta, tmp_path, no_hook
         ({"prmsl": "Pa"}, {}, "dict"),
         (["prmsl"], {}, "dict"),
         ({"prmsl": {"units": object()}}, {}, "JSON"),
+        ({"member": {"gbx:labels": ["gec00", "gep01"]}}, {}, "gbx:"),
     ],
 )
 def test_attrs_refusals_name_a_fix(spark_delta, tmp_path, no_hooks, attrs, kw, match):
@@ -702,3 +703,32 @@ def test_attrs_refusals_name_a_fix(spark_delta, tmp_path, no_hooks, attrs, kw, m
     assert match in str(e.value)
     if not kw:
         assert not os.path.exists(out)  # refused before anything is written
+
+
+def test_attrs_give_an_xarray_create_its_attributes(spark_delta, tmp_path, no_hooks):
+    """attrs applies to any create: here a variable and a coordinate of an xarray input."""
+    out = tmp_path / "a.zarr"
+    _write_plain_store(
+        spark_delta, _dataset(hours=12), out, attrs={"t2m": {"long_name": "2 m temperature"},
+                                                     "latitude": {"axis": "Y"}},
+    )  # fmt: skip
+    g = zarr.open_group(str(out), mode="r")
+    assert (
+        g["t2m"].attrs["long_name"] == "2 m temperature"
+        and g["t2m"].attrs["units"] == "K"
+    )
+    assert g["latitude"].attrs["axis"] == "Y"
+
+
+def test_attrs_refuse_units_on_a_duration_the_write_encodes(
+    spark_delta, tmp_path, no_hooks
+):
+    """A timedelta variable's CF units are the write's, as a time's are: refused by name, before anything is written."""
+    ds = _dataset(hours=12)
+    ds["age"] = ("time", pd.to_timedelta(np.arange(12), unit="h").values)
+    out = tmp_path / "d.zarr"
+    with pytest.raises(ValueError, match=r"attrs for 'age' sets \['units'\].*Fix:"):
+        _write_plain_store(
+            spark_delta, ds, out, chunks={**CHUNKS}, attrs={"age": {"units": "hours"}}
+        )
+    assert not os.path.exists(out)

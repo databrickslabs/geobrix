@@ -1503,6 +1503,13 @@ def _check_attrs(attrs, mode) -> None:
                 f"attrs for {name!r} sets {owned}, which the write sets itself from the data. "
                 "Fix: leave them out of attrs."
             )
+        ours = [k for k in given if k.startswith("gbx:")]
+        if ours:
+            raise ValueError(
+                f"attrs for {name!r} sets {ours}: attributes named gbx: are GeoBrix's own, and "
+                "change how the store is read (gbx:labels makes an axis of names). Fix: leave "
+                "them out of attrs."
+            )
         try:
             json.dumps(given, allow_nan=False)
         except (TypeError, ValueError):
@@ -1528,9 +1535,10 @@ def _apply_attrs(inp: _Input, attrs) -> None:
     for name, given in attrs.items():
         var = inp.vars[name]
         timed = [k for k in given if k in _TIME_ATTRS]
-        if timed and var.dtype.kind == "M":
+        if timed and var.dtype.kind in "Mm":
+            kind = "times" if var.dtype.kind == "M" else "durations"
             raise ValueError(
-                f"attrs for {name!r} sets {timed}, and {name!r} holds times: the write sets "
+                f"attrs for {name!r} sets {timed}, and {name!r} holds {kind}: the write sets "
                 "their CF units and calendar. Fix: leave them out of attrs."
             )
         var.attrs = {**dict(var.attrs or {}), **given}
@@ -3742,8 +3750,9 @@ def gbx_zarr_write(
     duration is a number in the coordinate's units, as the create stored it. The write keeps
     setting what it owns: ``_FillValue``, ``missing_value``, ``scale_factor``,
     ``add_offset``, ``grid_mapping`` and ``dtype``, and the ``units`` and ``calendar`` of a
-    time, are refused in ``attrs``, as are an array the create does not make and any other
-    ``mode`` (the store keeps the attributes of its arrays). Values must be JSON values.
+    time or a duration, are refused in ``attrs``, as are attributes named ``gbx:`` (GeoBrix's
+    own), an array the create does not make and any other ``mode`` (the store keeps the
+    attributes of its arrays). Values must be JSON values.
 
     Values keep the tile's type in a new store. In an existing array they are cast to the
     array's type (floats to integers round half to even) and the tile's NoData becomes the

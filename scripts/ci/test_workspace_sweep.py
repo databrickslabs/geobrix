@@ -286,6 +286,28 @@ def test_a_recorded_import_beside_an_active_run_is_kept(sw):
     assert w.deleted == []
 
 
+def test_a_recorded_import_in_a_subfolder_of_an_active_runs_folder_is_kept(sw):
+    """A run's code package (``<run folder>/pkg/mod.py``) is imported with its notebook; the run reads it at any time."""
+    w = FakeW()
+    run = f"{ROOT}/serverless-run/20270101-034729-be0150"
+    main = w.add(f"{run}/09a_calibration", age_min=300)
+    mod = w.add(f"{run}/chicago/sim/step.py", age_min=300, kind="FILE")
+    sw.record(w, [main, mod], scope="notebooks", now=NOW - 300 * MIN)
+    w.active = [main]
+    report, out = _sweep(sw, w)
+    assert w.deleted == [] and mod in w.objects and f"KEPT {mod}: in an active run's folder" in out
+
+
+def test_an_active_run_directly_in_the_job_root_protects_nothing_else(sw):
+    w = FakeW()
+    main = w.add(f"{ROOT}/01_main", age_min=300)
+    other = w.add(f"{ROOT}/serverless-run/old/probe_x", age_min=300)
+    sw.record(w, [main, other], scope="notebooks", now=NOW - 300 * MIN)
+    w.active = [main]
+    _sweep(sw, w)
+    assert w.deleted == [other]
+
+
 def test_the_ledger_forgets_what_was_deleted_or_is_gone(sw):
     w = FakeW()
     nb = w.add(f"{ROOT}/serverless-run/probe_x", age_min=120)

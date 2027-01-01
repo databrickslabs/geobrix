@@ -34,7 +34,8 @@ later.
 
 * **Active runs.** The active runs' notebook (and Python file) paths are read first. An item an active run
   uses is kept, a folder that holds one is kept, and a recorded import beside one is kept (a ``%run``
-  target). When the active runs cannot be read, nothing is deleted.
+  target), as is one anywhere under the folder of an active run's notebook below a root (the run's code
+  package). When the active runs cannot be read, nothing is deleted.
 
 The record is a local JSON-lines file (``GBX_WS_SWEEP_LEDGER``, default
 ``~/.cache/geobrix/workspace-sweep.jsonl``), one line per record, keyed by workspace host and path; the
@@ -471,6 +472,8 @@ def sweep(w, *, me: str, older_than_s: float = WINDOW_S, scopes: Sequence[str] =
             if inner:
                 it.keep_until = max([it.keep_until or 0] + inner) or None
     active_dirs = {p.rsplit("/", 1)[0] for p in active}
+    # A run's own folder (below a root, not a root): the code it imported with its notebook lives in subfolders there.
+    run_dirs = {d for d in active_dirs if d not in roots and any(_under(d, r) for r in roots)}
     active_runs = {e.get("run_id") for p, e in ledger.items() if p in active and e.get("run_id")}
     removed: List[str] = []
     order = sorted(items.values(), key=lambda i: (i.kind != "folder", i.path))
@@ -492,6 +495,8 @@ def sweep(w, *, me: str, older_than_s: float = WINDOW_S, scopes: Sequence[str] =
             why = "used by an active run"
         elif it.scope == "notebooks" and it.path.rsplit("/", 1)[0] in active_dirs:
             why = "beside an active run's notebook"
+        elif it.scope == "notebooks" and any(_under(it.path, d) for d in run_dirs):
+            why = "in an active run's folder"
         if why is None and it.keep_until and it.keep_until > now:
             why = f"held until {time.strftime('%Y-%m-%d %H:%M', time.localtime(it.keep_until))}"
         if why is None and it.kind != "volume":

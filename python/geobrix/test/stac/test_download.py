@@ -1256,6 +1256,89 @@ def test_tls_is_a_refusal_a_dropped_proxy_is_tried_again_a_407_is_not(
     assert len(tries) == (_http._RANGE_TRIES if retried else 1)
 
 
+def _tls_to_proxy_error():
+    """The exception requests raises when the TLS handshake with an HTTPS proxy fails, as the installed
+    requests and urllib3 build it: a local proxy that answers plain text where TLS was expected.
+    """
+    import requests
+
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+
+    def answer():
+        conn, _ = srv.accept()
+        with conn:
+            conn.recv(1024)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+
+    t = threading.Thread(target=answer, daemon=True)
+    t.start()
+    proxy = f"https://127.0.0.1:{srv.getsockname()[1]}"
+    try:
+        requests.get("https://public.test/f.zip", proxies={"https": proxy}, timeout=5)
+    except requests.exceptions.RequestException as exc:
+        return exc
+    finally:
+        srv.close()
+    raise AssertionError("the request to a plain-text proxy did not fail")
+
+
+def _chain(exc):
+    seen, todo = [], [exc]
+    while todo:
+        x = todo.pop()
+        if not isinstance(x, BaseException) or any(x is y for y in seen):
+            continue
+        seen.append(x)
+        todo += [
+            x.__cause__,
+            x.__context__,
+            getattr(x, "reason", None),
+            getattr(x, "original_error", None),
+        ]
+        todo += [a for a in getattr(x, "args", ()) if isinstance(a, BaseException)]
+    return seen
+
+
+def test_a_tls_failure_to_an_https_proxy_is_a_refusal():
+    """requests reports it as a ProxyError (a ConnectionError, not an SSLError), with the SSLError inside."""
+    import requests
+    import urllib3
+
+    exc = _tls_to_proxy_error()
+    assert isinstance(exc, requests.exceptions.ProxyError)
+    assert not isinstance(exc, requests.exceptions.SSLError)
+    assert any(isinstance(x, urllib3.exceptions.SSLError) for x in _chain(exc))
+    assert _http._dropped(exc) is False
+
+
+def test_the_tls_failure_shape_of_requests_2_32_and_urllib3_2_6_is_a_refusal():
+    """The same failure as requests 2.32.5 and urllib3 2.6.3 build it, made by hand:
+    ProxyError(MaxRetryError(reason=urllib3 ProxyError(..., SSLError)))."""
+    import ssl
+
+    import requests
+    import urllib3.exceptions as u
+
+    tls = u.SSLError(
+        ssl.SSLError(1, "[SSL: WRONG_VERSION_NUMBER] wrong version number")
+    )
+    proxied = u.ProxyError("Unable to connect to proxy", tls)
+    wrapped = u.MaxRetryError(None, "https://public.test/f.zip", reason=proxied)
+    assert (
+        _http._dropped(requests.exceptions.ProxyError(wrapped, request=None)) is False
+    )
+    # a dropped proxy connection, in the same wrapping, is still tried again
+    dropped = u.ProxyError(
+        "Unable to connect to proxy", u.NewConnectionError(None, "Connection refused")
+    )
+    again = requests.exceptions.ProxyError(
+        u.MaxRetryError(None, "https://public.test/f.zip", reason=dropped)
+    )
+    assert _http._dropped(again) is True
+
+
 def test_a_range_takes_the_tries_and_the_pauses_of_a_download(monkeypatch, tmp_path):
     pauses = []
     monkeypatch.setattr(_http, "_pause", pauses.append)

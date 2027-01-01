@@ -515,8 +515,8 @@ def download(
 
     A connection that drops or times out is tried again from the start, ``tries`` times in all (default
     ``_RANGE_TRIES``, 3; since 0.6.2), after a pause of 0.5 s, then 1 s. A dropped connection to a proxy is tried
-    again too. A refusal, an HTTP error status (a proxy's 407 among them), a TLS failure and a failed check are not
-    (``_dropped``). A caller that retries on its own passes ``tries=1``.
+    again too. A refusal, an HTTP error status (a proxy's 407 among them), a TLS failure (to the host or to an HTTPS
+    proxy) and a failed check are not (``_dropped``). A caller that retries on its own passes ``tries=1``.
     """
     return _tried(
         lambda: _download_once(
@@ -561,18 +561,54 @@ def _tried(call, tries: Optional[int] = None):
     raise AssertionError("unreachable")  # pragma: no cover
 
 
-def _dropped(exc: BaseException) -> bool:
-    """A dropped or timed-out connection: what a request is tried again for.
+def _tls_failed(exc: BaseException) -> bool:
+    """Whether a TLS failure (``ssl.SSLError``, urllib3's or requests' ``SSLError``) is ``exc`` or lies in its cause
+    chain: ``__cause__``, ``__context__``, a wrapper's ``reason`` (urllib3's ``MaxRetryError``), its
+    ``original_error`` (urllib3's ``ProxyError``) and the exceptions in its ``args``. requests reports a failed TLS
+    handshake with an HTTPS proxy as a ``ProxyError`` whose chain holds the ``SSLError``.
+    """
+    import ssl
 
-    A dropped connection to a proxy (``ProxyError``) is one: it is usually transient. A proxy that answered with an
-    HTTP status (a tunnel refused with 407, say) gave an answer, and is not tried again, as no HTTP error status is.
-    A TLS failure (``SSLError``, a failed certificate check) is a refusal. ``requests`` makes both kinds of
-    ``ConnectionError``. A refusal of the host check or of a redirect, an HTTP error status and a failed size or ETag
-    check are not connection errors at all."""
+    import requests
+    import urllib3
+
+    tls = (ssl.SSLError, urllib3.exceptions.SSLError, requests.exceptions.SSLError)
+    seen, todo = [], [exc]
+    while todo:
+        x = todo.pop()
+        if not isinstance(x, BaseException) or any(x is y for y in seen):
+            continue
+        if isinstance(x, tls):
+            return True
+        seen.append(x)
+        todo += [
+            x.__cause__,
+            x.__context__,
+            getattr(x, "reason", None),
+            getattr(x, "original_error", None),
+        ]
+        todo += list(getattr(x, "args", ()))
+    return False
+
+
+def _dropped(exc: BaseException) -> bool:
+    """Whether ``exc`` is a dropped or timed-out connection, the one failure a request is tried again for.
+
+    Tried again: a ``requests`` ``ConnectionError`` (a connection refused, reset or closed, a name that does not
+    resolve, a dropped connection to a proxy), a ``ChunkedEncodingError`` (a body cut off) and a ``Timeout``.
+
+    Not tried again, though ``requests`` makes some of them kinds of ``ConnectionError``:
+
+    - a TLS failure (a failed certificate check or handshake), to the host or to an HTTPS proxy: an ``SSLError``
+      anywhere in the exception's cause chain (``_tls_failed``);
+    - a proxy that answered with an HTTP status (a tunnel refused with 407, say): it gave an answer, as any HTTP error
+      status is one;
+    - a refusal of the host check or of a redirect, an HTTP error status and a failed size or ETag check, which are
+      not connection errors at all."""
     import requests
 
     e = requests.exceptions
-    if isinstance(exc, e.SSLError):
+    if _tls_failed(exc):
         return False
     if isinstance(exc, e.ProxyError) and re.search(
         r"Tunnel connection failed: [1-5]\d\d", str(exc)

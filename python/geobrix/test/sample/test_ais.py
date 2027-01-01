@@ -4,6 +4,7 @@ import datetime as dt
 import io
 import json
 import os
+import types
 import zipfile
 
 import pyarrow as pa
@@ -17,18 +18,63 @@ HEADER = (
     "MMSI,BaseDateTime,LAT,LON,SOG,COG,Heading,VesselName,IMO,CallSign,VesselType,Status,Length,Width,Draft,Cargo,"
     "TransceiverClass"
 )
+HEADER_NEW = (
+    "mmsi,base_date_time,longitude,latitude,sog,cog,heading,vessel_name,imo,call_sign,vessel_type,status,length,width,"
+    "draft,cargo,transceiver"
+)
 DAY = dt.date(2024, 9, 26)
+ZST_URL = (
+    "https://noaaocm.blob.core.windows.net/ais/csv2/csv2024/ais-2024-09-26.csv.zst"
+)
+ZIP_URL = "https://coast.noaa.gov/htdata/CMSP/AISDataHandler/2024/AIS_2024_09_26.zip"
 
 
-def _row(mmsi, hms, lat, lon, vtype, sog=5.5, day=DAY):
-    return f"{mmsi},{day:%Y-%m-%d}T{hms},{lat},{lon},{sog},90.0,91.0,SHIP {mmsi},,CALL,{vtype},0,100,20,5.0,70,A"
+class _NotFound(OSError):
+    """What a fetch raises for a 404: an error that carries the response status, as requests' HTTPError does."""
+
+    def __init__(self, text="404 Client Error"):
+        super().__init__(text)
+        self.response = types.SimpleNamespace(status_code=404)
 
 
-def _zip(rows, name="AIS_2024_09_26.csv", header=HEADER):
+class _ServerError(OSError):
+    def __init__(self):
+        super().__init__("503 Server Error")
+        self.response = types.SimpleNamespace(status_code=503)
+
+
+def _row(mmsi, hms, lat, lon, vtype, sog=5.5, day=DAY, heading=91.0):
+    """One report, as (mmsi, time, lat, lon, vessel type, sog, heading); the file formats write it their own way."""
+    return (mmsi, f"{day:%Y-%m-%d}T{hms}", lat, lon, vtype, sog, heading)
+
+
+def _csv(rows, fmt, header=None):
+    out = [header or (HEADER if fmt == "zip" else HEADER_NEW)]
+    for mmsi, t, lat, lon, vtype, sog, heading in rows:
+        if (
+            fmt == "zip"
+        ):  # the legacy file: ISO time with a T, latitude first, 511 for no heading
+            h = 511.0 if heading is None else heading
+            out.append(
+                f"{mmsi},{t},{lat},{lon},{sog},90.0,{h},SHIP,,CALL,{vtype},0,100,20,5.0,70,A"
+            )
+        else:  # the current file: a space in the time, longitude first, an empty heading for none
+            h = "" if heading is None else int(heading)
+            out.append(
+                f"{mmsi},{t.replace('T', ' ')},{lon},{lat},{sog},90.0,{h},SHIP,,CALL,{vtype},0,100,20,5.0,70,A"
+            )
+    return "\n".join(out) + "\n"
+
+
+def _zip(rows, name="AIS_2024_09_26.csv", header=None):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr(name, "\n".join([header, *rows]) + "\n")
+        zf.writestr(name, _csv(rows, "zip", header))
     return buf.getvalue()
+
+
+def _zst(rows, header=None):
+    return pa.Codec("zstd").compress(_csv(rows, "zst", header).encode(), asbytes=True)
 
 
 # two vessels: a cargo ship (type 70) with points three minutes apart, a pleasure craft (type 37), and a cargo ship off
@@ -43,13 +89,23 @@ SIX = [
 ]
 
 
-def _serve(rows=SIX, **kw):
+def _serve(rows=SIX, fmt="zst", **kw):
+    """A ``_get`` that serves the day in one format. With ``fmt="zip"`` the current host has no such day (a 404), so the
+    downloader falls back to the legacy zip."""
     calls = []
-    body = _zip(rows, **kw)
+    zst, zp = _zst(rows, **kw) if fmt == "zst" else None, (
+        _zip(rows, **kw) if fmt == "zip" else None
+    )
 
     def get(url, headers=None):
         calls.append(url)
-        return body
+        if url.endswith(".zst"):
+            if zst is None:
+                raise _NotFound()
+            return zst
+        if zp is None:
+            raise _NotFound()
+        return zp
 
     return get, calls
 
@@ -58,10 +114,11 @@ def _read(path):
     return pq.read_table(path)
 
 
+@pytest.mark.parametrize("fmt", ["zst", "zip"])
 def test_the_cargo_vessel_in_the_box_is_kept_and_thinned_to_one_point_per_ten_minutes(
-    tmp_path,
+    tmp_path, fmt
 ):
-    get, _ = _serve()
+    get, _ = _serve(fmt=fmt)
     path = AisDownloader(_get=get).download(DAY, str(tmp_path))
     t = _read(path)
     assert t.column_names == [
@@ -217,15 +274,13 @@ def test_the_file_is_named_for_the_day_and_the_url_for_the_year(tmp_path):
     get, calls = _serve()
     path = AisDownloader(_get=get).download(DAY, str(tmp_path))
     assert os.path.basename(path) == "ais_2024_09_26.parquet"
-    assert calls == [
-        "https://coast.noaa.gov/htdata/CMSP/AISDataHandler/2024/AIS_2024_09_26.zip"
-    ]
+    assert calls == [ZST_URL]
 
 
 def test_a_datetime_is_taken_as_its_day(tmp_path):
     get, calls = _serve()
     AisDownloader(_get=get).download(dt.datetime(2024, 9, 26, 15, 30), str(tmp_path))
-    assert calls[0].endswith("/2024/AIS_2024_09_26.zip")
+    assert calls == [ZST_URL]
 
 
 def test_a_rerun_with_the_same_options_reads_nothing(tmp_path):
@@ -273,22 +328,33 @@ def test_scratch_is_removed(tmp_path):
 
 
 def test_a_zip_with_no_csv_is_refused(tmp_path):
-    get, _ = _serve(name="readme.txt")
+    get, _ = _serve(fmt="zip", name="readme.txt")
     with pytest.raises(ValueError, match=r"no .csv.*Fix:"):
         AisDownloader(_get=get).download(DAY, str(tmp_path))
 
 
-def test_a_zip_without_the_columns_is_refused(tmp_path):
-    get, _ = _serve(rows=["1,2"], header="a,b")
-    with pytest.raises(ValueError, match=r"MMSI.*Fix:"):
+@pytest.mark.parametrize("fmt", ["zst", "zip"])
+def test_a_file_without_the_columns_is_refused(tmp_path, fmt):
+    get, _ = _serve(rows=[], fmt=fmt, header="a,b")
+    with pytest.raises(ValueError, match=r"(MMSI|mmsi).*Fix:"):
         AisDownloader(_get=get).download(DAY, str(tmp_path))
 
 
-def test_a_body_that_is_not_a_zip_is_refused(tmp_path):
-    with pytest.raises(OSError, match=r"zip.*Fix:"):
-        AisDownloader(_get=lambda u, headers=None: b"<html>404</html>").download(
+def test_a_body_that_is_not_zstd_is_refused(tmp_path):
+    with pytest.raises(OSError, match=r"zstd.*Fix:"):
+        AisDownloader(_get=lambda u, headers=None: b"<html>200</html>").download(
             DAY, str(tmp_path)
         )
+
+
+def test_a_body_that_is_not_a_zip_is_refused(tmp_path):
+    def get(url, headers=None):
+        if url.endswith(".zst"):
+            raise _NotFound()
+        return b"<html>200</html>"
+
+    with pytest.raises(OSError, match=r"zip.*Fix:"):
+        AisDownloader(_get=get).download(DAY, str(tmp_path))
 
 
 @pytest.mark.parametrize(
@@ -313,35 +379,60 @@ def test_a_day_is_a_date(tmp_path):
         AisDownloader(_get=_serve()[0]).download("2024-09-26", str(tmp_path))
 
 
-def test_the_default_fetch_is_the_ranged_download_on_the_base_host(
-    monkeypatch, tmp_path
-):
+def _fake_http(monkeypatch, bodies, seen):
+    """``probe_range`` and ``download_ranges`` over ``bodies`` (url -> bytes); a url not in it is a 404."""
+    import requests
+
     from databricks.labs.gbx.core import _http
 
-    seen = {}
-    body = _zip(SIX)
-
     def probe(url, allowed_hosts=None, timeout=100):
-        seen["probe"] = (url, tuple(allowed_hosts))
-        return _http.RangeProbe(True, len(body), None)
+        seen.setdefault("probe", []).append((url, tuple(allowed_hosts)))
+        if url not in bodies:
+            err = requests.HTTPError("404 Client Error")
+            err.response = requests.Response()
+            err.response.status_code = 404
+            raise err
+        return _http.RangeProbe(True, len(bodies[url]), None)
 
     def download_ranges(url, outpath, allowed_hosts=None, timeout=100, expected_size=None, expected_etag=None,
                         max_bytes=None, parts=8, part_bytes=0):  # fmt: skip
-        seen["get"] = (url, tuple(allowed_hosts), expected_size, max_bytes)
+        seen.setdefault("get", []).append(
+            (url, tuple(allowed_hosts), expected_size, max_bytes)
+        )
         with open(outpath, "wb") as fh:
-            fh.write(body)
+            fh.write(bodies[url])
         return outpath
 
     monkeypatch.setattr(_http, "probe_range", probe)
     monkeypatch.setattr(_http, "download_ranges", download_ranges)
+
+
+def test_the_default_fetch_is_the_ranged_download_on_the_current_host(
+    monkeypatch, tmp_path
+):
+    seen, body = {}, _zst(SIX)
+    _fake_http(monkeypatch, {ZST_URL: body}, seen)
     path = AisDownloader().download(DAY, str(tmp_path))
-    url = "https://coast.noaa.gov/htdata/CMSP/AISDataHandler/2024/AIS_2024_09_26.zip"
-    assert seen["probe"] == (url, ("coast.noaa.gov",))
-    assert seen["get"] == (url, ("coast.noaa.gov",), len(body), ais_mod.MAX_ZIP_BYTES)
+    host = ("noaaocm.blob.core.windows.net",)
+    assert seen["probe"] == [(ZST_URL, host)]
+    assert seen["get"] == [(ZST_URL, host, len(body), ais_mod.MAX_ZIP_BYTES)]
     assert len(_read(path)) == 2
 
 
-def test_the_default_fetch_refuses_a_zip_over_the_cap_before_any_download(
+def test_the_default_fetch_falls_back_to_the_legacy_host_on_its_own_allow_list(
+    monkeypatch, tmp_path
+):
+    seen, body = {}, _zip(SIX)
+    _fake_http(monkeypatch, {ZIP_URL: body}, seen)
+    path = AisDownloader().download(DAY, str(tmp_path))
+    assert [u for u, _ in seen["probe"]] == [ZST_URL, ZIP_URL]
+    assert seen["get"] == [
+        (ZIP_URL, ("coast.noaa.gov",), len(body), ais_mod.MAX_ZIP_BYTES)
+    ]
+    assert len(_read(path)) == 2
+
+
+def test_the_default_fetch_refuses_a_file_over_the_cap_before_any_download(
     monkeypatch, tmp_path
 ):
     from databricks.labs.gbx.core import _http
@@ -358,3 +449,74 @@ def test_the_default_fetch_refuses_a_zip_over_the_cap_before_any_download(
     monkeypatch.setattr(_http, "download_ranges", no)
     with pytest.raises(OSError, match=r"limit.*Fix:"):
         AisDownloader().download(DAY, str(tmp_path))
+
+
+# ----- the two hosts -----
+
+
+def test_a_day_the_current_host_lacks_is_read_from_the_legacy_zip(tmp_path, capsys):
+    get, calls = _serve(fmt="zip")
+    path = AisDownloader(_get=get).download(DAY, str(tmp_path))
+    assert calls == [ZST_URL, ZIP_URL] and len(_read(path)) == 2
+    assert "coast.noaa.gov" in capsys.readouterr().out
+
+
+def test_both_formats_give_the_same_points(tmp_path):
+    a = _read(
+        AisDownloader(_get=_serve(fmt="zst")[0]).download(DAY, str(tmp_path / "a"))
+    )
+    b = _read(
+        AisDownloader(_get=_serve(fmt="zip")[0]).download(DAY, str(tmp_path / "b"))
+    )
+    assert a.to_pylist() == b.to_pylist() and len(a) == 2
+
+
+def test_a_day_on_neither_host_names_both_urls(tmp_path):
+    get, calls = _serve(fmt="none")
+    with pytest.raises(
+        OSError, match=r"ais-2024-09-26.csv.zst.*AIS_2024_09_26.zip.*Fix:"
+    ):
+        AisDownloader(_get=get).download(DAY, str(tmp_path))
+    assert calls == [ZST_URL, ZIP_URL]
+
+
+def test_an_error_that_is_not_an_absent_day_does_not_fall_back(tmp_path):
+    calls = []
+
+    def get(url, headers=None):
+        calls.append(url)
+        raise _ServerError()
+
+    with pytest.raises(OSError, match=r"503.*Fix:"):
+        AisDownloader(_get=get).download(DAY, str(tmp_path))
+    assert calls == [ZST_URL]
+
+
+def test_no_legacy_host_means_no_fallback(tmp_path):
+    get, calls = _serve(fmt="zip")
+    with pytest.raises(OSError, match="Fix:"):
+        AisDownloader(legacy_base=None, _get=get).download(DAY, str(tmp_path))
+    assert calls == [ZST_URL]
+
+
+def test_the_hosts_can_be_named(tmp_path):
+    get, calls = _serve(fmt="zip")
+    AisDownloader(
+        base="https://a.test/x/", legacy_base="https://b.test/y", _get=get
+    ).download(DAY, str(tmp_path))
+    assert calls == [
+        "https://a.test/x/csv2024/ais-2024-09-26.csv.zst",
+        "https://b.test/y/2024/AIS_2024_09_26.zip",
+    ]
+
+
+@pytest.mark.parametrize("fmt", ["zst", "zip"])
+def test_a_heading_the_ship_did_not_send_is_null(tmp_path, fmt):
+    rows = [
+        _row(1, "00:00:00", 27, -90, 70, heading=None),
+        _row(2, "00:00:00", 27, -90, 70, heading=12.0),
+    ]
+    t = _read(
+        AisDownloader(_get=_serve(rows, fmt=fmt)[0]).download(DAY, str(tmp_path))
+    ).sort_by("MMSI")
+    assert t.column("Heading").to_pylist() == [None, 12.0]  # the legacy file says 511

@@ -73,7 +73,8 @@ Returns the paths, with runs outermost, then members, then leads. Each file is `
 - Every piece must start with `GRIB` and end with `7777`. A piece that does not raises with a `Fix:`, and no file is written.
 - A message the index lacks raises with a `Fix:` and names it. The same variable at two levels is two messages: `TMP` at `850 mb` is not `TMP` at `2 m above ground`.
 - A variable and level that the index lists twice, such as two averaging periods, raises. Name a message that is listed once.
-- A file that is there and ends in `7777` is kept, so a re-run fetches only what is missing. It holds the messages of the run that wrote it. Use another `out_dir` for other messages.
+- A file that is there is kept only when it is whole and its stamp matches. The stamp is a hidden file beside it, `.<name>.stamp`, that holds the messages the file was built from, in order, and its size. The helper writes it last.
+- A changed list of `messages`, or the same messages in another order, builds the file again. A write that was cut off before its stamp is built again on the next run.
 - Every request goes through the GeoBrix HTTP guards. A server that answers a range with the whole file is refused, and so is a piece longer than its range.
 - A run or lead that is not on the bucket raises with a `Fix:` that names the file. Files already written stay.
 

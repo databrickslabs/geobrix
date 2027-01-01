@@ -11,6 +11,7 @@ Every request goes through ``core._http``: the host is checked against the bucke
 range, and a stream that runs past it. It runs on the driver.
 """
 
+import json
 import os
 import re
 import shutil
@@ -171,9 +172,10 @@ class GefsDownloader:
     ) -> List[str]:
         """Write one GRIB2 file for each run, member and lead; return the paths in that order (runs outermost).
 
-        A file already there that is whole (it starts with ``GRIB`` and ends with ``7777``) is kept, so a re-run
-        fetches only what is missing. It holds the messages the run that wrote it asked for: use another ``out_dir``
-        to take other ``messages``.
+        A file already there is kept when it is whole (it starts with ``GRIB`` and ends with ``7777``) and its stamp
+        says it was built from these ``messages``, in this order, and has the size the stamp saw. The stamp is a hidden
+        file beside it, ``.<name>.stamp``, written after the file lands, so a write that was cut off is never kept.
+        A changed list of ``messages`` builds the file again.
         """
         runs_utc = [_utc_run(r) for r in runs]
         members = list(members)
@@ -204,7 +206,7 @@ class GefsDownloader:
         def one(i: int) -> str:
             run, mb, ld = jobs[i]
             dest = paths[i]
-            if _grib_whole(dest):
+            if _kept(dest, messages):
                 return dest
             try:
                 self._fetch_file(self.url(run, mb, ld), messages, dest)
@@ -242,7 +244,11 @@ class GefsDownloader:
             with open(tmp, "wb") as fh:
                 for p in pieces:
                     fh.write(p)
+            _drop_stamp(
+                dest
+            )  # the old build's stamp goes first: a cut-off rewrite must not leave it vouching
             publish_file(tmp, dest)
+            _write_stamp(dest, messages)  # last: a file with no stamp is built again
         finally:
             shutil.rmtree(local, ignore_errors=True)
 
@@ -259,6 +265,49 @@ def _utc_run(run: datetime) -> datetime:
             f"run {run:%Y-%m-%d %H:%M} is not a GEFS cycle. Fix: runs start at 00, 06, 12 or 18 UTC."
         )
     return run
+
+
+def _stamp_path(path: str) -> str:
+    return os.path.join(os.path.dirname(path), f".{os.path.basename(path)}.stamp")
+
+
+def _drop_stamp(path: str) -> None:
+    try:
+        os.remove(_stamp_path(path))
+    except FileNotFoundError:
+        pass
+
+
+def _write_stamp(path: str, messages) -> None:
+    """Record what ``path`` was built from: the messages in order, and its size. Written whole, after the file."""
+    local = new_local_temp_dir("gbx_gefs_stamp_")
+    try:
+        tmp = os.path.join(local, "stamp")
+        with open(tmp, "w") as fh:
+            json.dump(
+                {
+                    "messages": [list(m) for m in messages],
+                    "size": os.path.getsize(path),
+                },
+                fh,
+            )
+        publish_file(tmp, _stamp_path(path))
+    finally:
+        shutil.rmtree(local, ignore_errors=True)
+
+
+def _kept(path: str, messages) -> bool:
+    """The file is whole and its stamp says it was built from ``messages`` and has the size it has now."""
+    if not _grib_whole(path):
+        return False
+    try:
+        with open(_stamp_path(path)) as fh:
+            stamp = json.load(fh)
+        return stamp["messages"] == [list(m) for m in messages] and stamp[
+            "size"
+        ] == os.path.getsize(path)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def _grib_whole(path: str) -> bool:

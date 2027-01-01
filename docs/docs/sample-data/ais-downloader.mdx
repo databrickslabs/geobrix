@@ -10,7 +10,7 @@ import shipEx from '!!raw-loader!../../tests/python/sample_data/ais_gefs_downloa
 
 `AisDownloader` stages one day of **AIS** ship positions as a Parquet file on a Unity Catalog Volume. It cuts the day to your box and ship types. It keeps one point per ship in each time bin.
 
-AIS (the Automatic Identification System) is the radio beacon that ships broadcast. The US Coast Guard collects the reports. NOAA and the Bureau of Ocean Energy Management publish them on MarineCadastre.gov as one zip of a CSV for each day.
+AIS (the Automatic Identification System) is the radio beacon that ships broadcast. The US Coast Guard collects the reports. NOAA and the Bureau of Ocean Energy Management publish them on MarineCadastre.gov as one CSV file for each day.
 
 `AisDownloader` is new in GeoBrix 0.6.2.
 
@@ -19,7 +19,7 @@ A day holds millions of reports: 8.9 million on 2024-09-26. Most ships sit in po
 :::note Prerequisites
 - The GeoBrix wheel, with `pyarrow` (every Databricks runtime has it).
 - A Unity Catalog Volume, or a local folder, for the file.
-- About 0.4 GB of free local disk on the driver for the day's zip. The helper removes it when it finishes.
+- About 0.4 GB of free local disk on the driver for the day's file. The helper removes it when it finishes.
 - No authentication: the files are public HTTPS.
 :::
 
@@ -44,14 +44,17 @@ Read the points with Spark. `BaseDateTime` is a `TIMESTAMP_NTZ`: a time with no 
 ```python
 from databricks.labs.gbx.sample import AisDownloader
 
-AisDownloader(*, base="https://coast.noaa.gov/htdata/CMSP/AISDataHandler").download(
+AisDownloader(
+    *, base="https://noaaocm.blob.core.windows.net/ais/csv2", legacy_base="https://coast.noaa.gov/htdata/CMSP/AISDataHandler"
+).download(
     day, out_dir, *, bbox=(-98.0, 18.0, -80.0, 31.0), vessel_types=range(70, 90), thin_minutes=10
 ) -> str
 ```
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `base` | `str` | The folder of the yearly folders. Default: `https://coast.noaa.gov/htdata/CMSP/AISDataHandler`. |
+| `base` | `str` | The current host's folder of yearly folders (`csv<YYYY>/ais-<YYYY>-<MM>-<DD>.csv.zst`). Default: `https://noaaocm.blob.core.windows.net/ais/csv2`. |
+| `legacy_base` | `str` or `None` | The legacy host's folder (`<YYYY>/AIS_<YYYY>_<MM>_<DD>.zip`), used when the current host lacks the day. Default: `https://coast.noaa.gov/htdata/CMSP/AISDataHandler`. `None` turns the fallback off. |
 | `day` | `datetime.date` | The UTC day. A `datetime` is taken as its date. |
 | `out_dir` | `str` | The folder that receives the file: a Volume path or a local path. |
 | `bbox` | `tuple` | `(west, south, east, north)` in degrees. Its edges are inside the box. Default: the Gulf of Mexico. A box that crosses the antimeridian raises with a `Fix:`. |
@@ -65,7 +68,7 @@ Returns the path `<out_dir>/ais_<YYYY_MM_DD>.parquet`.
 | `MMSI` | `bigint` | The ship's nine-digit identity number. |
 | `BaseDateTime` | `timestamp_ntz` | The report time, UTC. |
 | `LAT`, `LON` | `double` | The position in EPSG:4326 degrees. |
-| `SOG`, `COG`, `Heading` | `double` | Speed over ground in knots, course over ground and heading in degrees. A heading of 511 means the ship did not send one. |
+| `SOG`, `COG`, `Heading` | `double` | Speed over ground in knots, course over ground and heading in degrees. A heading the ship did not send is null. The legacy file writes it as 511, and the helper turns that into null. |
 | `VesselType` | `int` | The AIS ship type code. |
 | `geom` | `string` | The position as WKT: `POINT (lon lat)`. |
 
@@ -73,13 +76,15 @@ Returns the path `<out_dir>/ais_<YYYY_MM_DD>.parquet`.
 
 ## How It Works
 
-- The helper asks the server for the size of the day's zip. It copies the zip to the driver's local disk as byte ranges on 8 threads. A day is 0.3 to 0.4 GB.
+- The helper asks the current host for the day, a zstd-compressed CSV of 190 to 260 MB. It copies the file to the driver's local disk as byte ranges on 8 threads. Arrow decodes the zstd as the CSV is read.
+- If the current host has no such day (a 404), the helper reads the legacy zip from `coast.noaa.gov` and prints a line to say so. Any other error stops the run. The zip is 0.3 to 0.4 GB.
+- The two hosts hold the same reports, to within a few. On 2024-09-26 the current host has 8,850,408 and the legacy one 8,852,407. Read a run of days from one host if you compare counts.
 - It reads the CSV in batches of about 64 MB and never holds the day in memory. Each batch keeps the reports inside the box whose ship type you asked for.
 - A bin is a span of `thin_minutes` on the UTC clock. With 10 minutes, 00:00 to 00:09:59 is one bin. Each ship keeps its earliest report in each bin. Two ships in one bin keep one point each.
 - The file is sorted by `MMSI` and time. The file's schema records the options. A re-run with the same options reads nothing. A re-run with other options builds the file again.
 - A day with no matching point writes a file with the columns and no rows, and prints a line to say so.
-- The helper reads the daily zips of the `coast.noaa.gov` folder. That folder does not hold every day: some days of 2024 and later are not there. A missing day raises with a `Fix:`.
-- Run it on the driver. It needs local disk for the zip.
+- The current host had every year from 2015 to 2026 that was checked. The legacy host lacks some days, such as 2024-06-15, and the current host has them. A day on neither host raises with a `Fix:` that names both URLs.
+- Run it on the driver. It needs local disk for the day's file.
 
 ---
 

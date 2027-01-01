@@ -1,10 +1,16 @@
 """NOAA and BOEM MarineCadastre AIS vessel points for one day, cut to a box and vessel types and thinned per vessel.
 
 The US Coast Guard Navigation Center collects Automatic Identification System (AIS) reports. NOAA's Office for Coastal
-Management and BOEM publish them on MarineCadastre.gov as one zip of a CSV for each day (``AIS_<YYYY>_<MM>_<DD>.zip``,
-about 0.3 to 0.4 GB, millions of rows). ``download`` copies the zip to the driver's local disk as byte ranges on
-threads, reads the CSV in batches, keeps the points inside ``bbox`` whose ``VesselType`` is wanted, keeps the first point
-of each vessel in each ``thin_minutes`` bin, and writes one Parquet file to the output folder. It runs on the driver.
+Management and BOEM publish them on MarineCadastre.gov, one file for each day, on two hosts:
+
+- the current host, ``noaaocm.blob.core.windows.net``, which the NOAA InPort record names: a zstd-compressed CSV
+  (``csv<YYYY>/ais-<YYYY>-<MM>-<DD>.csv.zst``, 190 to 260 MB, snake_case columns; every year from 2015 to 2026 was found);
+- the legacy host, ``coast.noaa.gov``, a zip of a CSV (``<YYYY>/AIS_<YYYY>_<MM>_<DD>.zip``, 0.3 to 0.4 GB), which
+  lacks some days, and is the fallback for a day the current host does not hold (a 404).
+
+``download`` copies the day's file to the driver's local disk as byte ranges on threads, reads the CSV in batches, keeps
+the points inside ``bbox`` whose ``VesselType`` is wanted, keeps the first point of each vessel in each ``thin_minutes``
+bin, and writes one Parquet file to the output folder. It runs on the driver.
 
 RUST-REVISIT: NO CANDIDATE. The row work is Arrow C++ (CSV parse, compare, filter, sort) over whole columns, with a
 numpy pass for the bin boundaries; no step touches a row in Python. See the Rust register.
@@ -28,28 +34,64 @@ from databricks.labs.gbx.sample._volume_io import (
     wait_for_space,
 )
 
-BASE = "https://coast.noaa.gov/htdata/CMSP/AISDataHandler"
-MAX_ZIP_BYTES = 2 * 1024**3  # a day is 0.3-0.4 GB; a zip above this is refused
-MAX_CSV_BYTES = 16 * 1024**3  # the CSV inside, uncompressed (about 1.5 GB a day)
+BASE = "https://noaaocm.blob.core.windows.net/ais/csv2"
+LEGACY_BASE = "https://coast.noaa.gov/htdata/CMSP/AISDataHandler"
+MAX_ZIP_BYTES = (
+    2 * 1024**3
+)  # a day is 0.2-0.4 GB compressed; a file above this is refused
+MAX_CSV_BYTES = 16 * 1024**3  # a zip's CSV, uncompressed (about 1.5 GB a day)
+MAX_REPORTS = (
+    500_000_000  # a day is about 9 million reports; a stream of more is not a day
+)
 PART_BYTES = 32 * 1024 * 1024  # each byte range of the zip
 _BLOCK_BYTES = 64 * 1024 * 1024  # the CSV is read in batches of about this size
 COLUMNS = ("MMSI", "BaseDateTime", "LAT", "LON", "SOG", "COG", "Heading", "VesselType")
+# the CSV columns of each format, in the order of COLUMNS
+_SOURCE_COLUMNS = {
+    "zip": COLUMNS,
+    "zst": (
+        "mmsi",
+        "base_date_time",
+        "latitude",
+        "longitude",
+        "sog",
+        "cog",
+        "heading",
+        "vessel_type",
+    ),
+}
+_ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 _META_KEY = b"gbx:ais"
 
 
 class AisDownloader:
     """One day of MarineCadastre AIS points as a Parquet file.
 
-    ``_get`` replaces the fetch, ``(url, headers) -> bytes`` of the day's zip, for offline tests.
+    ``base`` is the folder of the current host's yearly folders and ``legacy_base`` the legacy host's; ``legacy_base=None``
+    turns the fallback off. ``_get`` replaces the fetch, ``(url, headers) -> bytes`` of the day's file, for offline tests;
+    an error that carries ``response.status_code == 404`` is an absent day.
     """
 
-    def __init__(self, *, base: str = BASE, _get: Optional[Callable] = None):
+    def __init__(
+        self,
+        *,
+        base: str = BASE,
+        legacy_base: Optional[str] = LEGACY_BASE,
+        _get: Optional[Callable] = None,
+    ):
         self.base = base.rstrip("/")
-        self._host = urlsplit(self.base).hostname or ""
+        self.legacy_base = legacy_base.rstrip("/") if legacy_base else None
         self._get = _get
 
     def url(self, day: date) -> str:
-        return f"{self.base}/{day.year}/AIS_{day:%Y_%m_%d}.zip"
+        """The day's file on the current host."""
+        return f"{self.base}/csv{day.year}/ais-{day:%Y-%m-%d}.csv.zst"
+
+    def legacy_url(self, day: date) -> Optional[str]:
+        """The day's zip on the legacy host, or None when there is no fallback."""
+        if self.legacy_base is None:
+            return None
+        return f"{self.legacy_base}/{day.year}/AIS_{day:%Y_%m_%d}.zip"
 
     @staticmethod
     def file_name(day: date) -> str:
@@ -83,18 +125,11 @@ class AisDownloader:
         dest = os.path.join(out_dir, self.file_name(day))
         if _built_for(dest, meta):
             return dest
-        url = self.url(day)
+        urls = [u for u in (self.url(day), self.legacy_url(day)) if u]
         local = new_local_temp_dir("gbx_ais_")
         try:
-            zip_path = os.path.join(local, os.path.basename(url))
-            try:
-                self._fetch_zip(url, zip_path)
-            except OSError as exc:
-                raise OSError(
-                    f"AIS {day}: {redact_urls(exc)}. Fix: check that the day is published at {self._host} "
-                    "(MarineCadastre lists the days), then run it again."
-                ) from exc
-            table, n_read = _points(zip_path, box, types, thin)
+            src, kind = self._fetch_day(day, urls, local)
+            table, n_read = _points(src, kind, box, types, thin)
             table = table.replace_schema_metadata({_META_KEY: meta.encode()})
             print(
                 f"... AIS {day}: {n_read:,} reports read, {len(table):,} points kept"
@@ -114,13 +149,42 @@ class AisDownloader:
             shutil.rmtree(local, ignore_errors=True)
         return dest
 
-    def _fetch_zip(self, url: str, path: str) -> None:
-        """The day's zip on local disk: the injected fetch, or the checked ranged download."""
+    def _fetch_day(self, day: date, urls, local: str):
+        """``(local path, kind)`` of the day's file: the first of ``urls`` that holds it. Only an absent day (a 404) moves
+        on to the next; any other error stops the run."""
+        tried = []
+        for i, url in enumerate(urls):
+            kind = "zst" if url.endswith(".zst") else "zip"
+            path = os.path.join(local, os.path.basename(url))
+            tried.append(url)
+            try:
+                self._fetch_file(url, path, kind)
+                return path, kind
+            except OSError as exc:
+                if os.path.exists(path):
+                    os.remove(path)
+                if _is_absent(exc) and i + 1 < len(urls):
+                    print(
+                        f"... AIS {day}: not at {urlsplit(url).hostname}; trying {urlsplit(urls[i + 1]).hostname}",
+                        flush=True,
+                    )
+                    continue
+                raise OSError(
+                    f"AIS {day}: {redact_urls(exc)} (tried {', '.join(redact_urls(u) for u in tried)}). "
+                    "Fix: check that the day is published (MarineCadastre lists the days), then run it again."
+                ) from exc
+        raise OSError(
+            f"AIS {day}: no URL to fetch. Fix: pass a base URL."
+        )  # pragma: no cover
+
+    def _fetch_file(self, url: str, path: str, kind: str) -> None:
+        """The day's file on local disk: the injected fetch, or the checked ranged download on the URL's own host."""
         if self._get is not None:
+            body = self._get(url, None)
             with open(path, "wb") as fh:
-                fh.write(self._get(url, None))
+                fh.write(body)
         else:
-            hosts = (self._host,)
+            hosts = (urlsplit(url).hostname or "",)
             probe = _http.probe_range(url, hosts)
             if probe.size is not None and probe.size > MAX_ZIP_BYTES:
                 raise OSError(
@@ -137,11 +201,24 @@ class AisDownloader:
                 max_bytes=MAX_ZIP_BYTES,
                 part_bytes=PART_BYTES,
             )
-        if not zipfile.is_zipfile(path):
+        if kind == "zip" and not zipfile.is_zipfile(path):
             raise OSError(
                 f"{redact_urls(url)!r}: the answer is not a zip file. "
                 "Fix: check the day and the base URL; a page from the server is not data."
             )
+        if kind == "zst":
+            with open(path, "rb") as fh:
+                magic = fh.read(4)
+            if magic != _ZSTD_MAGIC:
+                raise OSError(
+                    f"{redact_urls(url)!r}: the answer is not a zstd file. "
+                    "Fix: check the day and the base URL; a page from the server is not data."
+                )
+
+
+def _is_absent(exc: BaseException) -> bool:
+    """A 404: requests' ``HTTPError`` (and the injected test error) carry the response."""
+    return getattr(getattr(exc, "response", None), "status_code", None) == 404
 
 
 # ----- the arguments -----
@@ -231,88 +308,127 @@ def _schema():
     )
 
 
-def _source_types():
-    """The types the CSV columns are read as (the time in seconds, as the file holds it)."""
+def _source_types(kind: str):
+    """The types the CSV columns are read as, by source name (the time in seconds, as the file holds it)."""
     import pyarrow as pa
 
-    return {
-        "MMSI": pa.int64(),
-        "BaseDateTime": pa.timestamp("s"),
-        "LAT": pa.float64(),
-        "LON": pa.float64(),
-        "SOG": pa.float64(),
-        "COG": pa.float64(),
-        "Heading": pa.float64(),
-        "VesselType": pa.int32(),
-    }
+    types = (
+        pa.int64(),
+        pa.timestamp("s"),
+        pa.float64(),
+        pa.float64(),
+        pa.float64(),
+        pa.float64(),
+        pa.float64(),
+        pa.int32(),
+    )
+    return dict(zip(_SOURCE_COLUMNS[kind], types))
 
 
-def _points(zip_path: str, box, types, thin_minutes: int):
-    """``(table, rows read)``: the wanted points of the zip's CSV, thinned, with ``geom``, in the output schema."""
+def _open_reader(stream, kind: str, name: str):
+    """The streaming CSV reader over ``stream``; a CSV that lacks a wanted column is refused with a Fix."""
+    import pyarrow as pa
+    import pyarrow.csv as pacsv
+
+    try:
+        return pacsv.open_csv(
+            stream,
+            read_options=pacsv.ReadOptions(block_size=_BLOCK_BYTES),
+            convert_options=pacsv.ConvertOptions(
+                include_columns=list(_SOURCE_COLUMNS[kind]),
+                column_types=_source_types(kind),
+            ),
+        )
+    except (pa.ArrowInvalid, pa.ArrowKeyError) as exc:
+        raise ValueError(
+            f"{name}: the CSV lacks a column of {', '.join(_SOURCE_COLUMNS[kind])} ({exc}). "
+            "Fix: check the day and the base URL."
+        ) from exc
+
+
+def _csv_member(zf, src: str):
+    members = [
+        m
+        for m in zf.infolist()
+        if not m.is_dir() and m.filename.lower().endswith(".csv")
+    ]
+    if not members:
+        raise ValueError(
+            f"{os.path.basename(src)}: no .csv file inside (it holds {[m.filename for m in zf.infolist()][:3]}). "
+            "Fix: check the day and the base URL."
+        )
+    member = members[0]
+    if member.file_size > MAX_CSV_BYTES:
+        raise OSError(
+            f"{member.filename}: {member.file_size} bytes uncompressed, over the {MAX_CSV_BYTES}-byte limit. "
+            "Fix: check the day and the base URL."
+        )
+    return member
+
+
+def _points(src: str, kind: str, box, types, thin_minutes: int):
+    """``(table, reports read)``: the wanted points of the day's CSV, thinned, with ``geom``, in the output schema."""
+    import contextlib
+
     import pyarrow as pa
     import pyarrow.compute as pc
-    import pyarrow.csv as pacsv
 
     w, s, e, n = box
     wanted = pa.array(types, pa.int32())
     kept = []
     n_read = 0
-    with zipfile.ZipFile(zip_path) as zf:
-        members = [
-            m
-            for m in zf.infolist()
-            if not m.is_dir() and m.filename.lower().endswith(".csv")
-        ]
-        if not members:
-            raise ValueError(
-                f"{os.path.basename(zip_path)}: no .csv file inside (it holds {[m.filename for m in zf.infolist()][:3]}). "
-                "Fix: check the day and the base URL."
+    name = os.path.basename(src)
+    with contextlib.ExitStack() as stack:
+        if (
+            kind == "zst"
+        ):  # Arrow decodes the zstd stream as the CSV reader pulls from it
+            stream = stack.enter_context(
+                pa.CompressedInputStream(pa.OSFile(src, "rb"), "zstd")
             )
-        member = members[0]
-        if member.file_size > MAX_CSV_BYTES:
-            raise OSError(
-                f"{member.filename}: {member.file_size} bytes uncompressed, over the {MAX_CSV_BYTES}-byte limit. "
-                "Fix: check the day and the base URL."
+            empty = False
+        else:
+            zf = stack.enter_context(zipfile.ZipFile(src))
+            member = _csv_member(zf, src)
+            stream, empty = stack.enter_context(zf.open(member)), member.file_size == 0
+        reader = (
+            [] if empty else _open_reader(stream, kind, name)
+        )  # an empty file holds no reports
+        for batch in reader:  # vectorscan: ok (streamed Arrow batches of the CSV)
+            n_read += batch.num_rows
+            if n_read > MAX_REPORTS:
+                raise OSError(
+                    f"{name}: more than {MAX_REPORTS} reports; the stream was cut off. "
+                    "Fix: check the day and the base URL."
+                )
+            t = pa.Table.from_batches([batch]).rename_columns(list(COLUMNS))
+            lon, lat = t["LON"], t["LAT"]
+            mask = pc.and_(
+                pc.and_(pc.greater_equal(lon, w), pc.less_equal(lon, e)),
+                pc.and_(pc.greater_equal(lat, s), pc.less_equal(lat, n)),
             )
-        if member.file_size > 0:
-            with zf.open(member) as fh:
-                try:
-                    reader = pacsv.open_csv(
-                        fh,
-                        read_options=pacsv.ReadOptions(block_size=_BLOCK_BYTES),
-                        convert_options=pacsv.ConvertOptions(
-                            include_columns=list(COLUMNS), column_types=_source_types()
-                        ),
-                    )
-                except (pa.ArrowInvalid, pa.ArrowKeyError) as exc:
-                    raise ValueError(
-                        f"{member.filename}: the CSV lacks a column of {', '.join(COLUMNS)} ({exc}). "
-                        "Fix: check the day and the base URL."
-                    ) from exc
-                for (
-                    batch
-                ) in reader:  # vectorscan: ok (streamed Arrow batches of the CSV)
-                    n_read += batch.num_rows
-                    t = pa.Table.from_batches([batch])
-                    lon, lat = t["LON"], t["LAT"]
-                    mask = pc.and_(
-                        pc.and_(pc.greater_equal(lon, w), pc.less_equal(lon, e)),
-                        pc.and_(pc.greater_equal(lat, s), pc.less_equal(lat, n)),
-                    )
-                    mask = pc.and_(mask, pc.is_in(t["VesselType"], value_set=wanted))
-                    mask = pc.and_(
-                        mask,
-                        pc.and_(pc.is_valid(t["MMSI"]), pc.is_valid(t["BaseDateTime"])),
-                    )
-                    t = t.filter(mask)
-                    if len(t):
-                        kept.append(
-                            _thin(t, thin_minutes)
-                        )  # a batch keeps its first points only
+            mask = pc.and_(mask, pc.is_in(t["VesselType"], value_set=wanted))
+            mask = pc.and_(
+                mask, pc.and_(pc.is_valid(t["MMSI"]), pc.is_valid(t["BaseDateTime"]))
+            )
+            t = t.filter(mask)
+            h = t[
+                "Heading"
+            ]  # 511 is AIS for "no heading"; the current file leaves it empty
+            t = t.set_column(
+                6,
+                "Heading",
+                pc.if_else(pc.equal(h, 511.0), pa.scalar(None, pa.float64()), h),
+            )
+            if len(t):
+                kept.append(
+                    _thin(t, thin_minutes)
+                )  # a batch keeps its first points only
     if kept:
         t = _thin(pa.concat_tables(kept), thin_minutes)
     else:
-        t = pa.table({k: pa.array([], v) for k, v in _source_types().items()})
+        t = pa.table(
+            {k: pa.array([], v) for k, v in zip(COLUMNS, _source_types("zip").values())}
+        )
     return _with_geom(t), n_read
 
 

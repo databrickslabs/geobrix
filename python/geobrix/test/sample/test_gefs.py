@@ -153,6 +153,105 @@ def test_a_file_that_is_there_is_not_fetched_again(tmp_path):
     assert dl.download(str(tmp_path), **kw) == first and len(calls) == n
 
 
+KW = dict(runs=[dt.datetime(2024, 9, 24)], members=["gec00"], leads=range(0, 1))
+NAME = "gefs_2024092400_gec00_f000.grib2"
+
+
+def test_a_changed_message_list_builds_the_file_again(tmp_path):
+    get, calls = _serve()
+    dl = GefsDownloader(_get=get)
+    (path,) = dl.download(str(tmp_path), **KW)
+    two = dl.MESSAGES[:2]
+    n = len(calls)
+    assert dl.download(str(tmp_path), messages=two, **KW) == [path] and len(calls) > n
+    assert (
+        open(path, "rb").read().count(b"GRIB") == 2
+    )  # the new list's messages, not the old file
+    n = len(calls)
+    dl.download(str(tmp_path), messages=two, **KW)
+    assert len(calls) == n  # and now that list is kept
+
+
+def test_the_same_messages_in_another_order_build_the_file_again(tmp_path):
+    get, calls = _serve()
+    dl = GefsDownloader(_get=get)
+    dl.download(str(tmp_path), **KW)
+    n = len(calls)
+    dl.download(
+        str(tmp_path), messages=tuple(reversed(dl.MESSAGES)), **KW
+    )  # the bands come in that order
+    assert len(calls) > n
+
+
+def test_a_whole_file_with_no_stamp_is_built_again(tmp_path):
+    get, calls = _serve()
+    (tmp_path / NAME).write_bytes(
+        b"GRIB-old-build-7777"
+    )  # whole, but nothing says what it was built from
+    GefsDownloader(_get=get).download(str(tmp_path), **KW)
+    assert calls and (tmp_path / NAME).read_bytes().count(b"GRIB") == 4
+
+
+def test_a_write_cut_off_before_the_stamp_is_not_kept(tmp_path, monkeypatch):
+    from databricks.labs.gbx.sample import gefs as gefs_mod
+
+    get, calls = _serve()
+    real = gefs_mod._write_stamp
+
+    def killed(*a, **k):
+        raise KeyboardInterrupt("killed between the file and its stamp")
+
+    monkeypatch.setattr(gefs_mod, "_write_stamp", killed)
+    with pytest.raises(KeyboardInterrupt):
+        GefsDownloader(_get=get).download(str(tmp_path), **KW)
+    assert (tmp_path / NAME).exists()  # the file landed, its stamp did not
+    monkeypatch.setattr(gefs_mod, "_write_stamp", real)
+    n = len(calls)
+    GefsDownloader(_get=get).download(str(tmp_path), **KW)
+    assert len(calls) > n  # so the next run builds it again
+
+
+def test_a_rebuild_cut_off_leaves_no_stamp_of_the_old_build(tmp_path, monkeypatch):
+    from databricks.labs.gbx.sample import gefs as gefs_mod
+
+    get, calls = _serve()
+    dl = GefsDownloader(_get=get)
+    dl.download(str(tmp_path), **KW)
+
+    def killed(*a, **k):
+        raise KeyboardInterrupt("killed while writing the file")
+
+    monkeypatch.setattr(gefs_mod, "publish_file", killed)
+    with pytest.raises(KeyboardInterrupt):
+        dl.download(str(tmp_path), messages=dl.MESSAGES[:2], **KW)
+    monkeypatch.undo()
+    n = len(calls)
+    dl.download(
+        str(tmp_path), **KW
+    )  # the old list: its stamp is gone, so the file is built again, not trusted
+    assert len(calls) > n
+
+
+def test_a_file_that_changed_after_its_stamp_is_built_again(tmp_path):
+    get, calls = _serve()
+    dl = GefsDownloader(_get=get)
+    (path,) = dl.download(str(tmp_path), **KW)
+    data = open(path, "rb").read()
+    open(path, "wb").write(
+        data + b"GRIB7777"
+    )  # still whole, but not the file the stamp saw
+    n = len(calls)
+    dl.download(str(tmp_path), **KW)
+    assert len(calls) > n
+
+
+def test_the_stamp_is_hidden_and_not_returned(tmp_path):
+    get, _ = _serve()
+    out = GefsDownloader(_get=get).download(str(tmp_path), **KW)
+    assert [os.path.basename(p) for p in out] == [NAME]
+    assert sorted(os.listdir(tmp_path)) == ["." + NAME + ".stamp", NAME]
+
+
 def test_a_piece_that_is_not_a_grib_message_leaves_no_file(tmp_path):
     get, _ = _serve(body=b"<Error>SlowDown</Error>")
     with pytest.raises(OSError, match=r"GRIB.*Fix:"):

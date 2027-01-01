@@ -50,7 +50,7 @@ recursively and one partition per file is planned.
 | `classFilter` | _none_ | `points` | Comma-separated LAS classification codes to keep (e.g. `"2"` for ground, `"2,3,4,5"` for ground + low/medium/high vegetation). Points not matching the filter are dropped. Absent = keep all. |
 | `returnFilter` | _none_ | `points` | Integer return number to keep (1-based: `1` = first return, `2` = second, …). Absent = keep all returns. |
 | `decimate` | `"1"` | `points` | Keep every N-th point (e.g. `"10"` = 10 % density). `1` = no decimation. |
-| `chunkSize` | `"1000000"` | `points` | Points read per internal batch (controls per-task memory, not partition count). |
+| `chunkSize` | `"1000000"` | `points` | Points read per internal batch (controls per-task memory, not partition count). A LAZ file is read in whole LAZ chunks, so a batch ends on a chunk boundary at or below `chunkSize` and holds at least one chunk. |
 | `dimensions` | _all_ | `points` | Comma-separated subset of the base point columns to return (e.g. `"x,y,z,classification"`), emitted in schema order. The reader reads only the requested dimensions — plus any needed by `classFilter`/`returnFilter` — so projecting to what you need cuts per-point I/O and memory. Absent = all base columns; an unknown name errors. |
 | `checkHeaderBounds` | `"true"` | `points` | Sets aside points far outside the bounds the file header declares, as `PointOutOfBounds` bad records. The bounds are widened on every side by their largest extent (of x, y and z) plus one scale step, so a header that was not updated after points were added or moved keeps those points, while garbage decoded from damaged LAZ data (which can decode without an error) or garbled point records, which land far away, are caught. `"false"` turns the check off. Applies where bad records are collected: [`read_paths`](../ingestion/read-paths#unreadable-files) with `on_error="skip"` and [`declare_ingest`](../ingestion/auto-loader#unreadable-data) quarantine; a plain read is not checked. |
 
@@ -201,10 +201,13 @@ Serverless:
   **Arrow record batches**, never one Python object per point. A full-resolution read
   (`decimate=1`) therefore avoids per-row conversion overhead that would otherwise stall the session.
   Metadata mode is columnar too.
-- **Bounded per-task memory.** Points are streamed `chunkSize` at a time (default
-  `1000000`), so peak memory per task is a single batch — independent of the total file
-  size. Lower `chunkSize` for very large files or tighter memory; raise it to trade memory
-  for throughput.
+- **Bounded per-task memory.** Points are streamed about `chunkSize` at a time (default
+  `1000000`), so peak memory per task is a single batch, independent of the total file size.
+  A LAZ file is read in whole LAZ chunks. A batch ends on a chunk boundary at or below `chunkSize`, and holds at least one chunk.
+  A batch therefore holds at most `max(chunkSize, the points of the largest LAZ chunk)` points.
+  A LAZ chunk decodes to at most 128 MiB, and the reader refuses a file whose chunk table declares a bigger one.
+  A `chunkSize` below the LAZ chunk size (50,000 points in most files) gives batches of one LAZ chunk.
+  Lower `chunkSize` for very large files or tighter memory; raise it to trade memory for throughput.
 - **Filters and decimation apply in the reader**, vectorized, before points reach Spark, so
   `classFilter` / `returnFilter` / `decimate` cut shuffle and downstream cost. `decimate`
   reads every point but emits every N-th — use it for a fast coarse pass, then drop to
@@ -216,19 +219,23 @@ Serverless:
   When `on_error` is `skip` or `quarantine`, the reader writes an unreadable-file record. Otherwise it logs a warning and skips the file.
   A run of `0xFF` bytes in the GPS-time data, as erased storage or a failed copy leaves, no longer ends the worker.
   `lazrs` 0.9.0, which GeoBrix requires, raises an error for it. Earlier versions overflowed the stack, and no error reached Python.
-  That error is a lost chunk. With `on_error` set to `skip` or `quarantine`, the reader keeps the chunks that decode and records each lost one.
-  Otherwise the read fails with the error.
-  A `lazrs` before 0.9.0, and the `laszip` backend that is used only when `lazrs` is not installed, can still end the process on such a run.
-  For those, the reader sets the file aside when the compressed points of a format with GPS time hold a run of `0xFF` bytes.
+  An older `lazrs` can still end the process on such a run. So can the `laszip` backend, which is used only when `lazrs` is not installed.
+  For those, the reader sets the file aside when a format with GPS time holds a run of `0xFF` bytes in its compressed points.
   Finding the run reads the compressed points once more.
-  These checks do not cover every kind of damage. Other damage inside the compressed points can decode to garbage without an error.
-  The reader sets aside the garbage points that lie outside the header bounds, and reads the few that lie inside them.
-  When `on_error` is `skip` or `quarantine`, a LAZ file whose header declares more points than
-  its chunk table holds is read up to the points the table holds. Any other read of such a file
-  fails. A header that declares more points than the last chunk holds loses that chunk whole,
-  because the file cannot show it apart from damage. The record names the chunk and the points lost.
-  The exception is a header that also states the real count in another field, such as the extended count or the points-by-return counts.
-  If the chunk decodes to exactly that count and to no more, its points are read. A record says the header declared more.
+  The reader reads a LAZ file in whole LAZ chunks, and a chunk that does not decode is lost whole.
+  With `on_error` set to `skip` or `quarantine`, it keeps the chunks that decode and writes one record for each lost run of chunks.
+  The record names the chunks and the points lost. Otherwise the read fails with the error.
+  The last chunk is lost whole too. That includes a header that declares more points than the file holds, because the file cannot show the two apart.
+  In point formats 0 to 5, another count in the header may state the real one, such as the legacy count or the points-by-return counts.
+  The chunk is then read if it decodes to exactly that count and to no more. A record says the header declared more.
+  When `on_error` is `skip` or `quarantine`, a LAZ file whose header declares more points than its chunk table holds is read up to the points the table holds.
+  Any other read of such a file fails.
+  These checks do not cover every kind of damage. LAZ has no checksum, so some damage decodes without an error.
+  In our tests, damage inside a chunk of point format 0 to 5 always raised an error.
+  Point formats 6 to 10, which every COPC file uses, keep each attribute in its own layer.
+  Damage to an attribute there, such as intensity, can decode to wrong values with no error and no record.
+  The header-bounds check covers only `x`, `y` and `z`, and it keeps the points that lie inside the bounds.
+  The `laszip` backend has no chunk table, so the reader re-reads a failed range in pieces and can read points after the damage.
 - **Parallelism is per file** — one InputPartition per file. A directory of many tiles
   parallelizes naturally across executors. A handful of very large files limits parallelism
   to the file count, so split or tile upstream if you need more executors engaged.

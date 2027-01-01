@@ -40,7 +40,7 @@ quadbin>=0.2,<0.3
 pmtiles>=3.4,<4
 defusedxml>=0.7,<1
 laspy>=2.7,<2.8
-lazrs>=0.9.0,<1
+lazrs>=0.9.0,<0.10
 exifread>=3.0,<4
 
 # What the vendored packages need at run time (their Requires-Dist; the vendored trees carry no

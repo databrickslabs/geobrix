@@ -48,11 +48,25 @@ class Stager:
                 h.update(f"{os.path.relpath(os.path.join(dp, f), self.inp_dir)}:{os.path.getsize(os.path.join(dp, f))}".encode())
         return h.hexdigest()[:10]
 
-    def run_grid(self, rows, out_dir, params, per_row=None, progress_every_s=60):
-        """Run the rows as one task each and print the runs done every minute: a run is done when its last file is written."""
+    def run_grid(self, rows, out_dir, params, per_row=None, progress_every_s=60, max_parallel=None):
+        """Run the rows as one task each, at most `max_parallel` at once (in waves), and print the runs done every minute.
+
+        A day of the simulation holds about 2 GB; twenty of them at once overran the workers' memory and Spark ran finished
+        runs again, so a wide grid goes out in waves.
+        """
+        self.ship_code()
+        width = int(max_parallel) if max_parallel else len(rows)
+        parts, t0 = [], time.time()
+        waves = [rows[k: k + width] for k in range(0, len(rows), width)] or [[]]
+        for w, chunk in enumerate(waves):
+            label = f"wave {w + 1} of {len(waves)}: " if len(waves) > 1 else ""
+            parts.append(self._run_wave(chunk, out_dir, params, per_row, progress_every_s, label))
+        return pd.concat(parts, ignore_index=True), time.time() - t0
+
+    def _run_wave(self, rows, out_dir, params, per_row=None, progress_every_s=60, label=""):
+        """One wave of runs, one task each: the manifest of the wave."""
         from . import grid
 
-        self.ship_code()
         pj = [json.dumps({**params, **(per_row or {}).get(r["run_id"], {})}) for r in rows]
         pdf = pd.DataFrame(rows).assign(inputs_dir=self.inp_dir, out_dir=out_dir, ix=range(len(rows)), params_json=pj)
         for r in rows:                                 # the files of an earlier run of this id: removed, so the count shows this grid only
@@ -76,23 +90,25 @@ class Stager:
         while th.is_alive():
             th.join(progress_every_s)
             done = sum(os.path.exists(f"{out_dir}/{r['run_id']}/interstate.parquet") for r in rows)
-            hours = []
+            hours, rss = [], []
             for r in rows:
                 try:
                     with open(f"{out_dir}/{r['run_id']}/heartbeat.json") as f:
                         hb = json.load(f)
                     hours.append(self.sim_hours * hb["step"] / hb["n_steps"])
+                    rss.append(int(hb.get("rss_mb", 0)))
                 except (OSError, ValueError):
                     pass
             el = time.time() - t0
-            print(f"... runs done {done} of {len(rows)}, {el / 60:.1f} min elapsed"
+            print(f"... {label}runs done {done} of {len(rows)}, {el / 60:.1f} min elapsed"
                   + (f", {done / (el / 60):.2f} runs per minute" if done else "")
-                  + (f"; {len(hours)} runs started, at hour {min(hours):.0f} to {max(hours):.0f} of {self.sim_hours}" if hours else "; no run has started a day yet"))
+                  + (f"; {len(hours)} runs started, at hour {min(hours):.0f} to {max(hours):.0f} of {self.sim_hours}" if hours else "; no run has started a day yet")
+                  + (f"; the largest holds {max(rss):,} MB" if rss and max(rss) else ""))
         if "error" in box:
             raise box["error"]
-        return box["manifest"], time.time() - t0
+        return box["manifest"]
 
-    def stage(self, name, rows, out_dir, params, per_row=None):
+    def stage(self, name, rows, out_dir, params, per_row=None, max_parallel=None):
         """The manifest of `rows`: read from the Volume when a grid with this code, these inputs, parameters and seeds finished there, else run."""
         digest, _, _ = self.code_digest()
         now = json.loads(json.dumps({"rows": [(r["run_id"], r["seed"]) for r in rows], "params": params, "per_row": per_row or {}, "inputs": self.inputs_digest(), "code": digest}))
@@ -101,7 +117,7 @@ class Stager:
             print(f"... {name}: the {len(rows)} runs are on the Volume already (same code, inputs, parameters and seeds): they are read, not run again")
             return pd.read_parquet(f"{out_dir}/manifest.parquet"), None
         self.dbutils.fs.mkdirs(out_dir)
-        manifest, secs = self.run_grid(rows, out_dir, params, per_row)
+        manifest, secs = self.run_grid(rows, out_dir, params, per_row, max_parallel=max_parallel)
         bad = manifest[manifest["status"] != "ok"]
         assert bad.empty, (f"{len(bad)} runs failed, the first is {bad.iloc[0]['run_id']}. Fix: read {bad.iloc[0]['out_dir']}/error.txt on the Volume.")
         manifest.to_parquet(f"{out_dir}/manifest.parquet")

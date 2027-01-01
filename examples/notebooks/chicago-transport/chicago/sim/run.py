@@ -394,6 +394,15 @@ class Prepared:
 # ---- the run ------------------------------------------------------------------------------------------------------
 
 
+def _rss_mb():
+    """The memory the process holds now, in MB (0 where /proc is not there)."""
+    try:
+        with open("/proc/self/statm") as f:
+            return int(int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 2**20)
+    except (OSError, ValueError):
+        return 0
+
+
 def _cmap_period(hour):
     """CMAP's period 1 to 8 of a local hour."""
     return 1 if (hour < 6 or hour >= 20) else {6: 2, 7: 3, 8: 3, 9: 4, 10: 5, 11: 5, 12: 5, 13: 5, 14: 6, 15: 6, 16: 7, 17: 7, 18: 8, 19: 8}[hour]
@@ -1175,7 +1184,7 @@ class Sim:
         path = self.p.get("heartbeat")
         if path:
             with open(path, "w") as f:
-                json.dump({"step": int(k), "n_steps": int(n_steps), "elapsed_s": round(float(elapsed_s), 1), "active": int(len(self.active))}, f)
+                json.dump({"step": int(k), "n_steps": int(n_steps), "elapsed_s": round(float(elapsed_s), 1), "active": int(len(self.active)), "rss_mb": _rss_mb()}, f)
 
     def run(self):
         ag = self.start()

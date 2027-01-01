@@ -82,7 +82,7 @@ def window(spark, inp_dir, sites_r, start_h, hours):
     return win[win["site_id"].map(fit_site)], win[~win["site_id"].map(fit_site)]
 
 
-def fit(stager, spark, *, inp_dir, out_dir, run_params, cal_means, cal_bg, seed, sites_r, notebook):
+def fit(stager, spark, *, inp_dir, out_dir, run_params, cal_means, cal_bg, seed, sites_r, notebook, max_parallel=None):
     """Run the calibration runs (or read them, when this code, these inputs and parameters ran them already) and fit. Returns the fit as a dict."""
     cal_dir = f"{out_dir}/cal"
     start_h, hours = float(run_params["start_h"]), float(run_params["hours"])
@@ -90,7 +90,7 @@ def fit(stager, spark, *, inp_dir, out_dir, run_params, cal_means, cal_bg, seed,
     names = [cal_name(m, b) for m, b in pairs]
     cal_rows = grid.grid_rows(["A3"], names, 1, seed + 1000)  # one seed for every pair: a difference between pairs is the pair and not the draw
     per_row = {f"{nm}-A3-r00": {"hos0": {"T3": [5 * m, 5 * (1 - m)], "T4": [5 * m, 5 * (1 - m)]}, "bg_share": b} for nm, (m, b) in zip(names, pairs)}
-    stager.stage("calibration", cal_rows, cal_dir, run_params, per_row)
+    stager.stage("calibration", cal_rows, cal_dir, run_params, per_row, max_parallel=max_parallel)
     win_fit, win_ho = window(spark, inp_dir, sites_r, start_h, hours)
     print(f"... TPIMS saw {win_fit['site_id'].nunique() + win_ho['site_id'].nunique()} truck sites of the resolved inventory in the window.")
     print(f"... {win_fit['site_id'].nunique()} of them fit the calibration and {win_ho['site_id'].nunique()} are held out.")

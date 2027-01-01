@@ -813,6 +813,8 @@ THREADED_MODULES = {
     "bench/compression_sweep.py": "multiprocessing with spawn: one process per case, not threads",
     "bench/datagen.py": "the pool writes the tile bytes it generates; no raster is opened in it",
     "bench/runner.py": "the thread samples worker memory from /proc",
+    "ds/_listing.py": "the pool lists a folder's entries (os.scandir, for list_files(threads=)); it opens no raster "
+    "(the word rasterio is in its prose)",
     "ds/_mosaic.py": "mint_vrt's header pool opens rasters on its threads (a pure-GeoTIFF scan runs on them); a member "
     "named for netCDF or HDF is read by one thread (_scan_workers)",
     "pyrx/_env.py": "the daemon thread lists a folder's file names (the sidecar listing); it opens no raster",

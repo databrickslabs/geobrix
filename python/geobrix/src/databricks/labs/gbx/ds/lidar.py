@@ -275,7 +275,7 @@ class LidarGbxReader(DataSourceReader):
 
         with opener as reader:
             if hook is None:
-                for chunk in reader.chunk_iterator(self.chunk_size):
+                for chunk in _plain_chunks(reader, table, self.chunk_size):
                     batch = _emit(chunk, 0)
                     if batch is not None:
                         yield batch
@@ -1439,22 +1439,30 @@ def _narrow_pieces(cur, start: int, end: int, emit, lost, chunks=None):
     return kept
 
 
-def _range_end(start: int, limit: int, chunk_size: int, spans) -> int:
-    """The end of the read range that starts at ``start``: ``chunk_size`` points on,
-    or ``limit``. With a LAZ chunk table (``spans``) the range is cut back to the
-    last LAZ chunk boundary at or below that, and holds at least one chunk.
-    lazrs 0.9.0 raises on a damaged chunk only where the decoder reaches its end, so
-    a range that ended inside one would succeed and return garbage. A range of whole
-    chunks fails whole. A range therefore holds at most
-    ``max(chunk_size, the points of the biggest LAZ chunk)`` points."""
-    end = min(start + chunk_size, limit)
-    if spans is None or end >= limit:
-        return end
-    stops = [stop for _, stop, _ in spans]
-    k = bisect.bisect_right(stops, end) - 1
-    if k >= 0 and stops[k] > start:
-        return stops[k]
-    return stops[bisect.bisect_right(stops, start)]  # the chunk that holds start
+def _plan_ranges(limit: int, chunk_size: int, spans):
+    """``[(start, end), ...]``: the read ranges that cover ``[0, limit)``, each about
+    ``chunk_size`` points, planned once per file. With a LAZ chunk table (``spans``)
+    a range is cut back to the last LAZ chunk boundary at or below ``chunk_size``
+    points on, and holds at least one chunk. lazrs 0.9.0 raises on a damaged chunk
+    only where the decoder reaches its end, so a range that ended inside one would
+    succeed and return garbage. A range of whole chunks fails whole. A range
+    therefore holds at most ``max(chunk_size, the points of the biggest LAZ chunk)``
+    points. The chunk ends are searched by bisection, so planning costs
+    O(ranges x log chunks)."""
+    stops = [stop for _, stop, _ in spans] if spans else None
+    plan, start = [], 0
+    while start < limit:
+        end = min(start + chunk_size, limit)
+        if stops is not None and end < limit:
+            k = bisect.bisect_right(stops, end) - 1
+            end = (
+                stops[k]
+                if k >= 0 and stops[k] > start
+                else stops[bisect.bisect_right(stops, start)]
+            )
+        plan.append((start, end))
+        start = end
+    return plan
 
 
 def _chunk_names(spans, first: int, end: int):
@@ -1463,6 +1471,32 @@ def _chunk_names(spans, first: int, end: int):
         return None
     held = [i for a, b, i in spans if a < end and b > first]
     return (held[0], held[-1]) if held else None
+
+
+def _plain_chunks(reader, table, chunk_size: int):
+    """The points of a file read with no bad-record hook, in ranges. A LAZ file with
+    a chunk table is read in the ranges of :func:`_plan_ranges`, whole LAZ chunks,
+    and the first range that fails raises before any of its rows is yielded. A
+    range that ended inside a damaged chunk would succeed, and an action that stops
+    early (``limit``, ``take``, ``show``) would return its garbage with no error.
+    The rows of the sound chunks before the damage are yielded first. Any other
+    file is read ``chunk_size`` points at a time (laspy's ``chunk_iterator``)."""
+    total = int(reader.header.point_count)
+    spans = _laz_spans(table, total) if reader.header.are_points_compressed else None
+    if spans is None:
+        yield from reader.chunk_iterator(chunk_size)
+        return
+    covered = spans[-1][1] if spans else 0
+    for start, end in _plan_ranges(covered, chunk_size, spans):
+        points = reader.read_points(end - start)
+        if len(points) != end - start:
+            raise ValueError(f"read {len(points)} of {end - start} points")
+        yield points
+    if total > covered:
+        raise ValueError(
+            f"the header declares {total} points, more than the {covered} "
+            "its chunk table holds"
+        )
 
 
 def _checked_chunks(laspy, local, reader, limit, chunk_size, emit, hook, table=None):
@@ -1491,23 +1525,19 @@ def _checked_chunks(laspy, local, reader, limit, chunk_size, emit, hook, table=N
         if int(reader.header.point_format.id) <= 5
         else None
     )
-    start = 0
     try:
-        while start < limit:
-            end = _range_end(start, limit, chunk_size, spans)
+        for start, end in _plan_ranges(limit, chunk_size, spans):
             points, err = _try(cur, start, end - start)
             if points is not None:
                 batch = emit(points, start)
-                start = end
                 if batch is not None:
                     yield batch
                 continue
             yield from _narrow(
                 cur, start, end, emit, lost, spans, stated, hook, declared
             )
-            start = end
-            if lost.unread_before(start) >= give_up and start < limit:
-                lost.add(start, limit, err, _chunk_names(spans, start, limit))
+            if lost.unread_before(end) >= give_up and end < limit:
+                lost.add(end, limit, err, _chunk_names(spans, end, limit))
                 break
         lost.flush()
     finally:

@@ -1136,19 +1136,105 @@ def test_lidar_adjacent_lost_laz_chunks_are_one_record_naming_all_of_them(tmp_pa
     assert "LAZ chunk 1 to 2, 100000 points lost" in recs[0]["error_message"]
 
 
-def test_lidar_give_up_record_names_the_chunks_it_covers(tmp_path):
-    """Three lost chunks in a row end the read (250,000 points in a row that could
-    not be read is the bound, and a file of five chunks reaches it with chunkSize
-    49,999 ranges of one chunk); the one record still names every chunk and the
-    points of the whole range."""
-    path, original = _garbled_laz(tmp_path, 0.3)
-    for at in (0.5, 0.7, 0.9):
-        _garble(path, int(os.path.getsize(path) * at), 64)
-    rows, recs = _read(tmp_path, path, "lidar_gbx", {"dimensions": "x,y,z"})
+def test_lidar_give_up_record_names_the_chunks_it_covers(tmp_path, monkeypatch):
+    """After a lost chunk of 50,000 points in a row (the bound, lowered here from
+    250,000), the rest of the file is one record. It names every chunk it covers
+    and the points of the whole range, not only the chunk that was lost."""
+    from databricks.labs.gbx.ds import lidar as L
+
+    monkeypatch.setattr(L, "_GIVE_UP_POINTS", 50_000)
+    monkeypatch.setattr(L, "_GIVE_UP_CHUNKS", 1)
+    path, original = _garbled_laz(tmp_path, 0.3)  # chunk 1 of 5
+    rows, recs = _read(
+        tmp_path, path, "lidar_gbx", {"dimensions": "x,y,z", "chunkSize": "50000"}
+    )
     assert [r for r in rows if _raw_xyz(r) not in original] == []
-    for r in recs:
-        first, last = (int(v) for v in r["record_index"][len("points=") :].split("-"))
-        assert f"{last - first + 1} points lost" in r["error_message"]
+    assert len(rows) == 50_000
+    assert [r["record_index"] for r in recs] == ["points=50000-209999"]
+    assert "LAZ chunk 1 to 4, 160000 points lost" in recs[0]["error_message"]
+
+
+def test_lidar_range_plan_is_fast_for_a_file_of_many_chunks():
+    """The ranges of a file are planned once, with the chunk ends searched by
+    bisection: 20,000 chunks read 50,000 points at a time take far under a second
+    (it took 4.5 s when the list of chunk ends was rebuilt for every range)."""
+    import time
+
+    from databricks.labs.gbx.ds import lidar as L
+
+    table = L._ChunkTable([(50_000, 100)] * 20_000, 38, 50_000)
+    limit = 50_000 * 20_000
+    spans = L._laz_spans(table, limit)
+    t = time.perf_counter()
+    plan = L._plan_ranges(limit, 50_000, spans)
+    elapsed = time.perf_counter() - t
+    assert len(plan) == 20_000 and plan[0] == (0, 50_000) and plan[-1][1] == limit
+    assert elapsed < 1.0, f"planning {len(plan)} ranges took {elapsed:.2f} s"
+    plan = L._plan_ranges(limit, 1_000_000, spans)
+    assert len(plan) == 1000 and all(b - a == 1_000_000 for a, b in plan)
+
+
+def _plain_read(path, options):
+    """``(rows that were yielded, the error or None)`` of the plain reader (no
+    bad-record hook)."""
+    from databricks.labs.gbx.ds.lidar import LidarGbxReader, _LidarFilePartition
+
+    reader = LidarGbxReader({"path": path, "dimensions": "x,y,z", **options})
+    rows, error = [], None
+    try:
+        for batch in reader.read(_LidarFilePartition(path)):
+            rows.extend(batch.to_pylist())
+    except Exception as e:  # noqa: BLE001 - the decoder's own error
+        error = e
+    return rows, error
+
+
+@pytest.mark.parametrize("chunk_size", ["1000000", "30000", "70000", "12345"])
+@pytest.mark.parametrize("at, chunk", [(0.3, 1), (0.5, 2)])
+def test_lidar_plain_read_yields_no_row_of_a_damaged_chunk(
+    tmp_path, at, chunk, chunk_size
+):
+    """No bad-record hook: the read raises the decoder's error at the damaged
+    chunk, and every row it yielded before is a point of the file. The batches
+    end on LAZ chunk boundaries, so a chunkSize that is not a multiple of the LAZ
+    chunk size does not yield the garbage of a damaged chunk from a batch that
+    ends inside it (27,160 rows for chunkSize 30,000, before)."""
+    path, original = _garbled_laz(tmp_path, at)
+    rows, error = _plain_read(path, {"chunkSize": chunk_size})
+    assert error is not None and "Lazrs" in type(error).__name__
+    assert [r for r in rows if _raw_xyz(r) not in original] == []
+    assert len(rows) <= chunk * 50_000
+
+
+@pytest.mark.parametrize("chunk_size", ["30000", "70000"])
+def test_lidar_plain_spark_limit_reads_no_row_of_a_damaged_chunk(
+    spark, tmp_path, chunk_size
+):
+    """An action that stops early (`limit`, `take`, `show`) returned 70,000 rows of
+    which 7,160 were not in the file, with no error. Now it returns the rows of the
+    sound chunks before the damage, or the error."""
+    from databricks.labs.gbx.ds.lidar import LidarGbxDataSource
+
+    spark.dataSource.register(LidarGbxDataSource)
+    path, original = _garbled_laz(tmp_path, 0.3)
+
+    def load():
+        return (
+            spark.read.format("lidar_gbx")
+            .option("chunkSize", chunk_size)
+            .option("dimensions", "x,y,z")
+            .load(path)
+        )
+
+    rows = load().limit(40_000).collect()  # inside the sound first chunk
+    assert len(rows) == 40_000
+    assert [r for r in rows if _raw_xyz(r.asDict()) not in original] == []
+    try:
+        rows = load().limit(70_000).collect()  # reaches into the damaged chunk
+    except Exception as e:  # noqa: BLE001 - the task fails with the decoder's error
+        assert "Lazrs" in str(e)
+    else:
+        assert [r for r in rows if _raw_xyz(r.asDict()) not in original] == []
 
 
 def test_lidar_reader_ranges_end_on_laz_chunk_boundaries(tmp_path):

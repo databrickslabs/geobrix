@@ -53,6 +53,8 @@ def _state_box(pyogrio, src: str, layer: str, state_fips: str, fields):
     """``(count, bbox)`` of the state's polys from their ``INSIDE_X``/``INSIDE_Y`` interior points, read without the
     geometries, the bbox padded by ``BBOX_PAD_M``; None when the layer has no interior points or the state no polys.
     """
+    import numpy as np
+
     if not {"INSIDE_X", "INSIDE_Y"} <= set(fields):
         return None
     meta, _, _, data = pyogrio.raw.read(
@@ -69,15 +71,18 @@ def _state_box(pyogrio, src: str, layer: str, state_fips: str, fields):
     by_name = dict(
         zip(meta["fields"], data)
     )  # in the layer's field order, not the order asked for
-    xs, ys = by_name["INSIDE_X"], by_name["INSIDE_Y"]
-    if len(xs) == 0:
+    xs = np.asarray(by_name["INSIDE_X"], dtype=np.float64)
+    ys = np.asarray(by_name["INSIDE_Y"], dtype=np.float64)
+    # a null point is left out of the box; the count check catches a poly the box then misses
+    known = ~(np.isnan(xs) | np.isnan(ys))
+    if not known.any():
         return None
     p = BBOX_PAD_M
     return len(xs), (
-        float(xs.min()) - p,
-        float(ys.min()) - p,
-        float(xs.max()) + p,
-        float(ys.max()) + p,
+        float(xs[known].min()) - p,
+        float(ys[known].min()) - p,
+        float(xs[known].max()) + p,
+        float(ys[known].max()) + p,
     )
 
 

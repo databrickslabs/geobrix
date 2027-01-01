@@ -236,6 +236,18 @@ def test_clip_reads_only_the_state_box_when_the_layer_has_interior_points(
     ]  # one pass, cut to the state's interior points
 
 
+def test_a_poly_with_no_interior_point_keeps_the_box(tmp_path, monkeypatch):
+    """A null interior point is left out of the box, not spread to it as NaN: the box still covers the rest."""
+    import pyogrio
+
+    src = _extract_tiny(tmp_path, inside=[50, float("nan"), 250, 350, 450])
+    passes = _clip_spy(monkeypatch)
+    n = C.clip_gdb_to_state(src, C.LAYER, "19", str(tmp_path / "ia.gpkg"))
+    assert n == 3 and pyogrio.read_info(str(tmp_path / "ia.gpkg"))["features"] == 3
+    pad = C.BBOX_PAD_M
+    assert passes == [(50 - pad, 50 - pad, 250 + pad, 50 + pad)]
+
+
 def test_clip_reads_everything_again_when_the_box_misses_a_poly(tmp_path, monkeypatch):
     """Polys whose interior points lie far from them are missed by the box: the counts differ and a full pass runs."""
     import pyogrio

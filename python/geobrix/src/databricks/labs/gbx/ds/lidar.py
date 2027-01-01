@@ -7,8 +7,10 @@ Serverless-safe: session-free partitions()/read(); one InputPartition per file.
 Uses no forbidden Spark internal APIs — safe on Spark Connect / Serverless.
 """
 
+import functools
 import io
 import os
+import re
 import struct
 import warnings
 from typing import (
@@ -432,6 +434,27 @@ _DENSE_FF_PROBLEM = (
     "compressed point data looks damaged (a run of 0xFF bytes); "
     "the decoder would crash on it"
 )
+# lazrs 0.9.0 (the laz crate 0.14) caps the GPS-time decompressor's recursion and
+# raises a LazrsError on a stream that would overflow the stack (laz-rs-python#45).
+_LAZRS_BOUNDED_FROM = (0, 9, 0)
+
+
+@functools.lru_cache(maxsize=1)
+def _lazrs_bounds_gps_recursion() -> bool:
+    """True when the installed lazrs raises on damaged GPS-time data (0.9.0 and
+    later) instead of overflowing the stack, so the scan for 0xFF runs (see
+    :func:`_dense_ff_in`) is not needed for it. False for an older lazrs, and
+    when the version cannot be read."""
+    from importlib import metadata
+
+    try:
+        numbers = [
+            int(re.match(r"\d+", p).group())
+            for p in metadata.version("lazrs").split(".")[:3]
+        ]
+        return tuple(numbers + [0] * (3 - len(numbers))) >= _LAZRS_BOUNDED_FROM
+    except Exception:  # noqa: BLE001 - not installed, or a version that is no number
+        return False
 
 
 class _ChunkTable(NamedTuple):
@@ -635,10 +658,12 @@ def _dense_ff_in(f, start: int, needed: list, item: int) -> bool:
     the chunks a read decodes) hold a 256-byte block that is at least half 0xFF.
 
     The GPS-time decompressor of the native LAZ decoder (the ``laz`` crate, in
-    lazrs) calls itself once for every "switch to another sequence" symbol with no
-    depth limit, and 0xFF bytes make the arithmetic decoder return that symbol
-    for ever: the stack overflows, which no ``except`` catches. Erased flash or a
-    failed copy leaves such runs. The chunks lie one after another from
+    lazrs before 0.9.0, and laszip) calls itself once for every "switch to another
+    sequence" symbol with no depth limit, and 0xFF bytes make the arithmetic
+    decoder return that symbol for ever: the stack overflows, which no ``except``
+    catches. Erased flash or a failed copy leaves such runs. lazrs 0.9.0 stops the
+    recursion and raises, so this scan runs only for an older lazrs and for laszip
+    (see :func:`_lazrs_bounds_gps_recursion`). The chunks lie one after another from
     ``start + 8``; the first record of each (``item`` bytes) is stored
     uncompressed and never reaches the decoder, so it is not counted. ``f`` is
     read in pieces of ``_FF_SCAN_BYTES``, in order. Measured on a 250 MB file
@@ -705,9 +730,14 @@ def _chunk_table_in(h, record: _LaszipRecord, f, size: int) -> Union[str, _Chunk
     if not entries:
         return "the chunk table cannot be found"
     problem = _chunk_sizes_problem(entries, points, item, size - (start + 8))
-    if problem is None and "gps_time" in h.point_format.dimension_names:
+    if (
+        problem is None
+        and "gps_time" in h.point_format.dimension_names
+        and not _lazrs_bounds_gps_recursion()
+    ):
         # Only a format with GPS time can overflow the decoder's stack on a run of
-        # 0xFF (formats 0 and 2 decode it into garbage or an error).
+        # 0xFF (formats 0 and 2 decode it into garbage or an error). lazrs 0.9.0
+        # raises instead, and the read then keeps the chunks that decode.
         if _dense_ff_in(handle, start, _needed_chunks(entries, points), item):
             problem = _DENSE_FF_PROBLEM
     return (
@@ -788,14 +818,15 @@ def _read_chunk_table(h, local: str, size: int) -> Union[str, _ChunkTable, None]
     file, against the point count of the header and against what a chunk can be.
     Whatever else is wrong with the table (sizes that do not add up, a chunk that
     does not decode) is left to the decoder and the salvage that follows: it
-    raises. A point format with GPS time also has the compressed points of the
-    chunks the read needs scanned for dense runs of 0xFF, which overflow the
-    decoder's stack (see :func:`_dense_ff_in`); other damage inside the points
-    reaches the decoder. Cost: a second open of the file (retried like the
-    first), three small reads, lazrs's own reads of the table through that
-    handle (a few seeks and 8 KiB reads; more reads for a table of thousands of
-    chunks), and for a format with GPS time one more sequential read of the
-    compressed points."""
+    raises. With a lazrs before 0.9.0, a point format with GPS time also has the
+    compressed points of the chunks the read needs scanned for dense runs of
+    0xFF, which overflow the decoder's stack (see :func:`_dense_ff_in`); lazrs
+    0.9.0 raises on such a run, so the chunk is lost and the others are kept. Other
+    damage inside the points reaches the decoder. Cost: a second open of the file
+    (retried like the first), three small reads, lazrs's own reads of the table
+    through that handle (a few seeks and 8 KiB reads; more reads for a table of
+    thousands of chunks), and, for a format with GPS time under an older lazrs, one
+    more sequential read of the compressed points."""
     record = _laszip_record(h)
     if record is None and not _laszip_decodes(h):
         return None
@@ -816,8 +847,8 @@ def check_laz(source, name: str) -> None:
 
     What is checked depends on the decoder laspy will pick. With lazrs: a LASzip
     record that cannot be decoded, a chunk table that is implausible, or (a point
-    format with GPS time) compressed points with a dense run of 0xFF bytes (see
-    :func:`_read_chunk_table`). With laszip and no lazrs: the chunk count, and
+    format with GPS time, lazrs before 0.9.0) compressed points with a dense run
+    of 0xFF bytes (see :func:`_read_chunk_table`). With laszip and no lazrs: the chunk count, and
     that run of 0xFF bytes for a point format with GPS time. Anything else passes: an
     uncompressed file, a LAZ file under any other decoder, and a LAZ file whose
     table and points are sound as far as these checks go (other damage can still

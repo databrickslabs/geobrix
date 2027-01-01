@@ -31,7 +31,7 @@ def load_point_cloud(data, *, column=None, max_points=150_000, crs=None, seed=0)
 
         from databricks.labs.gbx.ds.lidar import check_laz
 
-        # A bad chunk table or run of 0xFF bytes can end the process in laspy's
+        # A bad chunk table, or a run of 0xFF bytes (lazrs before 0.9.0), can end the process in laspy's
         # decoder: raise first.
         check_laz(data, data)
         las = laspy.read(data)

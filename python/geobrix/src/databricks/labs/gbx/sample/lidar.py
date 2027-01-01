@@ -225,7 +225,7 @@ def _make_fetch_nodes(
                         with open(laz_path, "wb") as fh:
                             fh.write(raw)
 
-                # A bad chunk table or run of 0xFF bytes can end the process in laspy's
+                # A bad chunk table, or a run of 0xFF bytes (lazrs before 0.9.0), can end the process in laspy's
                 # decoder: raise first.
                 check_laz(raw, f"{proj}/{key}.laz")
                 las = laspy.read(_io.BytesIO(raw))
@@ -430,7 +430,7 @@ class LidarDownloader:
                     with open(laz_path, "wb") as fh:
                         fh.write(raw)
 
-            # A bad chunk table or run of 0xFF bytes can end the process in laspy's
+            # A bad chunk table, or a run of 0xFF bytes (lazrs before 0.9.0), can end the process in laspy's
             # decoder: raise first.
             check_laz(raw, f"{project}/{key}.laz")
             las = laspy.read(io.BytesIO(raw))

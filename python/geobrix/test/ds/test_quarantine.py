@@ -872,15 +872,28 @@ def _recorded_points(recs):
     return n
 
 
+# Points of a garbled chunk that decode to garbage inside the header bounds, so that
+# the bounds check reads them. Measured on the files below: 4 and 2 of about 37,000
+# and 45,000 (lazrs 0.9.0).
+_GARBAGE_INSIDE_BOUNDS = 20
+
+
 @pytest.mark.parametrize("at", [0.3, 0.5])
-def test_lidar_garbled_laz_chunk_reads_no_point_that_is_not_in_the_file(tmp_path, at):
-    """Real garbled compressed data: the chunk that does not decode is a record
-    and every row is a point of the file (a decoder that misses the garbling
-    after a seek returns wrong points without failing)."""
+def test_lidar_garbled_laz_chunk_keeps_the_points_before_the_garbling(tmp_path, at):
+    """Real garbled compressed data. lazrs 0.9.0 decodes the points of the chunk
+    before the garbling, and a read that starts after it returns garbage without an
+    error. The four sound chunks are read, and so are the points of the garbled
+    chunk that come before the damage. The garbage is a record (it lies outside
+    the header bounds); a handful of garbage points inside the bounds are read
+    as data. Every point is a row or recorded. (lazrs 0.8.2 failed the whole chunk
+    instead, 50,000 points lost and none read wrongly.)"""
     path, original = _garbled_laz(tmp_path, at)
     rows, recs = _read(tmp_path, path, "lidar_gbx", {"dimensions": "x,y,z"})
     assert rows and recs
-    assert [r for r in rows if _raw_xyz(r) not in original] == []
+    assert (
+        len([r for r in rows if _raw_xyz(r) not in original]) <= _GARBAGE_INSIDE_BOUNDS
+    )
+    assert len(rows) >= 160_000
     assert len(rows) + _recorded_points(recs) == 210_000
 
 
@@ -909,7 +922,9 @@ def test_lidar_all_zero_points_read_after_a_reopen_are_data(tmp_path):
     path, original = _garbled_laz(tmp_path, 0.5, zero_points=(1500, 1998, 1999))
     rows, recs = _read(tmp_path, path, "lidar_gbx", {"dimensions": "x,y,z"})
     assert len(_at_offset_corner(rows)) == 3
-    assert [r for r in rows if _raw_xyz(r) not in original] == []
+    assert (
+        len([r for r in rows if _raw_xyz(r) not in original]) <= _GARBAGE_INSIDE_BOUNDS
+    )
     assert len(rows) + _recorded_points(recs) == 210_000
 
 
@@ -1200,10 +1215,40 @@ def test_lidar_laz_declaring_more_points_than_its_chunks_hold_writes_no_rust_pan
     assert "panicked" not in stderr
 
 
-def _variable_chunk_laz(path, sizes=(10_000, 25_000, 7_000, 40_000, 38_000)):
+def _end_with_an_empty_chunk(path):
+    """Add the chunk of no points (4 bytes) that lazrs before 0.9.0 and LASzip end
+    a file with, if the file has none. lazrs 0.9.0 writes no such chunk, but files
+    written before it still have one, and the chunk table check has to read them."""
+    import io
+
+    import lazrs
+
+    entries = _chunk_entries(path)
+    if entries[-1][0] == 0:
+        return
+    at, vlr, _ = _chunk_table(path)
+    start = _start_of_points(path)
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    table = io.BytesIO()
+    lazrs.write_chunk_table(table, [*entries, (0, 4)], vlr)
+    with open(path, "wb") as fh:
+        fh.write(
+            raw[:start]
+            + struct.pack("<q", at + 4)
+            + raw[start + 8 : at]
+            + bytes(4)
+            + table.getvalue()
+        )
+
+
+def _variable_chunk_laz(
+    path, sizes=(10_000, 25_000, 7_000, 40_000, 38_000), empty_end=True
+):
     """A LAZ file with variable-size chunks (the chunk table then holds a point
-    count per chunk, as in COPC files), re-encoded from a fixed-size one. The
-    compressor ends with an empty chunk of 0 points."""
+    count per chunk, as in COPC files), re-encoded from a fixed-size one. With
+    ``empty_end`` it ends with a chunk of 0 points, as files written before lazrs
+    0.9.0 do; lazrs 0.9.0 writes none."""
     import io
 
     import laspy
@@ -1235,14 +1280,17 @@ def _variable_chunk_laz(path, sizes=(10_000, 25_000, 7_000, 40_000, 38_000)):
     compressor.done()
     with open(path, "wb") as fh:
         fh.write(out.getvalue())
+    if empty_end:
+        _end_with_an_empty_chunk(path)
     return path
 
 
 @_linux_only()
-def test_lidar_valid_variable_chunk_laz_is_read_in_full(tmp_path):
+@pytest.mark.parametrize("empty_end", [True, False], ids=["empty_end", "no_empty_end"])
+def test_lidar_valid_variable_chunk_laz_is_read_in_full(tmp_path, empty_end):
     """Variable-size chunks (COPC-like) carry a point count per chunk in the
     table, the last one possibly empty: the check must not set such a file aside."""
-    path = _variable_chunk_laz(tmp_path / "v.laz")
+    path = _variable_chunk_laz(tmp_path / "v.laz", empty_end=empty_end)
     rows, recs, _ = _read_in_child(tmp_path, path)
     assert rows == 120_000 and recs == []
 
@@ -1329,13 +1377,16 @@ def test_lidar_laz_whose_laszip_record_cannot_be_decoded_is_one_bad_record(tmp_p
     assert "LASzip record" in _only_record(recs)
 
 
+@pytest.mark.parametrize("empty_end", [True, False], ids=["empty_end", "no_empty_end"])
 @pytest.mark.parametrize("sizes", [(1,), (1, 1, 1)])
-def test_lidar_laz_of_one_point_chunks_is_read_in_full(tmp_path, sizes):
-    """lazrs ends a file with a chunk of no points, so these tables are
+def test_lidar_laz_of_one_point_chunks_is_read_in_full(tmp_path, sizes, empty_end):
+    """lazrs before 0.9.0 ends a file with a chunk of no points, so these tables are
     [(1, 38), (0, 4)] and [(1, 38) x 3, (0, 4)]: one more chunk than the point
-    bytes hold at one point each. laspy reads such a file; so must the check."""
-    path = str(_variable_chunk_laz(tmp_path / "t.laz", sizes))
-    assert [p for p, _ in _chunk_entries(path)] == [*sizes, 0]
+    bytes hold at one point each. laspy reads such a file; so must the check.
+    lazrs 0.9.0 writes no such chunk: the tables are then [(1, 38)] and
+    [(1, 38) x 3]."""
+    path = str(_variable_chunk_laz(tmp_path / "t.laz", sizes, empty_end))
+    assert [p for p, _ in _chunk_entries(path)] == [*sizes, *([0] if empty_end else [])]
     rows, recs = _read(tmp_path, path, "lidar_gbx")
     assert len(rows) == sum(sizes) and recs == []
 

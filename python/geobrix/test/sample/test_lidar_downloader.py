@@ -201,8 +201,8 @@ def _laz_node_with_a_bad_chunk_table():
 
 def _laz_node_with_a_run_of_ff():
     """A compressed node whose first chunk is its first point record and 4 KiB
-    of 0xFF (a failed copy): the chunk table is sound, the decoder's stack is
-    not."""
+    of 0xFF (a failed copy): the chunk table is sound, the stack of a lazrs
+    before 0.9.0 is not."""
     import lazrs
 
     hdr = laspy.LasHeader(point_format=3, version="1.2")
@@ -236,6 +236,13 @@ def _bad_node_store(bad=None):
         return bad if "ept-data/0-0-0-0.laz" in url else good(url, **kw)
 
     return _get
+
+
+def _old_lazrs(monkeypatch):
+    """The scan for a run of 0xFF runs for a lazrs before 0.9.0; 0.9.0 raises on it."""
+    from databricks.labs.gbx.ds import lidar
+
+    monkeypatch.setattr(lidar, "_lazrs_bounds_gps_recursion", lambda: False)
 
 
 def _no_decoder(monkeypatch):
@@ -272,6 +279,7 @@ def test_fetch_nodes_refuses_a_laz_node_with_a_bad_chunk_table(monkeypatch):
 
 
 def test_download_driver_refuses_a_laz_node_with_a_run_of_ff(monkeypatch):
+    _old_lazrs(monkeypatch)
     from databricks.labs.gbx.sample.lidar import LidarDownloader
 
     _no_decoder(monkeypatch)
@@ -282,6 +290,7 @@ def test_download_driver_refuses_a_laz_node_with_a_run_of_ff(monkeypatch):
 
 
 def test_fetch_nodes_refuses_a_laz_node_with_a_run_of_ff(monkeypatch):
+    _old_lazrs(monkeypatch)
     from databricks.labs.gbx.sample.lidar import _make_fetch_nodes
 
     _no_decoder(monkeypatch)

@@ -162,34 +162,38 @@ Each notebook says what it needs from the one before. `config_nb` holds the shar
 ### 09a — The simulation inputs and their calibration
 
 - **What it does.** It builds the inputs of the simulation once and fits two numbers to TPIMS together. Part 9 reads both. Run it again when Parts 1 to 8 change.
-- **Inputs.** There are 1,883,711 rows of trips a day, 884,263 road edges, the load already at the sites, the weather and the general traffic. Every trip gets a shortest path over the real edges. That is 622,160 paths of 143 million steps, one byte each, built in 294 s.
+- **Inputs.** The simulation sees 1,864,987 demand rows for 1,890,366 trips a day and 884,263 road edges. It also reads the load already at the sites, the weather and the general traffic. Every trip gets a shortest path over the real edges: 622,160 paths. The input run 422426354923561 built them in 294 s.
 - **Two inventories.** Arms A2 to A4 see 2,175 resolved sites: 503 DC, 1,404 level 2, 175 public parking and 93 truck stops. Arms A0 and A1 see 1,919 records of one source, as that source lists them. Both have 2,596 DC fast ports.
 - **Sites left out.** 6,585 sites of the four classes are in neither inventory. A site needs a road node and travel times. It has travel times only if it is among the 20 nearest of its class to some cell of Part 8.
-- **Through trucks.** The FAF5 assignment of 2022 counts combination trucks at the links of the 17 points of entry. Where it counts more than the demand crosses, 7,002 through trips a day are added.
-- **Trip ends off the graph.** Beyond the 40-mile core the graph keeps only the main roads. 214,089 trips (11.3%) start or end 2 to 25 km from it and take its nearest node. Only 1,843 trips (0.1%) have no node within 25 km; they are counted and not simulated.
-- **The background is not circular.** A TPIMS site carries the mean profile of the other TPIMS sites of its class, never its own series.
-- **Calibration.** It fits the share of the driving limit a long-haul truck has used at the cordon, and the share of the TPIMS profile the truck sites carry. The objective is the sum of the squared gaps of the evening and morning levels at the 31 fitting sites. A coarse grid and a finer one ran 24 days of arm A3.
-- **What TPIMS pins.** The load share is pinned at 1.00. The cordon share is not: every share from 0.01 to 0.10 fits within 0.0004 of the best, and every share above fits worse. FAF5 gives 0.38, which TPIMS rejects.
-- **The fit keeps 0.10**, the upper end of that band. It gives the most trucks the data allow, so the truck results of Part 9 are an upper bound.
-- **Held out.** At the 19 held-out sites the test reaches a correlation of 0.60 and a bias of +0.048. The mean profile of the fitting sites alone reaches 0.57 and +0.042.
-- **Runtime.** With the inputs stored the notebook took 134 minutes (run 85788786435435). The coarse grid took 79 minutes and the finer grid 52, in waves of five. A day at a cordon share of 0.4 or 0.6 took about twice as long as one at 0.1 or 0.2. It stops more trucks, and more of them search the whole graph for a new path.
+- **Through trucks.** The FAF5 assignment of 2022 counts combination trucks at the links of the 17 points of entry. Where it counts more than the demand crosses, the input run 422426354923561 added 7,002 through trips a day.
+- **Trip ends off the graph.** Beyond the 40-mile core the graph keeps only the main roads. 214,089 trips (11.3%) start or end 2 to 25 km from it and take its nearest node. On the ring, 55% of truck trip ends lie more than 2 km off the graph. 29% lie more than 5 km off, and 10% more than 10 km. In the core the median is 0.06 km. Only 1,843 trips (0.1%) have no node within 25 km; they are counted and not simulated.
+- **The background.** A TPIMS site carries the mean profile of the other fitting sites of its class, never its own series. The held-out sites are not in that pool.
+- **Calibration.** It fits two shares. One is the share of the driving limit a long-haul truck has used at the cordon. The other is the share of the TPIMS profile the truck sites carry. The objective is the sum of the squared gaps of the evening and morning levels at the 31 fitting sites. A coarse grid and a finer one ran 27 days of arm A3, three pairs of them twice with another seed.
+- **What the fit pins.** Over the fitting sites the background averages to nearly TPIMS's own level. So the load share, pinned at 1.00, mostly says that the simulated trucks add a few points at the TPIMS sites.
+- **The band.** Twice the seed spread of the objective, 0.00127, is the threshold. On the straight-line profile every cordon share from 0.01 to 0.20 fits within it; 0.40 and 0.60 fit worse. The true upper edge lies between 0.20 and 0.40. The lower end, 0.01, is the grid's floor, not a bound of TPIMS. FAF5 gives 0.38, which TPIMS rejects.
+- **The fit keeps 0.20**, the upper end of the band, at a load share of 1.00. There the simulation is 5.7 points above TPIMS in the evening and 1.4 in the morning. So the truck results of Part 9 are an upper bound over the cordon share, not over anything else.
+- **Held out.** At the 19 held-out sites the test reaches a correlation of 0.52, below the 0.57 of the fitting sites' mean profile. The run as simulated there reaches 0.39.
+- **Runtime.** With the inputs stored the notebook took 133 minutes (run 594913871135483). The coarse grid took 79 minutes and the finer grid 52, in waves of five. A day at a cordon share of 0.4 or 0.6 took about twice as long as one at 0.1 or 0.2. It stops more trucks, and more of them search the whole graph for a new path.
+- **Memory.** A finished day held at most 2,180 MB in its task. One task was lost at about 2,300 MB in a wave of five and ran again with the same seed. The limit is the size of one task, not how many run at once.
 
 ### 09 — The simulation
 
 - **What it does.** Trucks and electric cars drive the road network for a day, 810,393 trips, and choose a place to stop. Five arms differ in what the driver sees and how the driver chooses. A0 and A2 go to the nearest site. A1 and A3 choose by detour and wait, and hold a place on the way. A4 is the best assignment of all drivers who need a site at once.
-- **Calibration.** It reads the fit of Part 9a and prints where it came from. It refuses a fit of other inputs, code or run parameters. It runs the five arms at both ends of the cordon band, 0.10 and 0.01. `SIM_SIZE = "full"` runs the replicates that give intervals, and fits the calibration again.
-- **Runtime.** With the inputs and the calibration stored it took 48 minutes (run 597686444307330). The 13 runs go out in three waves of five and take 44 minutes.
-- **Served.** Every arm serves 93% to 94% of the needs inside the travel-time table.
-- **Choosing by cost.** On the resolved inventory (A2 to A3) the mean wait of the served falls from 16.0 to 0.4 minutes. The 95th percentile falls from 87 to zero. The mean time to a place, unserved needs included, falls from 23 to 7 minutes. Overflow falls by 443 vehicles, from 2,634 to 2,191.
-- **Overflow means no free place.** In A3, 2,090 of the 2,191 found no site in reach with a free place, and 101 chose a site and got no place in time.
-- **Needs the data cannot serve.** 11,227 needs of A3 lie on the ring beyond the core, where the travel-time table has no cells. They are counted apart, not as overflow.
-- **Trucks, as a range.** At the cordon share of 0.10, 1,121 trucks in A3 need a site and 28 find none. At 0.01 the figures are 74 and 2. The electric cars hardly change.
-- **The resolved inventory** changes little: 24 fewer vehicles without a place with the nearest-site rule, 21 with the aware rule. The DC fast ports are the same; level 2 differs.
-- **The system optimum** leaves one vehicle fewer without a place than the aware rule.
+- **Calibration.** It reads the fit of Part 9a and prints where it came from. It refuses a fit of other inputs, code or run parameters. It runs the five arms at both ends of the cordon band, 0.20 and 0.01. `SIM_SIZE = "full"` runs the replicates that give intervals, and fits the calibration again.
+- **Runtime.** With the inputs and the calibration stored it took 56 minutes (run 35730455086027). The 13 runs go out in three waves of five and take 52 minutes. A task held at most 2,194 MB.
+- **Served.** Every arm serves 91% to 95% of the needs inside the travel-time table.
+- **Choosing by cost.** On the resolved inventory (A2 to A3) the mean wait of the served falls from 15.2 to 0.3 minutes. The 95th percentile falls from 85 to zero. The mean time to a place, unserved needs included, falls from 23 to 8 minutes. Overflow falls by 912 vehicles, from 3,139 to 2,227.
+- **Overflow means no free place.** In A3, 2,141 of the 2,227 had no site of their kind in reach at their last look. None had sites in reach that were all full. The other 86 chose a site and got no place in time. A site in reach is one of the 20 nearest of its class to the vehicle's cell, within its hours or charge.
+- **Needs the data cannot serve.** 11,844 needs of A3 lie where the travel-time table has no cells, all but one on the ring beyond the core. They are counted apart, not as overflow.
+- **Trucks, as a range.** At the cordon share of 0.20, 3,849 trucks in A3 need a site and 125 find none. At 0.01 the figures are 74 and 2. This upper bound holds over the cordon share only. The electric cars hardly change.
+- **The resolved inventory.** At 0.20 it removes 453 vehicles without a place with the nearest-site rule, all trucks, and 69 with the aware rule. At 0.01 the truck overflow does not change. The DC fast ports are the same; level 2 differs.
+- **The system optimum** leaves 7 vehicles fewer without a place than the aware rule.
 - **One replicate.** Each arm ran once, so there is no interval.
-- **Fast chargers** are used 16.4% of the run by the simulated cars alone, against the 16.2% of a day that Part 7 took. No source gives the load of other cars at the chargers, so they carry none.
+- **Held out.** The test at the held-out sites reaches a correlation of 0.54 (0.52 with the calibration's seed). The mean profile of the fitting sites alone reaches 0.57.
+- **Fast chargers** are used 16.5% of the run by the simulated cars alone, against the 16.2% of a day that Part 7 took. No source gives the load of other cars at the chargers, so they carry none.
 - **Trips at the cap.** No trip of any arm reaches the trip cap, and none gets stuck. A vehicle that cannot rejoin its route after a stop plans a new shortest path to its destination.
-- **Checks.** Public parking is 81% full at the peak against the 94% of IDOT, a fit check. Interstate trucks total 131% of the HPMS single-unit and combination count at 11 sections, with a correlation of the logarithms of -0.40. HPMS is the only check that uses no input of the run.
+- **Checks.** Public parking is 83% full at the peak against the 94% of IDOT, a fit check. Interstate trucks total 131% of the HPMS single-unit and combination count at 11 sections, and 169% of the combination count. The correlation of the logarithms is -0.40. The sections lie on 2 routes at 7 places on the ring. HPMS is the only check that uses no input of the run.
+- **Not validated.** No check shows that the simulated trucks drive or park where real ones do. The truck map, the truck overflow by arm and the inventory effect on trucks show the model's pattern.
 
 ---
 

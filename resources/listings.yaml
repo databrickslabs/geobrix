@@ -252,7 +252,7 @@ examples:
       - A SQL warehouse that you can use, for the last step of notebook 02. The taxi notebooks read the public trip files in `/databricks-datasets`.
     tags: [era5, weather, time-series, pmtiles, tile-tables, raster-tiles, vector-tiles, mvt, geojson, h3, taxi, map-slider, unity-catalog]
   data-cubes:
-    tagline: "Read a week of hourly weather at every well and pipeline, and keep it as SQL tables"
+    tagline: "Read hourly weather at University Lands wells and pipeline segments, kept as SQL tables"
     what:
       - >-
         A self-contained notebook that copies 192 hourly NOAA HRRR analyses of Winter Storm Uri over the Permian Basin

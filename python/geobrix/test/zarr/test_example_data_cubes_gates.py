@@ -150,6 +150,52 @@ def test_a_partial_folder_is_repaired(gates):
     assert [p.name for p in root.iterdir()] == ["whole"]
 
 
+class _Rmtree:
+    """A stand-in for ``shutil`` whose rmtree stops half way (``dies``) or removes nothing (``silent``)."""
+
+    def __init__(self, mode):
+        self.mode = mode
+
+    def rmtree(self, path, ignore_errors=False):
+        if self.mode == "dies":
+            first = sorted(pathlib.Path(path).rglob("*"))[0]
+            first.unlink()
+            raise KeyboardInterrupt("stopped during the removal")
+
+
+def _build_whole(path):
+    pathlib.Path(path).mkdir(parents=True, exist_ok=True)
+    (pathlib.Path(path) / "a").write_text("x")
+    (pathlib.Path(path) / "b").write_text("y")
+
+
+def test_a_removal_that_stopped_half_way_is_never_kept(gates):
+    """The old stamp is present, the folder is half deleted, and the next run has the old stamp again."""
+    stamped_dir, root = gates["stamped_dir"], gates["tmp"] / "out"
+    stamped_dir(str(root), "a", _build_whole)
+    real = gates["shutil"]
+    gates["shutil"] = _Rmtree("dies")
+    with pytest.raises(KeyboardInterrupt):
+        stamped_dir(
+            str(root), "b", _build_whole
+        )  # the input changed: the old folder is removed first
+    gates["shutil"] = real
+    assert len(list(root.iterdir())) == 1  # half of it is gone
+    assert (
+        stamped_dir(str(root), "a", _build_whole) is True
+    )  # the old stamp matches, yet it is built again
+    assert sorted(p.name for p in root.iterdir()) == ["a", "b"]
+
+
+def test_a_removal_that_removes_nothing_raises(gates):
+    stamped_dir, root = gates["stamped_dir"], gates["tmp"] / "out"
+    stamped_dir(str(root), "a", _build_whole)
+    gates["shutil"] = _Rmtree("silent")
+    with pytest.raises(RuntimeError, match="could not remove"):
+        stamped_dir(str(root), "b", _build_whole)
+    assert not pathlib.Path(f"{root}.stamp").exists()
+
+
 def test_a_folder_with_files_but_no_stamp_is_rebuilt(gates):
     stamped_dir, root = gates["stamped_dir"], gates["tmp"] / "out"
     root.mkdir()
@@ -193,3 +239,51 @@ def test_the_tree_digest_follows_the_files(gates):
     )  # copied again: same names and sizes
     assert tree_digest(str(root)) != same_size
     assert tree_digest(str(root / "missing")) == tree_digest(str(gates["tmp"] / "none"))
+
+
+NOTEBOOK_01 = CONFIG_NB.parent / "01_energy_assets_hrrr.ipynb"
+
+
+def _stamp_inputs():
+    """Each ``stamp("<label>", ...)`` call of notebook 01 as label -> the source text of its other arguments."""
+    import ast
+
+    found = {}
+    for c in json.loads(NOTEBOOK_01.read_text())["cells"]:
+        if c["cell_type"] != "code":
+            continue
+        src = "".join(c["source"])
+        if src.lstrip().startswith("%"):
+            continue
+        for node in ast.walk(ast.parse(src)):
+            if (
+                isinstance(node, ast.Call)
+                and getattr(node.func, "id", None) == "stamp"
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+            ):
+                found[node.args[0].value] = " | ".join(
+                    ast.unparse(a) for a in node.args[1:]
+                )
+    return found
+
+
+@pytest.mark.parametrize(
+    "label, needs",
+    [
+        ("wells", ["box", "arcgis_state(WELLSHL_URL, box)"]),
+        ("pipelines", ["box", "arcgis_state"]),
+        ("cube", ["box", "hours", "tree_digest(cube_path)"]),
+        ("wells_t", ["cube_stamp", "wells_src", "bilinear", "tag:uri"]),
+        ("cells_t", ["cube_stamp", "pipes_src", "cells", "tag:uri"]),
+        ("hour", ["one_hour", "names"]),
+        ("hour_table", ["tree_digest(hour_store)"]),
+        ("pyramid", ["tms", "cube_stamp"]),
+    ],
+)
+def test_each_stamp_of_the_notebook_names_its_inputs(label, needs):
+    """Dropping one input from a stamp would keep a stale result; this pins what feeds each one."""
+    inputs = _stamp_inputs()
+    assert label in inputs, f"the notebook has no stamp({label!r}, ...)"
+    for need in needs:
+        assert need in inputs[label], f"stamp({label!r}) no longer includes {need}"

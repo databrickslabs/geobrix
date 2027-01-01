@@ -74,15 +74,15 @@ The notebook needs no JAR. It targets **Serverless environment 6** with the env6
 
 ### What the run measured
 
-On Serverless environment 6, a cold run of the whole notebook takes 7.7 minutes. Downloads and copies are included. A rerun keeps each step whose input is the same, and builds again each step whose input changed. Only the `default` size was run.
+On Serverless environment 6, a cold run of the whole notebook takes 8.0 minutes. Downloads and copies are included. A rerun keeps each step whose input is the same, and builds again each step whose input changed. A second run on the same Volume kept every step and took 199 seconds, against 479 for the first. The install and the wheel check take about 54 seconds of it, and the compute starting about 40. The checks that keep a step take about 8 seconds. The other 97 seconds are work a run does each time, such as reading the wells file again, the in-place check and the two maps. Only the `default` size was run.
 
 | Step | Result |
 |---|---|
-| Copy 192 hours of 3 variables | 58 s, 0.30 s an hour. The cube is 120 x 133 cells of 3 km, in 14 files and 8.1 MB. |
-| Sample the wells | 5,520,576 well-hours in 45 s, about 123,000 a second. The time is end to end: the sample, the Delta write and the count. |
-| Sample the pipeline segments | 1,802,880 samples in 21 s. 1,475 segments, 9,390 cells an hour, 18,897 km. |
-| Native pyramid | 1 level, 16 objects, 7.9 MB, 17 s. |
-| Web map pyramid | 7 levels, z0 to z6, 106 objects, 35.8 MB, 79 s. Level z6 is 25.5 MB. The six coarser levels add 10.3 MB. |
+| Copy 192 hours of 3 variables | 62 s, 0.32 s an hour. The cube is 120 x 133 cells of 3 km, in 14 files and 8.1 MB. |
+| Sample the wells | 5,520,576 well-hours in 48 s, about 116,000 a second. The time is end to end: the sample, the Delta write and the count. |
+| Sample the pipeline segments | 1,802,880 samples in 22 s. 1,475 segments, 9,390 cells an hour, 18,897 km. |
+| Native pyramid | 1 level, 16 objects, 7.9 MB, 16 s. |
+| Web map pyramid | 7 levels, z0 to z6, 106 objects, 35.8 MB, 80 s. Level z6 is 25.5 MB. The six coarser levels add 10.1 MB, and the root metadata 0.2 MB. |
 
 The two pyramids have different numbers of levels, so their sizes do not rank them. The finest web map level is 3.2 times the native level. The archive stores float16 numbers. On one local core, decoding one 150 x 150 chunk takes 0.4 ms, and widening it to float64 takes 0.02 ms. Decoding is not a cost here.
 

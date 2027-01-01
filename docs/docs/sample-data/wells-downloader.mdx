@@ -114,7 +114,7 @@ download_wells_aoi(
 
 ## Copy-Paste Example
 
-The example below fetches University Lands well surface-hole locations for a Delaware Basin (Permian, TX) AOI. It then ranks the nearest wells to a point of interest. This is the pattern used to attribute a detected methane plume to candidate operator wells.
+The example below fetches University Lands well surface-hole locations for a Delaware Basin (Permian, TX) AOI. It then ranks the nearest wells to a point of interest. This is the pattern used to attribute a detected methane plume to candidate operator wells. The layer lists only wells on University Lands leases. An operator's wells elsewhere are not in it, so a plume near other land has no candidate here.
 
 ```python
 from pyspark.sql import functions as F

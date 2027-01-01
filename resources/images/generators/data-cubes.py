@@ -35,6 +35,16 @@ MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
 ACCENT, TINT = "#7A5AA6", "#ECE5F5"  # the Zarr purple of the other cube diagrams
 
 
+def g_pyramid_z0_z6(cx, cy, color, tint):
+    """The HRRR pyramid glyph with the zoom range the notebook measures, z0 to z6 (the shared glyph reads z0 to z16)."""
+    return (
+        hel.g_xyz_pyramid(cx, cy, color, tint)
+        .replace(">z16<", ">z6<")
+        .replace(">z14<", ">z4<")
+        .replace(">z12<", ">z2<")
+    )
+
+
 def g_assets_on_grid(cx, cy, color, tint):
     """A grid of cells with wells as dots and a pipeline as a line through it."""
     w, h, n = 132, 92, 6
@@ -107,7 +117,7 @@ OVERVIEW = dict(
         Stage(
             title="Pyramid and map",
             subtitle="The cube at every zoom, and a map with a slider for the hours",
-            glyph=hel.g_xyz_pyramid,
+            glyph=g_pyramid_z0_z6,
             chip_text="gbx_zarr_pyramid",
         ),
     ],
@@ -118,7 +128,7 @@ OVERVIEW = dict(
 ENERGY_ASSETS = dict(
     badge_label="01",
     title="University Lands wells and pipelines in Winter Storm Uri",
-    subtitle="HRRR hourly analyses → a Zarr cube → 28,000 wells and 1,400 pipeline segments → two SQL recipes → two pyramids",
+    subtitle="HRRR hourly analyses → a Zarr cube → 28,700 wells and 1,500 pipeline segments → two SQL recipes → two pyramids",
     series_text="Data cubes · Part 1",
     accent=ACCENT,
     tint=TINT,
@@ -150,7 +160,7 @@ ENERGY_ASSETS = dict(
         Stage(
             title="Two pyramids",
             subtitle="The HRRR grid and the web map grid, each on a map with an hour slider",
-            glyph=hel.g_xyz_pyramid,
+            glyph=g_pyramid_z0_z6,
             chip_text="gbx_zarr_pyramid",
         ),
     ],

@@ -211,16 +211,18 @@ Serverless:
   `decimate=1` for the full-resolution product.
 - **Bad nodes are skipped, not fatal.** A 0-byte or unreadable `.las`/`.laz` (for example an
   empty Entwine Point Tile node from an interrupted download) is skipped with a warning.
-  One corrupt file therefore cannot fail a distributed read over a whole archive. The reader sets a LAZ file aside
-  as unreadable before decoding it in two cases. In the first, the chunk table or LASzip record is implausible
-  or cannot be decoded. In the second (point formats with GPS time), the compressed points hold a run of `0xFF`
-  bytes, as erased storage or a failed copy leaves. The decoder's stack overflows on such a run, and no error reaches Python.
-  Setting the file aside avoids ending the worker process. Finding the run reads
-  the compressed points once more, ahead of the decoder.
+  One corrupt file therefore cannot fail a distributed read over a whole archive.
+  The reader sets a LAZ file aside as unreadable before decoding it when its chunk table or LASzip record is implausible or cannot be decoded.
   When `on_error` is `skip` or `quarantine`, the reader writes an unreadable-file record. Otherwise it logs a warning and skips the file.
-  These checks do not cover every kind of
-  damage. Other damage inside the compressed points, or a crafted file, can still crash the
-  decoder until `lazrs` releases a fix for it.
+  A run of `0xFF` bytes in the GPS-time data, as erased storage or a failed copy leaves, no longer ends the worker.
+  `lazrs` 0.9.0, which GeoBrix requires, raises an error for it. Earlier versions overflowed the stack, and no error reached Python.
+  That error is a lost chunk. With `on_error` set to `skip` or `quarantine`, the reader keeps the chunks that decode and records each lost one.
+  Otherwise the read fails with the error.
+  A `lazrs` before 0.9.0, and the `laszip` backend that is used only when `lazrs` is not installed, can still end the process on such a run.
+  For those, the reader sets the file aside when the compressed points of a format with GPS time hold a run of `0xFF` bytes.
+  Finding the run reads the compressed points once more.
+  These checks do not cover every kind of damage. Other damage inside the compressed points can decode to garbage without an error.
+  The reader sets aside the garbage points that lie outside the header bounds, and reads the few that lie inside them.
   When `on_error` is `skip` or `quarantine`, a LAZ file whose header declares more points than
   its chunk table holds is read up to the points the table holds. Any other read of such a file
   fails.

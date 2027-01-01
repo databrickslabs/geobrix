@@ -29,6 +29,7 @@ To migrate from 0.5.x, see the [migration guide](./migration-0-6.mdx). For the 0
 - **[Vector tile times](./release-notes/0-6-2/changes.mdx#vector).** `gbx_st_asmvt` and `gbx_st_asmvt_pyramid` write DATE and TIMESTAMP properties as epoch milliseconds. A new `attrs_json` argument makes a TIMESTAMP exact in any session time zone.
 - **[Zarr store on Spark Connect 4.0.0](./release-notes/0-6-2/changes.mdx#zarr-connect).** The Zarr store functions hand Spark one Arrow record batch, so a PySpark 4.0.0 Spark Connect session keeps every row.
 - **[`sum` resampling in a VRT mosaic](./release-notes/0-6-2/changes.mdx#vrt-mosaic).** `mint_vrt` warns when `resampling="sum"` warps a member to another CRS, where GDAL 3.13 and earlier can undercount cells.
+- **[LAZ files with damaged GPS-time data](./release-notes/0-6-2/changes.mdx#lidar).** `lidar_gbx` needs `lazrs` 0.9.0, which raises a decoder error where 0.8.2 killed the worker. The reader keeps the chunks that decode.
 
 ### Breaking {#v062-breaking}
 

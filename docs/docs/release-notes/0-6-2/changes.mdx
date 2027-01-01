@@ -1,7 +1,7 @@
 ---
 title: Changes in 0.6.2
 sidebar_label: Changes
-description: Behavior in GeoBrix 0.6.2 that differs from 0.6.1 — the time coordinate of the NetCDF reader, the time label of Zarr tiles, the time of a tile table, the time properties of vector tiles, the first call of a Python function, the Zarr store on a PySpark 4.0.0 Spark Connect session and sum resampling in a VRT mosaic.
+description: Behavior in GeoBrix 0.6.2 that differs from 0.6.1 — the time coordinate of the NetCDF reader, the time label of Zarr tiles, the time of a tile table, the time properties of vector tiles, the first call of a Python function, the Zarr store on a PySpark 4.0.0 Spark Connect session, sum resampling in a VRT mosaic and LAZ files with damaged GPS-time data.
 ---
 
 # Changes in 0.6.2
@@ -61,3 +61,12 @@ This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0
   - GDAL's `sum` kernel can undercount a cell whose west edge lies exactly on a source cell edge. Such a cell can read as low as 0.78 of its true sum, and 0.5 in an overview. GDAL 3.13 and earlier have the defect ([GDAL issue 15413](https://github.com/OSGeo/gdal/issues/15413)). GDAL 3.14 fixes it only for pixels that map to exact rectangles ([GDAL issue 15847](https://github.com/OSGeo/gdal/issues/15847)).
   - A member in the same CRS as the mosaic is exact, and `average` and the other resamplings are not affected. GDAL reads the VRT when a window is read, so GeoBrix cannot correct the values.
   - The warning appears once per call.
+
+## LiDAR reader {#lidar}
+
+- **A LAZ file with damaged GPS-time data is a decoder error, not a dead process.** GeoBrix now needs `lazrs` 0.9.0 or later.
+  - A run of `0xFF` bytes in the GPS-time data, as erased storage or a failed copy leaves, overflowed the stack of `lazrs` 0.8.2 and earlier. No error reached Python, and the worker died.
+  - Now `lazrs` raises a `LazrsError`. With `on_error` set to `skip` or `quarantine`, the reader keeps the chunks that decode and records each lost one. Otherwise the read fails with the error.
+  - The reader no longer scans the compressed points for such a run before decoding, so they are not read a second time. With a `lazrs` before 0.9.0, or the `laszip` backend, it still does.
+  - A chunk garbled part way now gives the points before the damage. Before, the whole chunk was one lost record. The garbage after the damage is set aside when it lies outside the header bounds. A few garbage points can fall inside and be read.
+  - The decoded values of valid LAZ files are the same as with `lazrs` 0.8.2.

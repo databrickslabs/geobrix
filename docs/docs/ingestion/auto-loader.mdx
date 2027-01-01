@@ -197,9 +197,9 @@ whole in `exif_gbx` `qc` mode. Spark then retries the task, or the update fails
 with that error. No bad record is written for them.
 
 :::caution Other damage to a LAZ file can still stop the worker
-A LAZ file is set aside before it is decoded when its chunk table or LASzip record is implausible or cannot be decoded. The same holds when (point
-formats with GPS time) its compressed points hold a run of `0xFF` bytes. Other damage, inside the compressed points or in a chunk table that is wrong but
-plausible, still reaches the native LAZ decoder (`lazrs`). It can crash the decoder and end the worker
+A LAZ file is set aside before it is decoded when its chunk table or LASzip record is implausible or cannot be decoded. A run of `0xFF` bytes in
+the compressed points is the decoder's own error with `lazrs` 0.9.0 and later. The chunk is lost and the worker lives. Other damage, inside the compressed points
+or in a chunk table that is wrong but plausible, still reaches the native LAZ decoder (`lazrs`). It can crash the decoder and end the worker
 process. A crash cannot be caught, so the file is not set aside: the task fails, Spark retries it,
 and then the update fails. Remove the file or replace it with a readable copy to continue.
 :::

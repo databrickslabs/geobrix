@@ -722,6 +722,61 @@ def _fetch_range(url, allowed_hosts, timeout, s, e, size, path):
             session.close()
 
 
+RANGE_BYTES_MAX = 64 * 1024 * 1024  # the most ``fetch_range`` holds in memory
+
+
+@_redacted_errors
+def fetch_range(
+    url: str,
+    start: int,
+    end: int,
+    size: int,
+    allowed_hosts: Union[None, str, Iterable[str]] = None,
+    timeout: float = 100,
+    max_bytes: Optional[int] = None,
+) -> bytes:
+    """Bytes ``start``..``end`` (both inclusive) of ``url``, a file of ``size`` bytes, held in memory: a small piece
+    of a large file, such as one message of a GRIB file named by its ``.idx``.
+
+    It is one range of ``download_ranges``, under the same checks (the allow list and the redirect checks on every
+    request; the answer must be a 206 whose ``Content-Range`` is the range; a ``Content-Length`` that is not the
+    range is refused before a byte is read; a stream that runs past the range is cut off at once; a dropped
+    connection is tried again). A server that answers the range with the whole file (200) is refused, never read,
+    because the file may be far larger than the piece. The range may not exceed ``max_bytes`` (default
+    ``RANGE_BYTES_MAX``), and is refused before any request when it does. since: 0.6.2
+    """
+    import shutil
+
+    from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
+
+    if not (0 <= start <= end < size):
+        raise ValueError(
+            f"{redact_urls(url)!r}: the range {start}-{end} is not inside a file of {size} bytes. "
+            "Fix: take the range from the file's index, and the size from a probe."
+        )
+    limit = RANGE_BYTES_MAX if max_bytes is None else max_bytes
+    if end - start + 1 > limit:
+        raise OSError(
+            f"{redact_urls(url)!r}: the range is {end - start + 1} bytes, over the {limit}-byte limit. "
+            "Fix: raise max_bytes, or ask for a smaller range."
+        )
+    _target(url, allowed_hosts)  # refused before any request
+    local = new_local_temp_dir("gbx_range_")
+    try:
+        part = os.path.join(local, "part")
+        try:
+            _fetch_range(url, allowed_hosts, timeout, start, end, size, part)
+        except _RangesIgnored:
+            raise OSError(
+                f"{redact_urls(url)!r}: bytes {start}-{end} were asked for and the server sent the whole file (200), "
+                "not the range. Fix: the server does not serve byte ranges; fetch the whole file instead."
+            ) from None
+        with open(part, "rb") as fh:
+            return fh.read()
+    finally:
+        shutil.rmtree(local, ignore_errors=True)
+
+
 def _check_parts(url, seen, expected_etag, size):
     """Refuse parts of two versions of the file (their ``(ETag, Last-Modified)`` differ); warn when the ETag is not
     the one the probe saw."""

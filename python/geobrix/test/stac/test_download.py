@@ -1139,3 +1139,97 @@ def test_download_ranges_caps_the_whole_file_a_server_sends_for_a_range(
         stop()
     assert not os.path.exists(out)
     assert asked[-1] is None  # the last request is the plain one
+
+
+# --- fetch_range: a small range of a large file, held in memory ---------------------------------------------------
+
+
+def test_fetch_range_returns_the_bytes_of_the_range(monkeypatch):
+    url, asked, stop = _range_server(monkeypatch, _BODY)
+    try:
+        got = _http.fetch_range(
+            url, 1000, 1999, len(_BODY), allowed_hosts=[".public.test"]
+        )
+        tail = _http.fetch_range(
+            url, 10000, len(_BODY) - 1, len(_BODY), allowed_hosts=[".public.test"]
+        )
+    finally:
+        stop()
+    assert got == _BODY[1000:2000] and tail == _BODY[10000:]
+    assert asked == ["bytes=1000-1999", "bytes=10000-10499"]
+
+
+def test_fetch_range_refuses_a_server_that_answers_a_range_with_the_whole_file(
+    monkeypatch,
+):
+    url, _, stop = _range_server(monkeypatch, _BODY, honor=False)
+    try:
+        with pytest.raises(OSError, match=r"range.*Fix:"):
+            _http.fetch_range(
+                url, 1000, 1999, len(_BODY), allowed_hosts=[".public.test"]
+            )
+    finally:
+        stop()
+
+
+def test_fetch_range_refuses_a_length_that_is_not_its_range(monkeypatch):
+    url, _, stop = _range_server(monkeypatch, _BODY, length_off=7)
+    try:
+        with pytest.raises(OSError, match=r"Content-Length of 1007"):
+            _http.fetch_range(
+                url, 1000, 1999, len(_BODY), allowed_hosts=[".public.test"]
+            )
+    finally:
+        stop()
+
+
+def test_fetch_range_cuts_off_a_stream_that_runs_past_its_range(monkeypatch):
+    sent = []
+    url, _, stop = _range_server(monkeypatch, _BODY, flood=2000, sent=sent)
+    try:
+        with pytest.raises(OSError, match=r"more than 1000 bytes"):
+            _http.fetch_range(
+                url, 2000, 2999, len(_BODY), allowed_hosts=[".public.test"]
+            )
+        for _ in range(100):
+            if sent:
+                break
+            time.sleep(0.05)
+    finally:
+        stop()
+    assert sent and sent[0] < 32 * (1 << 20)
+
+
+def test_fetch_range_refuses_a_range_over_the_cap_before_any_request(monkeypatch):
+    url, asked, stop = _range_server(monkeypatch, _BODY)
+    try:
+        with pytest.raises(OSError, match=r"limit.*Fix:"):
+            _http.fetch_range(
+                url, 0, 5000, len(_BODY), allowed_hosts=[".public.test"], max_bytes=1000
+            )
+    finally:
+        stop()
+    assert asked == []
+
+
+@pytest.mark.parametrize("start,end", [(-1, 10), (10, 5), (0, 10500), (10500, 10600)])
+def test_fetch_range_refuses_a_range_off_the_file(monkeypatch, start, end):
+    url, asked, stop = _range_server(monkeypatch, _BODY)
+    try:
+        with pytest.raises(ValueError, match="Fix:"):
+            _http.fetch_range(
+                url, start, end, len(_BODY), allowed_hosts=[".public.test"]
+            )
+    finally:
+        stop()
+    assert asked == []
+
+
+def test_fetch_range_applies_the_allow_list(monkeypatch):
+    url, asked, stop = _range_server(monkeypatch, _BODY)
+    try:
+        with pytest.raises(_http.RefusedHref):
+            _http.fetch_range(url, 0, 99, len(_BODY), allowed_hosts=["other.test"])
+    finally:
+        stop()
+    assert asked == []

@@ -14,6 +14,7 @@ from databricks.labs.gbx.sample._bundle import (
     run_complete_bundle,
     run_essential_bundle,
 )
+from databricks.labs.gbx.sample.ais import AisDownloader
 from databricks.labs.gbx.sample.arcgis import ArcGisFeatureDownloader
 from databricks.labs.gbx.sample.arco_era5 import ArcoEra5Downloader, download_arco_era5
 from databricks.labs.gbx.sample.csb import CsbDownloader, download_csb_state
@@ -32,6 +33,7 @@ from databricks.labs.gbx.sample.fire import (
     FirePerimeterDownloader,
     download_fire_perimeter_aoi,
 )
+from databricks.labs.gbx.sample.gefs import GefsDownloader
 from databricks.labs.gbx.sample.grace import GraceDaDownloader, download_grace_aoi
 from databricks.labs.gbx.sample.gridmet import GridmetDownloader, download_gridmet
 from databricks.labs.gbx.sample.hls import HlsDownloader, download_hls_aoi
@@ -53,6 +55,7 @@ from databricks.labs.gbx.sample.worldpop import (
 )
 
 __all__ = [
+    "AisDownloader",
     "ArcGisFeatureDownloader",
     "ArcoEra5Downloader",
     "CsbDownloader",
@@ -61,6 +64,7 @@ __all__ = [
     "EmitDownloader",
     "FetchFailed",
     "FirePerimeterDownloader",
+    "GefsDownloader",
     "GraceDaDownloader",
     "GridmetDownloader",
     "HRRR_CRS",

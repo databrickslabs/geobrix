@@ -1,0 +1,92 @@
+---
+sidebar_position: 26
+title: GEFS Downloader
+---
+
+import CodeFromTest from '@site/src/components/CodeFromTest';
+import shipEx from '!!raw-loader!../../tests/python/sample_data/ais_gefs_downloaders.py';
+
+## GEFS Downloader
+
+`GefsDownloader` stages a few messages of the **NOAA GEFS** ensemble forecast as small GRIB2 files on a Unity Catalog Volume. It writes one file for each run, member and lead time.
+
+GEFS, the Global Ensemble Forecast System, is NOAA's weather forecast from 31 slightly different members: a control member and 30 perturbed ones. It runs four times a day. The source is the public `noaa-gefs-pds` bucket on AWS, in the NOAA Open Data Dissemination program.
+
+`GefsDownloader` is new in GeoBrix 0.6.2.
+
+A whole file is about 15 MB and holds about 80 messages. A message is one variable at one level. Next to each file, an `.idx` file lists the messages with their byte offsets. The helper reads that index and asks for only the messages you want. Four messages come to about 0.9 MB.
+
+:::note Prerequisites
+- The GeoBrix wheel.
+- A Unity Catalog Volume, or a local folder, for the files.
+- No authentication: the bucket is public and read anonymously.
+:::
+
+---
+
+## Call it
+
+<CodeFromTest code={shipEx} language="python" functionName="GEFS_FILES"
+  source="docs/tests/python/sample_data/ais_gefs_downloaders.py"
+  testFile="docs/tests/python/sample_data/test_ais_gefs_downloaders.py" />
+
+Any GRIB2 reader opens the files. GDAL gives one band for each message, in the order you asked for them.
+
+<CodeFromTest code={shipEx} language="python" functionName="GEFS_READ"
+  source="docs/tests/python/sample_data/ais_gefs_downloaders.py"
+  testFile="docs/tests/python/sample_data/test_ais_gefs_downloaders.py" />
+
+---
+
+## API Reference
+
+```python
+from databricks.labs.gbx.sample import GefsDownloader
+
+GefsDownloader(*, bucket="noaa-gefs-pds").download(
+    out_dir, *, runs, members, leads, messages=GefsDownloader.MESSAGES, workers=8
+) -> list[str]
+
+GefsDownloader.idx_ranges(idx_text, messages) -> list[tuple[int, int | None]]
+```
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `bucket` | `str` | The S3 bucket. Default `noaa-gefs-pds`. |
+| `out_dir` | `str` | The folder that receives the files: a Volume path or a local path. |
+| `runs` | `list[datetime]` | The model runs, at 00, 06, 12 or 18 UTC. A `datetime` with a zone is converted to UTC. Any other hour raises with a `Fix:`. |
+| `members` | `list[str]` | `gec00` for the control, or `gep01` to `gep30` for a perturbed member. |
+| `leads` | `iterable` of `int` | Forecast hours after the run. The bucket holds every 3 hours to hour 240 and every 6 hours to hour 384. Any other hour raises with a `Fix:` that names the file. |
+| `messages` | `list` of `(variable, level)` | The messages to take, named as the index names them. Default: `TMP` at `2 m above ground`, `UGRD` and `VGRD` at `10 m above ground`, and `PRMSL` at `mean sea level`. |
+| `workers` | `int` | Files fetched at once. Default 8. |
+
+Returns the paths, with runs outermost, then members, then leads. Each file is `gefs_<YYYYMMDDHH>_<member>_f<lead>.grib2`.
+
+`idx_ranges(idx_text, messages)` gives the byte range `(first, last)` of each message in the text of an `.idx` file. The last message of a file has `last = None`: it runs to the end of the file.
+
+---
+
+## How It Works
+
+- For each file, the helper fetches `<file>.idx`. A message ends one byte before the next one begins.
+- It fetches each wanted message with a `Range` request and joins the pieces in the order you asked for. A GRIB2 file is a run of whole messages, so the result is a valid GRIB2 file.
+- Every piece must start with `GRIB` and end with `7777`. A piece that does not raises with a `Fix:`, and no file is written.
+- A message the index lacks raises with a `Fix:` and names it. The same variable at two levels is two messages: `TMP` at `850 mb` is not `TMP` at `2 m above ground`.
+- A variable and level that the index lists twice, such as two averaging periods, raises. Name a message that is listed once.
+- A file that is there and ends in `7777` is kept, so a re-run fetches only what is missing. It holds the messages of the run that wrote it. Use another `out_dir` for other messages.
+- Every request goes through the GeoBrix HTTP guards. A server that answers a range with the whole file is refused, and so is a piece longer than its range.
+- A run or lead that is not on the bucket raises with a `Fix:` that names the file. Files already written stay.
+
+---
+
+## Licence
+
+The AWS Registry of Open Data entry for [NOAA Global Ensemble Forecast System (GEFS)](https://registry.opendata.aws/noaa-gefs/) gives this licence. NOAA manages the data set.
+
+> NOAA data disseminated through NODD are open to the public and can be used as desired. NOAA requests attribution for the use or dissemination of unaltered NOAA data. However, it is not permissible to state or imply endorsement by or affiliation with NOAA. If you modify NOAA data, you may not state or imply that it is original, unaltered NOAA data.
+
+The entry asks for this citation: "NOAA Global Ensemble Forecast System (GEFS) was accessed on `DATE` from https://registry.opendata.aws/noaa-gefs."
+
+A file from this helper holds a few messages of the original, so it is modified data. Credit NOAA GEFS and do not call the files unaltered.
+
+Serverless-safe: driver-side reads, with no runtime Spark-config mutation or JVM-bridge access.

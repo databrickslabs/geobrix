@@ -77,6 +77,11 @@ GeoBrix 0.6.2 writes a time series of tiles for a web map. It builds the coarser
   - See [HRRR Downloader](../../sample-data/hrrr-zarr-downloader.mdx).
 - **`EiaPipelinesDownloader` fetches the EIA crude oil and natural gas pipeline lines for a box as two GeoJSON files.** See [EIA Pipelines Downloader](../../sample-data/eia-pipelines-downloader.mdx).
 
+## AIS ship points and GEFS forecast messages {#shipping-forecast-downloaders}
+
+- **`AisDownloader` stages one day of NOAA and BOEM AIS ship positions as Parquet.** It cuts your box and ship types and keeps one point per ship in each time bin. `BaseDateTime` is a `TIMESTAMP_NTZ`. See [AIS Downloader](../../sample-data/ais-downloader.mdx).
+- **`GefsDownloader` stages chosen messages of the NOAA GEFS ensemble forecast as small GRIB2 files.** It reads each file's index and fetches only the byte ranges you need, so a file of 15 MB comes to under 1 MB. See [GEFS Downloader](../../sample-data/gefs-downloader.mdx).
+
 ## Time step tokens in SQL {#time-token}
 
 - **[`gbx_tiles_time_token`](../../api/tiles-functions.mdx#tiles_time_token) returns the path token of a time step in SQL, as the tile series writers name its archive or folder.**

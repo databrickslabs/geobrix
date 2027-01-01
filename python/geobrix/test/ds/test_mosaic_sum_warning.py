@@ -1,8 +1,8 @@
 """mint_vrt ``resampling="sum"``: a warning where GDAL's ``sum`` kernel can undercount.
 
 GDAL's ``sum`` warp kernel undercounts a destination cell whose edge lies exactly on a source cell edge, when the warp
-changes the CRS (GDAL 3.13 and earlier; OSGeo/gdal#15413). ``mint_vrt`` warns once per call in that case only: a warp
-inside one CRS is exact, and the other resamplings are not affected. Pure Python (no Spark, no JAR).
+changes the CRS (GDAL 3.13 and earlier, and 3.14 for pixels that do not map to exact rectangles;
+OSGeo/gdal#15413). ``mint_vrt`` warns once per call in that case only: a warp inside one CRS is exact, and the other resamplings are not affected. Pure Python (no Spark, no JAR).
 
 Run (in Docker):
     bash scripts/commands/gbx-test-python.sh --path python/geobrix/test/ds/test_mosaic_sum_warning.py

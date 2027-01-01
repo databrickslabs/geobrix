@@ -508,8 +508,8 @@ def _warn_sum_crs_change(name, metas, warp, target) -> None:
         return
     warnings.warn(
         "resampling='sum' through a warp that changes the CRS can undercount cells: GDAL's sum kernel "
-        "(GDAL 3.13 and earlier) counts too little in a destination cell whose edge lies exactly on a source cell "
-        "edge, by up to half in a pyramid. Members in the same CRS as the mosaic are exact, and resampling='average' "
+        "(GDAL 3.13 and earlier; 3.14 fixes only exactly rectangular pixels) counts too little in a "
+        "destination cell whose edge lies exactly on a source cell edge, by up to half in a pyramid. Members in the same CRS as the mosaic are exact, and resampling='average' "
         "is not affected. The VRT is read by GDAL, so GeoBrix cannot correct it. See "
         "https://github.com/OSGeo/gdal/issues/15413.",
         UserWarning,

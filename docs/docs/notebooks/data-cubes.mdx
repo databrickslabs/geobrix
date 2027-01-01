@@ -12,22 +12,22 @@ import ZarrNav from '@site/src/components/ZarrNav';
 
 ![Data cubes: stage a cube, register and tag it, sample it at assets, keep the samples as tables, and map the cube](../../../resources/images/diagrams/data-cubes/data-cubes-overview.png)
 
-A data cube is a weather grid with a time axis. This series uses [Zarr](../readers/zarr) as the lens on real cubes. Each notebook stages a public cube and reads it at real places. It keeps the result as a table that a SQL warehouse can query, and maps the cube. The first notebook samples a weather cube at wells and pipelines. The second takes per-field zonal statistics of a daily cube over corn fields.
+A data cube is a weather grid with a time axis. This series uses [Zarr](../readers/zarr) as the lens on real cubes. Each notebook stages a public cube and reads it at real places. It keeps the result as a table that a SQL warehouse can query, and maps the cube. The first notebook samples a weather cube at wells and pipelines. The second takes per-field zonal statistics of a daily cube over corn fields. The third reads an hourly cube at moving ships, each at its own time.
 
 {/* BEGIN GENERATED what-this-shows: edit the notebooks, then run gbx:sage:gen */}
 ## What this shows
 
 ### Capabilities
 
+- [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](../api/stac): 9 Python helpers.
 - [Zarr data cubes: read, write, version and maintain Zarr stores](../readers/zarr): 8 Python helpers.
-- [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](../api/stac): 6 Python helpers.
 - [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](../api/vizx): 2 Python helpers.
 - [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](../readers/overview.mdx): 1 format.
 - [Read and write vector file formats: Shapefile, GeoPackage, File GDB and GeoJSON](../readers/vector): 1 format.
 
 ### Functions called
 
-Python helpers: `sample.CsbDownloader`, `sample.EiaPipelinesDownloader`, `sample.GridmetDownloader`, `sample.HrrrZarrDownloader`, `sample.HrrrZarrDownloader.hour_path`, `sample.WellsDownloader`, `vizx.plot_interactive`, `vizx.zarr_cube_layer`, `zarr.gbx_zarr_pyramid`, `zarr.gbx_zarr_read`, `zarr.gbx_zarr_register`, `zarr.gbx_zarr_sample`, `zarr.gbx_zarr_sample_lines`, `zarr.gbx_zarr_tag`, `zarr.gbx_zarr_write`, `zarr.gbx_zarr_zonal_stats`.
+Python helpers: `sample.AisDownloader`, `sample.AisDownloader.file_name`, `sample.ArcoEra5Downloader`, `sample.CsbDownloader`, `sample.EiaPipelinesDownloader`, `sample.GridmetDownloader`, `sample.HrrrZarrDownloader`, `sample.HrrrZarrDownloader.hour_path`, `sample.WellsDownloader`, `vizx.plot_interactive`, `vizx.zarr_cube_layer`, `zarr.gbx_zarr_pyramid`, `zarr.gbx_zarr_read`, `zarr.gbx_zarr_register`, `zarr.gbx_zarr_sample`, `zarr.gbx_zarr_sample_lines`, `zarr.gbx_zarr_tag`, `zarr.gbx_zarr_write`, `zarr.gbx_zarr_zonal_stats`.
 
 ### Formats
 
@@ -150,12 +150,59 @@ A gridMET cell is about 4 km across. A corn field here is tens of hectares. So 2
 
 ---
 
+## Notebook 03: Ships in Hurricane Helene, each read at its own time
+
+The notebook reads hourly wind and wave height at each position of the cargo ships and tankers in the Gulf of Mexico during Hurricane Helene. Helene crossed the eastern Gulf on 25 and 26 September 2024. The question is how much of that weather the ships met. It is a question of maritime weather exposure, for coastal and ocean planning.
+
+A ship is a moving point. Each position holds for its own time only, so the cube is read at the time of each position, not at every hour.
+
+The positions are AIS reports from MarineCadastre.gov. The US Coast Guard's receivers on land collect them, and the files are cut to the US Exclusive Economic Zone. So they are the ships seen near the US coast, not every ship in the Gulf. The weather is ERA5, the ECMWF reanalysis, on a grid of 0.25 degrees, about 28 km. The copy read is Google's ARCO-ERA5 Zarr store. The box, 98 W to 80 W and 18 N to 31 N, also takes in a slice of the Atlantic off north-east Florida.
+
+It takes the positions and the cube through five steps:
+
+1. **Copy** the AIS positions of each day with `AisDownloader`. It keeps the cargo ships and tankers in the box, one position for each ship in each 10 minutes. All five days come from one host.
+2. **Copy** hourly ERA5 `u10`, `v10` and `swh` for the box and the days with `ArcoEra5Downloader`. Register the cube with `gbx_zarr_register` and tag it with `gbx_zarr_tag`.
+3. **Sample** the cube at each position and its own time with `gbx_zarr_sample`. `at_cols` names the time column. The sample is linear in time and bilinear in space. The wind speed is the length of the wind vector.
+4. **Check** that every position has a value, or a reason. A position with no wave height has no wave cell around it, and its nearest cell is empty too.
+5. **Build a ship-hour table** and ask in SQL which ships met seas over 6 m.
+
+:::tip View on GitHub
+**[examples/notebooks/data-cubes](https://github.com/databrickslabs/geobrix/tree/main/examples/notebooks/data-cubes)** — download `03_shipping_ais_era5.ipynb` and `config_nb.ipynb`, and import both into your Databricks workspace to run.
+:::
+
+### What the run measured
+
+On Serverless environment 6, a cold run of the whole notebook takes 9.4 minutes, 563 seconds. Downloads and copies are included. A separate second run on the same Volume kept every step and took 156 seconds, the install included. Its outputs are not the ones in the notebook. Only the `default` size was run on Serverless.
+
+| Step | Result |
+|---|---|
+| Copy five days of AIS | 56 s. 42.4 million reports read, 508,043 positions of 1,270 ships kept. |
+| Copy 121 hours of 3 variables | 232 s, 0.64 s a chunk. The cube is 53 x 73 cells, in 382 files and 4.5 MB. |
+| Register the cube | 22 s. |
+| Sample each position at its own time | 508,043 positions in 82 s, about 6,200 a second. The time is end to end: the sample, the Delta write and the count. |
+| Build the ship-hours | 91,659 ship-hours in 5 s. |
+
+The ERA5 copy is 41% of the run. One chunk of the source holds one hour of the whole globe, so the copy reads 363 chunks whatever the box.
+
+### What the storm shows
+
+- No ship met seas over 6 m. The cube has seas over 6 m somewhere in the box in 39 of its 121 hours.
+- The cube's highest wave height is 10.97 m, at 27.00 N, 84.00 W, at 20:00 UTC on 2024-09-26.
+- The highest a ship met was 4.91 m, a cargo ship on the Atlantic side of Florida, at 07:00 UTC on 2024-09-27. Three of the ten ships that met the highest seas were on the Atlantic side.
+- The cube's highest wind is 33.5 m/s, and the ships' highest is 23.3 m/s. ERA5's grid smooths the storm's core, and Helene's peak wind was about 63 m/s.
+- 161,375 positions, 31.8%, of 500 ships have no wave cell around them. Of those positions, 150,956 move under 1 knot, as ships in port do.
+
+The tables say only what the cube holds at each position. They say nothing about why a ship was where it was.
+
+---
+
 ## Files
 
 | File | Purpose |
 |---|---|
 | `01_energy_assets_hrrr.ipynb` | The walk-through: stage, load, register, sample, read in place, recipes, pyramids. |
 | `02_crop_fields_gridmet.ipynb` | The walk-through: load fields, ingest NetCDF, zonal statistics, the heat-stress recipe, a pyramid. |
+| `03_shipping_ais_era5.ipynb` | The walk-through: copy AIS and ERA5, register, sample each position at its own time, check, the ship-hour query. |
 | `config_nb.ipynb` | The install, the Unity Catalog location, the function registration and the helpers that keep a step when its input is the same and build it again when it changed. Each notebook runs it with `%run`. |
 | `README.md` | Setup instructions, the `SIZE` settings and what each notebook writes. |
 
@@ -171,6 +218,11 @@ A gridMET cell is about 4 km across. A corn field here is tens of hectares. So 2
 
 - **Fields: USDA NASS Crop Sequence Boundaries.** NASS developed them with the USDA Economic Research Service. The notebook uses the national 2018-2025 release, revision 23. The [metadata](https://www.nass.usda.gov/research-and-science/crop-sequence-boundaries/metadata-crop-sequence-boundaries-2025) states that the boundaries "are provided to the public as is and are considered public domain and free to redistribute". It adds: "The USDA NASS does not warrant any conclusions drawn from these data." The boundaries are fields estimated from the Cropland Data Layer, not ownership lines. See the [CSB downloader](../sample-data/csb-downloader).
 - **Weather: gridMET.** gridMET is from the Climatology Lab of John Abatzoglou. Its page states: "To the extent possible under law, John Abatzoglou has waived all copyright and related or neighboring rights to gridMET." It carries the CC0 mark. Cite Abatzoglou, J. T. (2013), Development of gridded surface meteorological data for ecological applications and modelling, Int. J. Climatol., 33: 121-131. See the [gridMET downloader](../sample-data/gridmet-downloader).
+
+### Notebook 03
+
+- **Ship positions: AIS from MarineCadastre.gov.** NOAA and the Bureau of Ocean Energy Management publish the daily files. All five days come from one host, `noaaocm.blob.core.windows.net`. The [NOAA InPort record](https://www.fisheries.noaa.gov/inport/item/73064) gives Access Constraints "None" and Use Constraints "For coastal and ocean planning". It states no licence text and gives no citation. The notebook suggests one, composed from the record's credit line. The files are cut and thinned, so they are modified data. See the [AIS downloader](../sample-data/ais-downloader).
+- **Weather: ERA5, through ARCO-ERA5.** ECMWF produces ERA5 for the Copernicus Climate Change Service. The [Climate Data Store](https://cds.climate.copernicus.eu/datasets/reanalysis-era5-single-levels) gives its licence as CC BY 4.0, DOI [10.24381/cds.adbb2d47](https://doi.org/10.24381/cds.adbb2d47). Google's ARCO-ERA5 README says the data is used "according to the terms of the Copernicus license". The cube contains modified Copernicus Climate Change Service information. Neither the European Commission nor ECMWF is responsible for any use of it. The README also says wave variables are missing, but the store holds the wave height read here. See the [ERA5 downloader](../sample-data/arco-era5-downloader).
 
 ## Sizes
 
@@ -195,3 +247,12 @@ Only `default` has been run and timed. The other two sizes use the same code, an
 | `ladder2` | the corn fields of all of Iowa | 2020 to 2024, the corn of each season |
 
 Only `default` has been run and timed on Serverless. The cube always covers all of Iowa, so `ladder1` grows the fields and not the cube. `ladder2` copies a gridMET file for each variable and year.
+
+### Notebook 03
+
+| `SIZE` | Box | Days |
+|---|---|---|
+| `default` | the Gulf of Mexico, 98 W to 80 W and 18 N to 31 N | 2024-09-24 to 2024-09-28 |
+| `ladder1` | the US coasts, 128 W to 64 W and 17 N to 50 N | the same days |
+
+Only `default` has been run and timed on Serverless. `ladder1` was run once on a local Spark: 1,111,059 positions of 2,719 ships, on a grid of 133 x 257 cells. Alaska is not in the AIS files.

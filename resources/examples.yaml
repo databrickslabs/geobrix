@@ -277,7 +277,7 @@ series:
     links: [writers/tile-series, api/tiles-functions, api/vectorx-functions, api/vizx-pmtiles, installation]
 
   - id: data-cubes
-    title: "Data cubes: University Lands wells in Winter Storm Uri, and Story County corn fields against gridMET"
+    title: "Data cubes: University Lands wells in Winter Storm Uri, Iowa corn fields against gridMET, ships in Hurricane Helene"
     path: examples/notebooks/data-cubes
     docs_page: notebooks/data-cubes
     type: notebook-series
@@ -292,7 +292,7 @@ series:
     tier: bronze
     tested_with: "0.6.1"
     screenshot: resources/images/diagrams/data-cubes/01-energy-assets-hrrr.png
-    links: [data-cubes, readers/zarr, api/zarr-functions, sample-data/hrrr-zarr-downloader, sample-data/csb-downloader, sample-data/gridmet-downloader, installation]
+    links: [data-cubes, readers/zarr, api/zarr-functions, sample-data/hrrr-zarr-downloader, sample-data/csb-downloader, sample-data/gridmet-downloader, sample-data/ais-downloader, sample-data/arco-era5-downloader, installation]
 
   - id: uc-functions
     title: "GeoBrix Unity Catalog SQL examples"

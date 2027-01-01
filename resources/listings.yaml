@@ -252,7 +252,7 @@ examples:
       - A SQL warehouse that you can use, for the last step of notebook 02. The taxi notebooks read the public trip files in `/databricks-datasets`.
     tags: [era5, weather, time-series, pmtiles, tile-tables, raster-tiles, vector-tiles, mvt, geojson, h3, taxi, map-slider, unity-catalog]
   data-cubes:
-    tagline: "Read weather cubes at wells, pipelines and corn fields, kept as SQL tables"
+    tagline: "Read weather cubes at wells, pipelines, corn fields and moving ships, kept as SQL tables"
     what:
       - >-
         A self-contained notebook that copies 192 hourly NOAA HRRR analyses of Winter Storm Uri over the Permian Basin
@@ -270,6 +270,10 @@ examples:
         reads a year of daily gridMET temperature and vapour pressure deficit from NetCDF into one managed Zarr store.
         It computes per-field zonal statistics for every day from April to October, and a SQL recipe counts each
         field's heat-stress days.
+      - >-
+        A third notebook takes five days of AIS positions of cargo ships and tankers in the Gulf of Mexico during Hurricane
+        Helene, 508,043 positions of 1,270 ships. It copies hourly ERA5 wind and wave height as one Zarr cube and reads it
+        at each position at its own time, linear in time and bilinear in space. A SQL query finds the ships that met seas over 6 m.
     reuse: needs adaptation
     reuse_note: Change the box, the hours, the county and the asset tables in the settings cells. Any cube GeoBrix reads works the same way.
     business_user: No. A data engineer or analyst runs the notebook.
@@ -279,7 +283,8 @@ examples:
       - A catalog you can write to. The notebook creates a schema and a Volume named `data` if they are missing, and writes two Unity Catalog tables and a cube.
       - Network access to the public `hrrrzarr` bucket on AWS, and to the ArcGIS services of the wells and the pipelines. The cube is 8.1 MB at the default size, and the two pyramids add 43.7 MB.
       - For the second notebook, network access to the USDA NASS and gridMET servers. It copies the 3.8 GB national field zip and two gridMET files of about 290 MB.
-    tags: [zarr, data-cube, hrrr, gridmet, weather, wells, pipelines, crop-fields, oil-and-gas, agriculture, time-series, sampling, zonal-stats, pyramid, unity-catalog]
+      - For the third notebook, network access to the NOAA AIS files on `noaaocm.blob.core.windows.net` and to the public `gcp-public-data-arco-era5` bucket. It reads about 42 million AIS reports, and the cube is 4.5 MB at the default size.
+    tags: [zarr, data-cube, hrrr, gridmet, weather, wells, pipelines, crop-fields, oil-and-gas, agriculture, time-series, sampling, zonal-stats, pyramid, unity-catalog, ais, era5, shipping, moving-points]
   bigdata-formats:
     tagline: "Take open GeoParquet to governed tables, fast spatial queries and map tiles"
     what:

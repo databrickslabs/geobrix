@@ -331,3 +331,50 @@ def test_the_cube_of_notebook_02_is_stamped_with_its_files_last():
         write
     )  # the stamp is the last step of the build
     assert "cube_stamp = table_stamp(cube_table)" in code
+
+
+NOTEBOOK_03 = CONFIG_NB.parent / "03_shipping_ais_era5.ipynb"
+
+
+@pytest.mark.parametrize(
+    "label, needs",
+    [
+        ("ais_day", ["url", "box", "VESSEL_TYPES", "THIN_MINUTES", "http_state(url)"]),
+        ("ais", ["day_stamps"]),
+        ("era5", ["BUCKET", "STORE", "VARIABLES", "start", "end", "box"]),
+        ("cube", ["era5_src", "tree_digest(cube_path)"]),
+        (
+            "exposure",
+            ["cube_stamp", "ais_src", "bilinear", "linear", "PT1H", "tag:helene"],
+        ),
+        ("vessel_hours", ["exposure_stamp"]),
+    ],
+)
+def test_each_stamp_of_notebook_03_names_its_inputs(label, needs):
+    """The same pin for the shipping notebook: a stamp that drops an input keeps a stale cut, table or ship-hour row."""
+    inputs = _stamp_inputs(NOTEBOOK_03)
+    assert label in inputs, f"notebook 03 has no stamp({label!r}, ...)"
+    args = {
+        a.lstrip("*").strip("'\"") for a in inputs[label].split(" | ")
+    }  # each argument whole, not a substring
+    for need in needs:
+        assert (
+            need in args
+        ), f"stamp({label!r}) no longer includes {need}: {sorted(args)}"
+
+
+def test_each_step_of_notebook_03_is_gated_on_its_stamp():
+    """Each kept step of notebook 03 goes through a helper of config_nb, keyed on the stamp above it, and the cube table
+    is stamped last, after the register and the tag."""
+    code = _code_of(NOTEBOOK_03)
+    assert "stamped_dir(day_dir, day_stamp, copy_day)" in code  # each AIS day
+    assert "stamped_dir(cube_path, era5_src, copy_cut)" in code  # the ERA5 cut
+    assert "table_stamp(cube_table) != cube_stamp" in code
+    write = "set_table_stamp(cube_table, cube_stamp)"
+    assert code.index("gbx_zarr_register(") < code.index(write)
+    assert code.index("gbx_zarr_tag(") < code.index(write)
+    assert "persist(exposure_table, sample_positions, exposure_stamp" in code
+    assert (
+        'persist(vessel_hours_table, ship_hours, stamp("vessel_hours", exposure_stamp)'
+        in code
+    )

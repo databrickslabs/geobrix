@@ -8,6 +8,7 @@ Example notebooks that use **Zarr as the lens on a data cube**: a weather grid w
 |---|---|
 | [`01_energy_assets_hrrr`](01_energy_assets_hrrr.ipynb) | University Lands wells and pipelines in Winter Storm Uri. It stages 192 hourly NOAA HRRR analyses over a box on the Permian Basin as one Zarr cube. It registers and tags the cube. It then samples the cube for every hour at 28,753 University Lands wells with the bilinear method, and along 1,475 pipeline segments. It reads one archive hour in place and checks it against the cube at every well. Two warehouse recipes run in SQL on the two tables. A native pyramid and a web map pyramid of the cube are each drawn on a map. |
 | [`02_crop_fields_gridmet`](02_crop_fields_gridmet.ipynb) | Corn fields against a season of daily weather. It takes the 2024 corn fields of Story County, Iowa, from the USDA Crop Sequence Boundaries. It reads gridMET daily maximum temperature and vapour pressure deficit for 2024 from NetCDF and writes them as one managed Zarr store over Iowa. It computes the mean, the maximum and the coverage of each field for every day from April to October. A SQL recipe counts the heat-stress days of each field. It builds a native pyramid of the season's temperature, and draws July on a map. |
+| [`03_shipping_ais_era5`](03_shipping_ais_era5.ipynb) | Cargo ships and tankers in Hurricane Helene. It copies five days of AIS ship positions over the Gulf of Mexico, 508,043 positions of 1,270 ships. It copies hourly ERA5 wind and wave height for the same box and days as one Zarr cube, then registers and tags it. It reads the cube at each position and its own time, linear in time and bilinear in space. A SQL query asks which ships met seas over 6 m: none did, and the highest was 4.91 m. |
 
 `config_nb` holds the install, the Unity Catalog location and the function registration. It also holds the helpers that keep a step when its input is the same and build it again when it changed. Each notebook runs it with `%run ./config_nb`. You do not run it on its own.
 
@@ -22,6 +23,10 @@ Example notebooks that use **Zarr as the lens on a data cube**: a weather grid w
 > - **Fields.** `CsbDownloader` copies the national Crop Sequence Boundaries zip, 2018-2025 revision 23, and clips it to Iowa. The USDA National Agricultural Statistics Service developed the boundaries with the USDA Economic Research Service. Its [metadata](https://www.nass.usda.gov/research-and-science/crop-sequence-boundaries/metadata-crop-sequence-boundaries-2025) states that they "are provided to the public as is and are considered public domain and free to redistribute". NASS "does not warrant any conclusions drawn from these data". The boundaries are fields estimated from the Cropland Data Layer, not ownership lines.
 > - **Weather.** `GridmetDownloader` copies one NetCDF file a variable and year from the Climatology Lab's gridMET. Its page states: "To the extent possible under law, John Abatzoglou has waived all copyright and related or neighboring rights to gridMET." It carries the CC0 mark. Cite Abatzoglou, J. T. (2013), Int. J. Climatol., 33: 121-131.
 >
+> **Data, notebook 03: AIS from MarineCadastre.gov and ERA5 through ARCO-ERA5.**
+> - **Ship positions.** `AisDownloader` copies the daily AIS files that NOAA and the Bureau of Ocean Energy Management publish on MarineCadastre.gov. All five days come from one host, `noaaocm.blob.core.windows.net`. The [NOAA InPort record](https://www.fisheries.noaa.gov/inport/item/73064) gives Access Constraints "None" and Use Constraints "For coastal and ocean planning". It states no licence text. The reports come from the US Coast Guard's receivers on land and are cut to the US Exclusive Economic Zone. The files are cut and thinned, so they are modified data.
+> - **Weather.** `ArcoEra5Downloader` copies a box and a range of hours of Google's ARCO-ERA5, a Zarr copy of ERA5. ECMWF produces ERA5 for the Copernicus Climate Change Service. The [Climate Data Store](https://cds.climate.copernicus.eu/datasets/reanalysis-era5-single-levels) gives its licence as CC BY 4.0, DOI 10.24381/cds.adbb2d47. The cube contains modified Copernicus Climate Change Service information. Neither the European Commission nor ECMWF is responsible for any use of it. The ARCO-ERA5 README says wave variables are missing, but the store holds the wave height this notebook reads.
+>
 > The notebooks need no login and no sample data.
 
 <!-- BEGIN GENERATED what-this-shows -->
@@ -29,15 +34,15 @@ Example notebooks that use **Zarr as the lens on a data cube**: a weather grid w
 
 ### Capabilities
 
+- [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](https://databrickslabs.github.io/geobrix/docs/api/stac): 9 Python helpers.
 - [Zarr data cubes: read, write, version and maintain Zarr stores](https://databrickslabs.github.io/geobrix/docs/readers/zarr): 8 Python helpers.
-- [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](https://databrickslabs.github.io/geobrix/docs/api/stac): 6 Python helpers.
 - [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](https://databrickslabs.github.io/geobrix/docs/api/vizx): 2 Python helpers.
 - [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers): 1 format.
 - [Read and write vector file formats: Shapefile, GeoPackage, File GDB and GeoJSON](https://databrickslabs.github.io/geobrix/docs/readers/vector): 1 format.
 
 ### Functions called
 
-Python helpers: `sample.CsbDownloader`, `sample.EiaPipelinesDownloader`, `sample.GridmetDownloader`, `sample.HrrrZarrDownloader`, `sample.HrrrZarrDownloader.hour_path`, `sample.WellsDownloader`, `vizx.plot_interactive`, `vizx.zarr_cube_layer`, `zarr.gbx_zarr_pyramid`, `zarr.gbx_zarr_read`, `zarr.gbx_zarr_register`, `zarr.gbx_zarr_sample`, `zarr.gbx_zarr_sample_lines`, `zarr.gbx_zarr_tag`, `zarr.gbx_zarr_write`, `zarr.gbx_zarr_zonal_stats`.
+Python helpers: `sample.AisDownloader`, `sample.AisDownloader.file_name`, `sample.ArcoEra5Downloader`, `sample.CsbDownloader`, `sample.EiaPipelinesDownloader`, `sample.GridmetDownloader`, `sample.HrrrZarrDownloader`, `sample.HrrrZarrDownloader.hour_path`, `sample.WellsDownloader`, `vizx.plot_interactive`, `vizx.zarr_cube_layer`, `zarr.gbx_zarr_pyramid`, `zarr.gbx_zarr_read`, `zarr.gbx_zarr_register`, `zarr.gbx_zarr_sample`, `zarr.gbx_zarr_sample_lines`, `zarr.gbx_zarr_tag`, `zarr.gbx_zarr_write`, `zarr.gbx_zarr_zonal_stats`.
 
 ### Formats
 
@@ -81,6 +86,15 @@ Only `default` has been run and timed. The other two sizes use the same code, an
 
 Only `default` has been run and timed on Serverless. The cube always covers all of Iowa, so `ladder1` grows the fields and not the cube. `ladder2` copies a gridMET file for each variable and year.
 
+### Notebook 03
+
+| `SIZE` | Box | Days |
+|---|---|---|
+| `default` | the Gulf of Mexico, 98 W to 80 W and 18 N to 31 N | 2024-09-24 to 2024-09-28 |
+| `ladder1` | the US coasts, 128 W to 64 W and 17 N to 50 N | the same days |
+
+Only `default` has been run and timed on Serverless. `ladder1` was run once on a local Spark: 1,111,059 positions of 2,719 ships, on a grid of 133 x 257 cells. Alaska is not in the AIS files.
+
 ## What it writes
 
 Names are for `default`. Another size adds `_<size>` to the table names and to the folder.
@@ -104,3 +118,11 @@ The clip is shared by the sizes. The gridMET files and the cube are named by the
 - A managed Zarr store `<catalog>.<schema>.gridmet_2024`, with `tmmx` and `vpd` for each day over Iowa, tagged `crops`. Its files are under `<Volume>/data-cubes/crops/cubes/`.
 - A field-day table `<catalog>.<schema>.crop_field_days` with one row for each field and day from April to October. It holds `cells`, the mean, maximum and coverage of `tmmx` and `vpd`, and `cube_version`. It is clustered by `field_id` and `day`.
 - A native pyramid of `tmmx` for the season at `<Volume>/data-cubes/crops/pyramids/tmmx_native.zarr`.
+
+### Notebook 03
+
+- The AIS positions of each day at `<Volume>/data-cubes/helene/ais/<day>/`, one Parquet file a day.
+- A cube `<Volume>/data-cubes/helene/cubes/helene_era5.zarr`: `u10`, `v10` and `swh` for each hour, as `time`, `latitude` and `longitude`.
+- A registered table `<catalog>.<schema>.helene_era5_cube`, tagged `helene`.
+- A position table `<catalog>.<schema>.ais_exposure` with one row for each position. It keeps the AIS columns, such as `MMSI`, `BaseDateTime`, `LAT`, `LON` and `SOG`. It adds `u10`, `v10`, `swh`, `wind_speed` and `cube_version`. It is clustered by `MMSI` and `BaseDateTime`.
+- A ship-hour table `<catalog>.<schema>.ais_vessel_hours` with one row for each ship and hour. It holds the highest wave height and wind, the mean speed over ground and the position. It is clustered by `MMSI` and `hour`.

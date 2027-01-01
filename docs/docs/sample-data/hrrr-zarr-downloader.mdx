@@ -73,7 +73,7 @@ Returns the path `<out_dir>/<name>`.
 - A rerun reads no hour that the cube holds. Ask for a longer range and it appends the new hours after the last one. Hours before the cube's first hour are refused.
 - A cube is reused only for the same box and variables. A different box or variable set raises with a `Fix:`. Any other folder of that name is refused and left alone.
 - An hour the archive lacks stops the run with the hour named. The hours already written stay, and a rerun starts after them.
-- The archive stores float16 until 2024-06-01 and float32 after. A range that spans the change is stored as float32, which loses nothing, and the helper prints one line to say so.
+- The archive stores float16 until 2024-06-01 and float32 after. A range that spans the change is stored as float32, which loses nothing, and the helper prints one line to say so. It reads the type at each end of the range from the last hour the archive holds, so a gap at the end does not stop the run before it writes.
 - A float16 cube refuses float32 hours, with a `Fix:`. A cube cannot change type in place, so pass another name.
 - Run one writer for each name at a time.
 

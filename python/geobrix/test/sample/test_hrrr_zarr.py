@@ -427,6 +427,71 @@ def test_an_hour_the_archive_lacks_stops_the_run_and_a_rerun_resumes(
     assert xr.open_zarr(out, consolidated=False).sizes["time"] == 4
 
 
+def test_a_missing_last_hour_still_writes_the_hours_before_it(
+    tmp_path, spark, monkeypatch
+):
+    """The type probe does not read the last hour first: a gap at the end must not stop the run before a write."""
+    monkeypatch.setattr(mod, "_BATCH_HOURS", 1)
+
+    def tail_gone(path, t):
+        if t.hour == 3:
+            raise FileNotFoundError(path)
+        return _hour(path, t)
+
+    d = HrrrZarrDownloader(variables=(("2m_above_ground", "TMP"),), _open=tail_gone)
+    kw = dict(
+        start=dt.datetime(2021, 2, 13, 0), end=dt.datetime(2021, 2, 13, 3), spark=spark
+    )
+    with pytest.raises(ValueError, match="2021-02-13T03.*not in the archive.*Fix:"):
+        d.download(str(tmp_path), **kw)
+    cube = xr.open_zarr(str(tmp_path / "hrrr_cube.zarr"), consolidated=False)
+    assert cube.sizes["time"] == 3  # hours 0, 1 and 2 stay
+
+
+def test_the_probe_falls_back_to_the_last_hour_that_is_there(tmp_path, spark, capsys):
+    """Hours 2 and 3 are missing, and the type changes at hour 1: the probe still finds float32 at hour 1."""
+
+    def tail_gone(path, t):
+        if t.hour >= 2:
+            raise FileNotFoundError(path)
+        return _mixed(path, t)
+
+    d = HrrrZarrDownloader(variables=(("2m_above_ground", "TMP"),), _open=tail_gone)
+    with pytest.raises(ValueError, match="2021-02-13T02.*not in the archive.*Fix:"):
+        d.download(
+            str(tmp_path),
+            start=dt.datetime(2021, 2, 13, 0),
+            end=dt.datetime(2021, 2, 13, 5),
+            spark=spark,
+        )
+    out = str(tmp_path / "hrrr_cube.zarr")
+    assert (
+        zarr.open_group(out, mode="r")["TMP"].dtype == np.float32
+    )  # widened over hours 0 and 1
+    assert xr.open_zarr(out, consolidated=False).sizes["time"] == 2
+    assert capsys.readouterr().out.count("changes type inside this range") == 1
+
+
+def test_no_hour_after_the_first_is_there_so_the_first_hour_sets_the_type(
+    tmp_path, spark
+):
+    def first_only(path, t):
+        if t.hour >= 1:
+            raise FileNotFoundError(path)
+        return _hour(path, t)
+
+    d = HrrrZarrDownloader(variables=(("2m_above_ground", "TMP"),), _open=first_only)
+    with pytest.raises(ValueError, match="2021-02-13T01.*not in the archive.*Fix:"):
+        d.download(
+            str(tmp_path),
+            start=dt.datetime(2021, 2, 13, 0),
+            end=dt.datetime(2021, 2, 13, 3),
+            spark=spark,
+        )
+    cube = xr.open_zarr(str(tmp_path / "hrrr_cube.zarr"), consolidated=False)
+    assert cube.sizes["time"] == 1 and cube["TMP"].dtype == np.float16
+
+
 def test_a_first_hour_the_archive_lacks_is_refused_with_a_fix(tmp_path, spark):
     def gone(path, t):
         raise FileNotFoundError(path)
@@ -499,6 +564,57 @@ def test_a_north_up_cube_takes_more_hours_from_the_same_ascending_source(
     cube = xr.open_zarr(out, consolidated=False)
     assert cube.sizes["time"] == 4 and cube.y.values[0] > cube.y.values[-1]
     assert cube["TMP"].isel(time=3, x=0).values[[0, -1]].tolist() == [0.0, NY - 1.0]
+
+
+def _south_up_cube(tmp_path, spark, hours):
+    """A cube as an earlier version wrote it: ``y`` rising (south first), each cell coded by its row from the south."""
+    from databricks.labs.gbx.zarr import gbx_zarr_write
+
+    open_ = _coded(True)
+    d = HrrrZarrDownloader(variables=(("2m_above_ground", "TMP"),), _open=open_)
+    src = open_("s3://b/TMP", hours[0])
+    y, x = src["projection_y_coordinate"].values, src["projection_x_coordinate"].values
+    assert y[0] < y[-1]
+    stacks = {"TMP": np.stack([open_("s3://b/TMP", t)["TMP"].values for t in hours])}
+    ds = d._dataset_of(hours, stacks, {"TMP": {"units": "K"}}, (y, x), with_ref=True)
+    out = str(tmp_path / "hrrr_cube.zarr")
+    gbx_zarr_write(
+        ds, out, transactional=False, mode="create", chunks="balanced", spark=spark
+    )
+    return out
+
+
+@pytest.mark.parametrize("ascending", [True, False])
+def test_appending_onto_an_old_south_up_cube_keeps_its_order_and_values(
+    tmp_path, spark, ascending
+):
+    held = [dt.datetime(2021, 2, 13, 0), dt.datetime(2021, 2, 13, 1)]
+    out = _south_up_cube(tmp_path, spark, held)
+    before = xr.open_zarr(out, consolidated=False)
+    y0, v0 = before.y.values.copy(), before["TMP"].values.copy()
+    assert y0[0] < y0[-1]  # the fixture is south-up, as an older version wrote it
+
+    d = HrrrZarrDownloader(
+        variables=(("2m_above_ground", "TMP"),), _open=_coded(ascending)
+    )  # the source may list its rows either way; the cube follows its own order
+    again = d.download(
+        str(tmp_path),
+        start=dt.datetime(2021, 2, 13, 0),
+        end=dt.datetime(2021, 2, 13, 3),
+        spark=spark,
+    )
+    assert again == out
+    cube = xr.open_zarr(out, consolidated=False)
+    assert cube.sizes["time"] == 4
+    assert np.array_equal(cube.y.values, y0)  # still south first: no flip, no new grid
+    assert np.array_equal(
+        cube["TMP"].isel(time=[0, 1]).values, v0
+    )  # the held hours are untouched
+    # the appended hours sit on the same rows as the held ones: the southern row carries NY-1, the northern 0
+    for i in (2, 3):
+        col = cube["TMP"].isel(time=i, x=0).values
+        assert col[[0, -1]].tolist() == [NY - 1.0, 0.0]
+        assert np.array_equal(col, v0[0, :, 0])
 
 
 def test_the_first_write_holds_the_mapping_and_the_crs(tmp_path, spark, monkeypatch):

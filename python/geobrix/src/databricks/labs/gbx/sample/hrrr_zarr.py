@@ -62,6 +62,8 @@ _BATCH_COPIES = 3
 _READ_THREADS = 8
 #: One progress line per this many hours read.
 _PROGRESS_HOURS = 24
+#: How many hours back from the end of a range the type probe looks for one the archive holds.
+_PROBE_BACK = 48
 
 _SRC_Y, _SRC_X = "projection_y_coordinate", "projection_x_coordinate"
 _INSTALL_FIX = "Fix: install the env6 wheel with its [zarr] extra (DBR 19 or Serverless environment 6; see Installation)."
@@ -210,14 +212,30 @@ class HrrrZarrDownloader:
         )
         return out
 
+    def _probe_last(self, todo, first: dict) -> dict:
+        """The types at the end of the range: the last hour the archive holds, or ``first`` when it holds none.
+
+        A missing hour at the end must not stop the run before a write (the hours before it are still good), so the
+        probe walks back from the last hour, at most ``_PROBE_BACK`` hours, and falls back to the first hour's types.
+        """
+        for t in reversed(todo[1:][-_PROBE_BACK:]):
+            try:
+                return self._probe_dtypes(t)
+            except (
+                ValueError
+            ):  # the archive lacks the hour: its own refusal comes when that hour is read
+                continue
+        return first
+
     def _cube_dtypes(self, cube, todo) -> dict:
         """The type each variable is stored as: the widest of the range's first and last hour, or the cube's own.
 
         The archive is float16 until 2024-06-01 and float32 after, so the two ends of a range may differ. Widening
         loses nothing. A cube is never narrowed or widened in place, so float32 hours for a float16 cube are refused.
+        The last hour is the last the archive holds (see ``_probe_last``), so a gap at the end does not stop the run.
         """
         first = self._probe_dtypes(todo[0])
-        last = self._probe_dtypes(todo[-1]) if len(todo) > 1 else first
+        last = self._probe_last(todo, first)
         out, widened = {}, []
         for var in first:
             wide = np.promote_types(first[var], last[var])

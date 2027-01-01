@@ -567,6 +567,183 @@ def download(
     return outpath
 
 
+RANGE_PARTS = 8  # concurrent range requests: one stream of the CSB server gave 22 MB/s on Serverless, eight 103 MB/s
+RANGE_PART_BYTES = (
+    256 * 1024 * 1024
+)  # each range; a file no larger than one is one plain download
+_RANGE_TRIES = 3  # attempts of one range when the connection drops
+
+
+class _RangesIgnored(Exception):
+    """The server answered a range request with the whole file (200): ranges cannot be used."""
+
+
+@_redacted_errors
+def download_ranges(
+    url: str,
+    outpath: str,
+    allowed_hosts: Union[None, str, Iterable[str]] = None,
+    timeout: float = 100,
+    expected_size: Optional[int] = None,
+    expected_etag: Optional[str] = None,
+    max_bytes: Optional[int] = None,
+    parts: int = RANGE_PARTS,
+    part_bytes: int = RANGE_PART_BYTES,
+) -> str:
+    """``download`` for a large file, fetched as byte ranges of ``part_bytes`` on ``parts`` threads, under the same
+    checks (every request goes through the allow list and the redirect checks).
+
+    It needs the size (``expected_size``, from a probe). Without one, or for a file of one range or less, it is one
+    ``download``, and so is a server that answers a range with the whole file (200). Each range is streamed to a
+    part file on the local disk (a Volume takes no writes at an offset), then the parts are written to ``outpath`` in
+    order, so ``outpath`` is written from its first byte to its last, once. A range whose ``Content-Range`` or byte
+    count differs, or parts whose ``ETag`` or ``Last-Modified`` differ (the file changed while it came down), raise
+    ``OSError`` and leave no ``outpath``. A dropped connection is retried, at most ``_RANGE_TRIES`` times a range.
+    ``expected_etag`` is checked as ``download`` checks it. since: 0.6.2
+    """
+    import shutil
+    from concurrent.futures import ThreadPoolExecutor
+
+    from databricks.labs.gbx.pyrx.core.local_temp import new_local_temp_dir
+
+    size = expected_size
+    if size is None or size <= part_bytes:
+        return download(
+            url,
+            outpath,
+            allowed_hosts,
+            timeout,
+            expected_size,
+            expected_etag,
+            max_bytes,
+        )
+    if max_bytes is not None and size > max_bytes:
+        raise OSError(
+            f"{url!r}: the file is {size} bytes, over the {max_bytes}-byte limit. "
+            "Fix: raise max_bytes, or use a smaller source."
+        )
+    _target(url, allowed_hosts)  # refused before any request
+    spans = [(s, min(s + part_bytes, size) - 1) for s in range(0, size, part_bytes)]
+    local = new_local_temp_dir("gbx_ranges_")
+
+    def fetch(i):
+        s, e = spans[i]
+        return _fetch_range(
+            url,
+            allowed_hosts,
+            timeout,
+            s,
+            e,
+            size,
+            os.path.join(local, f"part-{i:06d}"),
+        )
+
+    try:
+        try:
+            with ThreadPoolExecutor(max(1, min(parts, len(spans)))) as pool:
+                seen = list(pool.map(fetch, range(len(spans))))
+        except _RangesIgnored:
+            return download(
+                url,
+                outpath,
+                allowed_hosts,
+                timeout,
+                expected_size,
+                expected_etag,
+                max_bytes,
+            )
+        _check_parts(url, seen, expected_etag, size)
+        _join_parts(local, len(spans), outpath)
+    finally:
+        shutil.rmtree(local, ignore_errors=True)
+    return outpath
+
+
+def _fetch_range(url, allowed_hosts, timeout, s, e, size, path):
+    """Stream bytes ``s``..``e`` of ``url`` (a file of ``size`` bytes) to ``path``; ``(ETag, Last-Modified)`` of the
+    answer. A 200 raises ``_RangesIgnored``; a wrong ``Content-Range`` or byte count raises ``OSError``; a dropped
+    connection is tried again, ``_RANGE_TRIES`` times in all."""
+    import requests
+
+    for attempt in range(_RANGE_TRIES):
+        session = _session()
+        try:
+            resp, _ = _follow(
+                session,
+                url,
+                allowed_hosts,
+                timeout,
+                headers={"Range": f"bytes={s}-{e}"},
+            )
+            with resp:
+                if resp.status_code == 200:
+                    raise _RangesIgnored()
+                resp.raise_for_status()
+                want = f"bytes {s}-{e}/{size}"
+                got = resp.headers.get("Content-Range")
+                if resp.status_code != 206 or got != want:
+                    raise OSError(
+                        f"{url!r}: asked for {want}, the server sent {resp.status_code} {got!r}. "
+                        "Fix: the file changed or the server does not serve ranges; run the download again."
+                    )
+                written = 0
+                with open(path, "wb") as fh:
+                    for chunk in resp.iter_content(1024 * 1024):
+                        written += len(chunk)
+                        fh.write(chunk)
+                if written != e - s + 1:
+                    raise OSError(
+                        f"{url!r}: {want} arrived as {written} bytes. "
+                        "Fix: the transfer was cut short; run the download again."
+                    )
+                return resp.headers.get("ETag"), resp.headers.get("Last-Modified")
+        except (requests.exceptions.ConnectionError, requests.exceptions.ChunkedEncodingError,
+                requests.exceptions.Timeout):  # fmt: skip
+            if attempt == _RANGE_TRIES - 1:
+                raise
+        finally:
+            session.close()
+
+
+def _check_parts(url, seen, expected_etag, size):
+    """Refuse parts of two versions of the file (their ``(ETag, Last-Modified)`` differ); warn when the ETag is not
+    the one the probe saw."""
+    if len({(_norm_etag(t), m) for t, m in seen}) > 1:
+        raise OSError(
+            f"{url!r}: the file changed while it was downloaded (its parts came from different versions). "
+            "Fix: run the download again."
+        )
+    got = seen[0][0]
+    if (
+        expected_etag is not None
+        and got is not None
+        and not etags_match(got, expected_etag)
+    ):
+        warnings.warn(
+            f"{redact_urls(url)!r}: the ETag is {got!r}, the probe saw {expected_etag!r}; the size "
+            f"({size} bytes) matches, so the file is kept.",
+            stacklevel=3,
+        )
+
+
+def _join_parts(local, n, outpath):
+    """Write the ``n`` part files of ``local`` to ``outpath`` in order, each removed once copied; no ``outpath`` is
+    left on an error."""
+    import shutil
+
+    try:
+        with open(outpath, "wb") as out:
+            for i in range(n):
+                part = os.path.join(local, f"part-{i:06d}")
+                with open(part, "rb") as fh:
+                    shutil.copyfileobj(fh, out, 16 * 1024 * 1024)
+                os.remove(part)  # the local disk holds the rest of the parts only
+    except BaseException:
+        if os.path.exists(outpath):
+            os.remove(outpath)
+        raise
+
+
 @dataclass(frozen=True)
 class RangeProbe:
     """What a one-byte ranged GET learned about an href: whether the server honors ``Range`` (206), the full size of the

@@ -884,3 +884,185 @@ def test_cached_copy_is_redownloaded_when_the_etag_differs(stream_server, tmp_pa
     state.wait_served(2)
     assert state.sent == 1000
     assert open(path + ".etag").read() == '"v2"'
+
+
+# --- download_ranges: one large file as byte ranges on threads ---------------------------------------------------
+
+
+def _range_server(monkeypatch, body, *, honor=True, last_modified=None, short=None):
+    """A local server of ``body`` at ``/f.zip`` that honors ``Range`` (206) unless ``honor`` is False (200, whole).
+
+    ``last_modified(start)`` gives the Last-Modified of the part that starts at ``start``; ``short`` is a start whose
+    part is sent one byte short. Returns (url, ranges asked for, stop)."""
+    asked = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            rng = self.headers.get("Range")
+            asked.append(rng)
+            lm = (
+                last_modified(0 if rng is None else int(rng[6:].split("-")[0]))
+                if last_modified
+                else None
+            )
+            if rng is None or not honor:
+                part, status, extra = body, 200, {}
+            else:
+                s, e = (int(v) for v in rng[6:].split("-"))
+                e = min(e, len(body) - 1)
+                part, status = body[s : e + 1], 206
+                extra = {"Content-Range": f"bytes {s}-{e}/{len(body)}"}
+                if short == s:
+                    part = part[:-1]
+            self.send_response(status)
+            for k, v in extra.items():
+                self.send_header(k, v)
+            if lm:
+                self.send_header("Last-Modified", lm)
+            self.send_header("Content-Length", str(len(part)))
+            self.end_headers()
+            self.wfile.write(part)
+
+        def log_message(self, *args):
+            pass
+
+    for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(var, raising=False)
+        monkeypatch.delenv(var.lower(), raising=False)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    local = ("127.0.0.1", srv.server_address[1])
+    _network(
+        monkeypatch,
+        {"public.test": ["93.184.216.34"]},
+        {"public.test": local, "93.184.216.34": local},
+    )
+
+    def stop():
+        srv.shutdown()
+        srv.server_close()
+
+    return f"http://public.test:{local[1]}/f.zip", asked, stop
+
+
+_BODY = bytes(range(256)) * 41 + b"tail"  # 10,500 bytes
+
+
+def test_download_ranges_fetches_the_parts_on_threads_and_joins_them(
+    monkeypatch, tmp_path
+):
+    url, asked, stop = _range_server(monkeypatch, _BODY)
+    out = str(tmp_path / "f.zip")
+    try:
+        _http.download_ranges(
+            url,
+            out,
+            allowed_hosts=[".public.test"],
+            expected_size=len(_BODY),
+            part_bytes=1000,
+            parts=4,
+        )
+    finally:
+        stop()
+    assert open(out, "rb").read() == _BODY
+    assert sorted(asked, key=lambda r: int(r[6:].split("-")[0])) == [
+        f"bytes={s}-{min(s + 999, len(_BODY) - 1)}" for s in range(0, len(_BODY), 1000)
+    ]  # 11 ranges, the last one short
+
+
+def test_download_ranges_with_no_size_is_one_plain_download(monkeypatch, tmp_path):
+    url, asked, stop = _range_server(monkeypatch, _BODY)
+    out = str(tmp_path / "f.zip")
+    try:
+        _http.download_ranges(url, out, allowed_hosts=[".public.test"], part_bytes=1000)
+    finally:
+        stop()
+    assert open(out, "rb").read() == _BODY and asked == [None]
+
+
+def test_download_ranges_falls_back_to_one_stream_when_the_server_ignores_range(
+    monkeypatch, tmp_path
+):
+    url, asked, stop = _range_server(monkeypatch, _BODY, honor=False)
+    out = str(tmp_path / "f.zip")
+    try:
+        _http.download_ranges(
+            url,
+            out,
+            allowed_hosts=[".public.test"],
+            expected_size=len(_BODY),
+            part_bytes=1000,
+            parts=4,
+        )
+    finally:
+        stop()
+    assert (
+        open(out, "rb").read() == _BODY and asked[-1] is None
+    )  # the last request is the plain download
+
+
+def test_download_ranges_refuses_parts_of_two_versions_of_the_file(
+    monkeypatch, tmp_path
+):
+    def last_modified(start):
+        return (
+            "Mon, 05 Oct 2026 16:31:44 GMT"
+            if start < 5000
+            else "Tue, 06 Oct 2026 09:00:00 GMT"
+        )
+
+    url, _, stop = _range_server(monkeypatch, _BODY, last_modified=last_modified)
+    out = str(tmp_path / "f.zip")
+    try:
+        with pytest.raises(OSError, match="changed while it was downloaded"):
+            _http.download_ranges(
+                url,
+                out,
+                allowed_hosts=[".public.test"],
+                expected_size=len(_BODY),
+                part_bytes=1000,
+            )
+    finally:
+        stop()
+    assert not os.path.exists(out)
+
+
+def test_download_ranges_refuses_a_short_part(monkeypatch, tmp_path):
+    url, _, stop = _range_server(monkeypatch, _BODY, short=3000)
+    out = str(tmp_path / "f.zip")
+    try:
+        with pytest.raises(OSError, match="bytes 3000-3999"):
+            _http.download_ranges(
+                url,
+                out,
+                allowed_hosts=[".public.test"],
+                expected_size=len(_BODY),
+                part_bytes=1000,
+            )
+    finally:
+        stop()
+    assert not os.path.exists(out)
+
+
+def test_download_ranges_refuses_a_size_over_the_limit_before_any_request(
+    monkeypatch, tmp_path
+):
+    url, asked, stop = _range_server(monkeypatch, _BODY)
+    try:
+        with pytest.raises(OSError, match="limit"):
+            _http.download_ranges(url, str(tmp_path / "f.zip"), allowed_hosts=[".public.test"],
+                                  expected_size=len(_BODY), max_bytes=100, part_bytes=1000)  # fmt: skip
+    finally:
+        stop()
+    assert asked == []
+
+
+def test_download_ranges_applies_the_allow_list(monkeypatch, tmp_path):
+    url, asked, stop = _range_server(monkeypatch, _BODY)
+    try:
+        with pytest.raises(_http.RefusedHref):
+            _http.download_ranges(url, str(tmp_path / "f.zip"), allowed_hosts=["other.test"],
+                                  expected_size=len(_BODY), part_bytes=1000)  # fmt: skip
+    finally:
+        stop()
+    assert asked == []

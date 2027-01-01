@@ -1,10 +1,12 @@
 """USDA NASS Crop Sequence Boundaries (CSB) 2018-2025: field polys with a CDL crop code per year, clipped to a state.
 
 The national file is one zip of a FileGDB (layer ``national1825``, Albers = EPSG:5070). Its main table is deflated,
-so range reads do not help. The zip is copied once to ``<out_dir>/_source`` (kept while its size and the server's
-Last-Modified match: the server sends no ETag). Each clip copies it to the driver's local disk, extracts it there,
-clips one state in a single streaming pass with an OGR attribute filter, publishes ``<out_dir>/csb_<state>.gpkg``
-and removes the local tree. It runs on the driver only: a Spark worker has about 1 GB of local disk.
+so the clip cannot read a part of the zip in place. The zip is copied once to ``<out_dir>/_source`` (kept while its
+size and the server's Last-Modified match), as byte ranges on threads (``_http.download_ranges``: one stream of the
+server is about 22 MB/s on Serverless). Each clip copies it to the driver's local disk, extracts it there, clips one
+state in a single streaming pass (the state's box through the spatial index, with an OGR attribute filter),
+publishes ``<out_dir>/csb_<state>.gpkg`` and removes the local tree. It runs on the driver only: a Spark worker has
+about 1 GB of local disk.
 """
 
 import os
@@ -39,6 +41,7 @@ FIELDS = (
     "INSIDE_X",
     "INSIDE_Y",
 )
+BBOX_PAD_M = 50_000  # metres around the state's interior points; a poly that reaches further is found by a full pass
 _ALLOWED_HOSTS = ("www.nass.usda.gov",)
 MAX_ZIP_BYTES = (
     6 * 1024**3
@@ -46,15 +49,71 @@ MAX_ZIP_BYTES = (
 _SOURCE = "_source"
 
 
+def _state_box(pyogrio, src: str, layer: str, state_fips: str, fields):
+    """``(count, bbox)`` of the state's polys from their ``INSIDE_X``/``INSIDE_Y`` interior points, read without the
+    geometries, the bbox padded by ``BBOX_PAD_M``; None when the layer has no interior points or the state no polys.
+    """
+    if not {"INSIDE_X", "INSIDE_Y"} <= set(fields):
+        return None
+    meta, _, _, data = pyogrio.raw.read(
+        src,
+        layer=layer,
+        where=f"STATEFIPS = '{state_fips}'",
+        columns=[
+            "INSIDE_X",
+            "INSIDE_Y",
+            "STATEFIPS",
+        ],  # a FileGDB filters on no field it was told to skip
+        read_geometry=False,
+    )
+    by_name = dict(
+        zip(meta["fields"], data)
+    )  # in the layer's field order, not the order asked for
+    xs, ys = by_name["INSIDE_X"], by_name["INSIDE_Y"]
+    if len(xs) == 0:
+        return None
+    p = BBOX_PAD_M
+    return len(xs), (
+        float(xs.min()) - p,
+        float(ys.min()) - p,
+        float(xs.max()) + p,
+        float(ys.max()) + p,
+    )
+
+
 def clip_gdb_to_state(
     src: str, layer: str, state_fips: str, dest_gpkg: str, batch_size: int = 100000
 ) -> int:
     """Copy the features of ``state_fips`` from ``src`` (any OGR dataset with the CSB fields) to a local GeoPackage
-    in one streaming pass; return the feature count."""
+    in one streaming pass; return the feature count.
+
+    The national layer holds about 16 million polys and an attribute filter alone reads every one of them. When the
+    layer has the interior points ``INSIDE_X``/``INSIDE_Y``, they are read first without the geometries, and the pass
+    reads only the state's box (padded by ``BBOX_PAD_M``) through the spatial index. A poly the box missed makes the
+    counts differ, and the clip is then made again with no box, so the box never drops a poly.
+    """
     pyogrio = _gdal_policy.pyogrio()  # the driver policy is active first
 
     info = pyogrio.read_info(src, layer=layer)
     cols = [c for c in FIELDS if c in list(info["fields"])]
+    box = _state_box(pyogrio, src, layer, state_fips, info["fields"])
+    if box is not None:
+        n = _clip_pass(
+            pyogrio, src, layer, state_fips, dest_gpkg, cols, batch_size, box[1]
+        )
+        if n == box[0]:
+            return n
+        if os.path.exists(dest_gpkg):  # a poly lies outside the box: read everything
+            os.remove(dest_gpkg)
+    return _clip_pass(
+        pyogrio, src, layer, state_fips, dest_gpkg, cols, batch_size, None
+    )
+
+
+def _clip_pass(
+    pyogrio, src, layer, state_fips, dest_gpkg, cols, batch_size, bbox
+) -> int:
+    """One streaming pass of the state's polys (those whose box meets ``bbox``, or all) into ``dest_gpkg``."""
     n = 0
     # use_pyarrow=True: the default reader (pyogrio 0.13) is an _ArrowStream, which is not iterable
     with pyogrio.raw.open_arrow(
@@ -62,6 +121,7 @@ def clip_gdb_to_state(
         layer=layer,
         where=f"STATEFIPS = '{state_fips}'",
         columns=cols,
+        bbox=bbox,
         batch_size=batch_size,
         use_pyarrow=True,
     ) as (meta, reader):
@@ -115,7 +175,8 @@ class CsbDownloader:
             ),
             allowed_hosts=_ALLOWED_HOSTS,
             max_bytes=MAX_ZIP_BYTES,
-            fetch=self._fetch,
+            fetch=self._fetch
+            or _http.download_ranges,  # 3.76 GB: eight ranges at once are about 5x one stream
             trust_cache=False,
             validate=zipfile.is_zipfile,
             refresh_if=lambda p: p.last_modified is not None

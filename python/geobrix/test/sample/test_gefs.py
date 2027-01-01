@@ -252,6 +252,144 @@ def test_the_stamp_is_hidden_and_not_returned(tmp_path):
     assert sorted(os.listdir(tmp_path)) == ["." + NAME + ".stamp", NAME]
 
 
+def test_a_stamped_file_of_the_right_size_that_is_not_grib_is_built_again(tmp_path):
+    # the stamp and the size agree, so only the GRIB check can tell the file was damaged in place
+    get, calls = _serve()
+    (path,) = GefsDownloader(_get=get).download(str(tmp_path), **KW)
+    data = open(path, "rb").read()
+    open(path, "wb").write(b"JUNK" + data[4:])
+    n = len(calls)
+    GefsDownloader(_get=get).download(str(tmp_path), **KW)
+    assert len(calls) > n and open(path, "rb").read(4) == b"GRIB"
+    data = open(path, "rb").read()
+    open(path, "wb").write(data[:-4] + b"XXXX")  # the end marker gone
+    n = len(calls)
+    GefsDownloader(_get=get).download(str(tmp_path), **KW)
+    assert len(calls) > n and open(path, "rb").read()[-4:] == b"7777"
+
+
+def test_a_rewrite_cut_off_in_the_file_write_is_not_kept_though_the_size_is_the_same(
+    tmp_path, monkeypatch
+):
+    # the same messages in another order are the same size: only the stamp tells the builds apart
+    from databricks.labs.gbx.sample import gefs as gefs_mod
+
+    get, calls = _serve()
+    dl = GefsDownloader(_get=get)
+    a = dl.MESSAGES
+    b = tuple(reversed(a))
+    (path,) = dl.download(str(tmp_path), messages=a, **KW)
+    size = os.path.getsize(path)
+
+    real = gefs_mod.publish_file
+
+    def killed(src, dest, *args, **kw):
+        if dest.endswith(
+            ".stamp"
+        ):  # only the GRIB write is cut off: a stamp written first would land
+            return real(src, dest, *args, **kw)
+        raise KeyboardInterrupt("killed while the new file is written")
+
+    monkeypatch.setattr(gefs_mod, "publish_file", killed)
+    with pytest.raises(KeyboardInterrupt):
+        dl.download(str(tmp_path), messages=b, **KW)
+    monkeypatch.undo()
+    assert os.path.getsize(path) == size  # the file is still the old build
+    n = len(calls)
+    dl.download(str(tmp_path), messages=b, **KW)
+    assert (
+        len(calls) > n
+    )  # the new order is built, not the old file kept under a new stamp
+
+
+def test_another_bucket_builds_the_file_again(tmp_path):
+    get, calls = _serve()
+    GefsDownloader(_get=get).download(str(tmp_path), **KW)
+    n = len(calls)
+    GefsDownloader(bucket="another-bucket", _get=get).download(str(tmp_path), **KW)
+    assert len(calls) > n
+    n = len(calls)
+    GefsDownloader(bucket="another-bucket", _get=get).download(str(tmp_path), **KW)
+    assert len(calls) == n
+
+
+def test_an_error_about_a_message_names_the_file(tmp_path):
+    get, _ = _serve(idx=IDX.replace("PRMSL", "PRES"))
+    with pytest.raises(ValueError, match=r"2024-09-24 00z gep01 f006.*PRMSL.*Fix:"):
+        GefsDownloader(_get=get).download(
+            str(tmp_path),
+            runs=[dt.datetime(2024, 9, 24)],
+            members=["gep01"],
+            leads=range(6, 7),
+        )
+
+
+def test_a_failure_stops_the_rest_of_the_files(tmp_path):
+    calls = []
+
+    def get(url, headers=None):
+        calls.append(url)
+        raise OSError("boom")
+
+    with pytest.raises(OSError, match="boom"):
+        GefsDownloader(_get=get).download(
+            str(tmp_path),
+            runs=[dt.datetime(2024, 9, 24)],
+            members=["gec00"],
+            leads=range(0, 120, 3),
+            workers=2,
+        )
+    assert len(calls) < 10  # of 40 files, only those already under way
+
+
+def _grib2(total=None, body=b"x" * 20):
+    """A piece that says it is GRIB2 (edition byte 2) and gives its total length in section 0, as a real message does."""
+    n = 16 + len(body) + 4
+    return (
+        b"GRIB\0\0\0\2"
+        + (n if total is None else total).to_bytes(8, "big")
+        + body
+        + b"7777"
+    )
+
+
+def test_a_piece_whose_length_is_not_its_grib_total_length_is_refused(tmp_path):
+    get, _ = _serve(body=_grib2(total=9999))
+    with pytest.raises(OSError, match=r"total length.*Fix:"):
+        GefsDownloader(_get=get).download(str(tmp_path), **KW)
+    assert os.listdir(tmp_path) == []
+
+
+def test_a_piece_whose_length_is_its_grib_total_length_is_kept(tmp_path):
+    get, _ = _serve(body=_grib2())
+    (path,) = GefsDownloader(_get=get).download(str(tmp_path), **KW)
+    assert open(path, "rb").read().count(b"7777") == 4
+
+
+def test_the_default_fetch_probes_again_after_a_failure(monkeypatch):
+    from databricks.labs.gbx.core import _http
+
+    probes = []
+
+    def probe(url, allowed_hosts=None, timeout=100):
+        probes.append(url)
+        return _http.RangeProbe(True, 1000, None)
+
+    def fetch_range(
+        url, start, end, size, allowed_hosts=None, timeout=100, max_bytes=None
+    ):
+        raise OSError("Content-Range does not match: the run was rewritten")
+
+    monkeypatch.setattr(_http, "probe_range", probe)
+    monkeypatch.setattr(_http, "fetch_range", fetch_range)
+    dl = GefsDownloader()
+    url = "https://noaa-gefs-pds.s3.amazonaws.com/gefs.20240924/00/atmos/pgrb2ap5/gec00.t00z.pgrb2a.0p50.f000"
+    for _ in range(2):
+        with pytest.raises(OSError):
+            dl._get(url, {"Range": "bytes=10-20"})
+    assert len(probes) == 2  # the size of a rewritten run is asked for again, not kept
+
+
 def test_a_piece_that_is_not_a_grib_message_leaves_no_file(tmp_path):
     get, _ = _serve(body=b"<Error>SlowDown</Error>")
     with pytest.raises(OSError, match=r"GRIB.*Fix:"):

@@ -129,7 +129,14 @@ class GefsDownloader:
         size = self._size(url)
         first = int(m.group(1))
         last = int(m.group(2)) if m.group(2) else size - 1
-        return _http.fetch_range(url, first, last, size, self._hosts)
+        try:
+            return _http.fetch_range(url, first, last, size, self._hosts)
+        except Exception:
+            with (
+                self._lock
+            ):  # a rewritten run has another size: the next try asks for it again
+                self._sizes.pop(url, None)
+            raise
 
     def _size(self, url: str) -> int:
         """The file's size from a one-byte probe, kept for the next range of the same file."""
@@ -173,7 +180,7 @@ class GefsDownloader:
         """Write one GRIB2 file for each run, member and lead; return the paths in that order (runs outermost).
 
         A file already there is kept when it is whole (it starts with ``GRIB`` and ends with ``7777``) and its stamp
-        says it was built from these ``messages``, in this order, and has the size the stamp saw. The stamp is a hidden
+        says it was built from these ``messages``, in this order, of this bucket, and has the size the stamp saw. The stamp is a hidden
         file beside it, ``.<name>.stamp``, written after the file lands, so a write that was cut off is never kept.
         A changed list of ``messages`` builds the file again.
         """
@@ -196,6 +203,8 @@ class GefsDownloader:
             )
         out_dir = to_local_path(out_dir)
         os.makedirs(out_dir, exist_ok=True)
+        with self._lock:
+            self._sizes.clear()  # a run may have been rewritten since the last call
         jobs = list(
             dict.fromkeys(
                 (r, mb, ld) for r in runs_utc for mb in members for ld in lead_list
@@ -206,13 +215,18 @@ class GefsDownloader:
         def one(i: int) -> str:
             run, mb, ld = jobs[i]
             dest = paths[i]
-            if _kept(dest, messages):
+            if _kept(dest, messages, self.bucket):
                 return dest
+            where = f"GEFS {run:%Y-%m-%d %Hz} {mb} f{ld:03d}"
             try:
                 self._fetch_file(self.url(run, mb, ld), messages, dest)
+            except (
+                ValueError
+            ) as exc:  # an index that lacks a message, a range off the file
+                raise ValueError(f"{where}: {redact_urls(exc)}") from exc
             except OSError as exc:
                 raise OSError(
-                    f"GEFS {run:%Y-%m-%d %Hz} {mb} f{ld:03d}: {redact_urls(exc)}. Fix: check that the run is on the "
+                    f"{where}: {redact_urls(exc)}. Fix: check that the run is on the "
                     f"bucket ({self._host}); run it again, and the files already written are kept."
                 ) from exc
             return dest
@@ -237,6 +251,14 @@ class GefsDownloader:
                     f"{url}: {rng} is not a whole GRIB message (it must start with GRIB and end with 7777). "
                     "Fix: the index and the file disagree; the run may be rewriting, so try again later."
                 )
+            # a GRIB2 message gives its own total length in section 0 (bytes 8 to 15): the piece must be exactly that
+            if len(piece) >= 16 and piece[7] == 2:
+                total = int.from_bytes(piece[8:16], "big")
+                if total != len(piece):
+                    raise OSError(
+                        f"{url}: {rng} is {len(piece)} bytes, and its GRIB section 0 gives a total length of {total}. "
+                        "Fix: the index and the file disagree; the run may be rewriting, so try again later."
+                    )
             pieces.append(piece)
         local = new_local_temp_dir("gbx_gefs_")
         try:
@@ -248,7 +270,9 @@ class GefsDownloader:
                 dest
             )  # the old build's stamp goes first: a cut-off rewrite must not leave it vouching
             publish_file(tmp, dest)
-            _write_stamp(dest, messages)  # last: a file with no stamp is built again
+            _write_stamp(
+                dest, messages, self.bucket
+            )  # last: a file with no stamp is built again
         finally:
             shutil.rmtree(local, ignore_errors=True)
 
@@ -278,14 +302,16 @@ def _drop_stamp(path: str) -> None:
         pass
 
 
-def _write_stamp(path: str, messages) -> None:
-    """Record what ``path`` was built from: the messages in order, and its size. Written whole, after the file."""
+def _write_stamp(path: str, messages, bucket: str) -> None:
+    """Record what ``path`` was built from: the bucket, the messages in order, and its size. Written whole, after the
+    file."""
     local = new_local_temp_dir("gbx_gefs_stamp_")
     try:
         tmp = os.path.join(local, "stamp")
         with open(tmp, "w") as fh:
             json.dump(
                 {
+                    "bucket": bucket,
                     "messages": [list(m) for m in messages],
                     "size": os.path.getsize(path),
                 },
@@ -296,16 +322,18 @@ def _write_stamp(path: str, messages) -> None:
         shutil.rmtree(local, ignore_errors=True)
 
 
-def _kept(path: str, messages) -> bool:
-    """The file is whole and its stamp says it was built from ``messages`` and has the size it has now."""
+def _kept(path: str, messages, bucket: str) -> bool:
+    """The file is whole and its stamp says it was built from ``messages`` of ``bucket`` and has the size it has now."""
     if not _grib_whole(path):
         return False
     try:
         with open(_stamp_path(path)) as fh:
             stamp = json.load(fh)
-        return stamp["messages"] == [list(m) for m in messages] and stamp[
-            "size"
-        ] == os.path.getsize(path)
+        return (
+            stamp["bucket"] == bucket
+            and stamp["messages"] == [list(m) for m in messages]
+            and stamp["size"] == os.path.getsize(path)
+        )
     except (OSError, ValueError, KeyError, TypeError):
         return False
 

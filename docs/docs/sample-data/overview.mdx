@@ -164,7 +164,7 @@ Beyond the curated NYC/London bundles, GeoBrix ships downloader clients. They fe
 | [ERA5](./arco-era5-downloader) | ARCO-ERA5 on Google Cloud (public Zarr) | A time and area cut of hourly ERA5 weather, written as a Zarr store. |
 | [HRRR](./hrrr-zarr-downloader) | NOAA HRRR on AWS (public Zarr, `hrrrzarr`) | Hourly 3 km analysis of temperature and wind over the United States, as one Zarr cube. |
 | [EIA Pipelines](./eia-pipelines-downloader) | EIA ArcGIS FeatureServers on `geo.dot.gov` | US crude oil and natural gas pipeline lines for a box, as two GeoJSON files. |
-| [AIS](./ais-downloader) | NOAA and BOEM MarineCadastre (HTTPS zip) | One day of AIS ship positions, cut to a box and ship types and thinned per ship, as Parquet. |
+| [AIS](./ais-downloader) | NOAA and BOEM MarineCadastre (HTTPS, zstd CSV; zip for days the main host lacks) | One day of AIS ship positions, cut to a box and ship types and thinned per ship, as Parquet. |
 | [GEFS](./gefs-downloader) | NOAA GEFS on AWS (public GRIB2) | A few messages of the ensemble forecast for each run, member and lead, as small GRIB2 files. |
 | [ArcGIS Feature Service](./arcgis-downloader) | Any public ArcGIS FeatureServer or MapServer layer | The features that meet an AOI, paged into one GeoJSON file with the server's own fields. |
 

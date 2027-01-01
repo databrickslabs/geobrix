@@ -520,3 +520,150 @@ def test_a_heading_the_ship_did_not_send_is_null(tmp_path, fmt):
         AisDownloader(_get=_serve(rows, fmt=fmt)[0]).download(DAY, str(tmp_path))
     ).sort_by("MMSI")
     assert t.column("Heading").to_pylist() == [None, 12.0]  # the legacy file says 511
+
+
+# ----- caps on a stream that is not a day -----
+
+
+def _bomb(n_rows, fmt="zst"):
+    """A day of ``n_rows`` reports of one ship that compresses to almost nothing."""
+    rows = [_row(1, "00:00:00", 27, -90, 70)] * n_rows
+    return _zst(rows) if fmt == "zst" else _zip(rows)
+
+
+def _serve_body(body, fmt):
+    def get(url, headers=None):
+        if url.endswith(".zst") != (fmt == "zst"):
+            raise _NotFound()
+        return body
+
+    return get
+
+
+def test_a_zstd_stream_that_decodes_past_the_byte_cap_is_cut_off(tmp_path, monkeypatch):
+    body = _bomb(20_000)  # about 2 MB of CSV in a few KB of zstd
+    monkeypatch.setattr(ais_mod, "MAX_CSV_BYTES", 300_000)
+    monkeypatch.setattr(
+        ais_mod, "_BLOCK_BYTES", 64 * 1024
+    )  # read in small pulls, so the cut is early
+    assert len(body) < 20_000
+    with pytest.raises(OSError, match=r"more than 300000 bytes.*cut off.*Fix:"):
+        AisDownloader(_get=_serve_body(body, "zst")).download(DAY, str(tmp_path))
+    assert os.listdir(tmp_path) == []
+
+
+def test_a_zstd_stream_inside_the_byte_cap_is_read_whole(tmp_path, monkeypatch):
+    monkeypatch.setattr(ais_mod, "MAX_CSV_BYTES", 10_000_000)
+    get, _ = _serve()
+    assert len(_read(AisDownloader(_get=get).download(DAY, str(tmp_path)))) == 2
+
+
+def test_a_zip_whose_csv_is_over_the_byte_cap_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(ais_mod, "MAX_CSV_BYTES", 300)
+    get, _ = _serve(fmt="zip")
+    with pytest.raises(OSError, match=r"over the 300-byte limit.*Fix:"):
+        AisDownloader(_get=get).download(DAY, str(tmp_path))
+
+
+def test_a_zip_that_inflates_past_the_byte_cap_is_cut_off(tmp_path, monkeypatch):
+    # the cap also counts what comes out of the zip member, whatever its header says it holds
+    monkeypatch.setattr(
+        ais_mod, "_csv_member", lambda zf, src: zf.infolist()[0]
+    )  # skips the declared-size check
+    monkeypatch.setattr(ais_mod, "MAX_CSV_BYTES", 300_000)
+    monkeypatch.setattr(ais_mod, "_BLOCK_BYTES", 64 * 1024)
+    with pytest.raises(OSError, match=r"more than 300000 bytes.*Fix:"):
+        AisDownloader(_get=_serve_body(_bomb(20_000, "zip"), "zip")).download(
+            DAY, str(tmp_path)
+        )
+
+
+def test_more_reports_than_the_report_cap_is_cut_off(tmp_path, monkeypatch):
+    monkeypatch.setattr(ais_mod, "MAX_REPORTS", 1_000)
+    monkeypatch.setattr(ais_mod, "_BLOCK_BYTES", 16 * 1024)
+    with pytest.raises(OSError, match=r"more than 1000 reports.*Fix:"):
+        AisDownloader(_get=_serve_body(_bomb(20_000), "zst")).download(
+            DAY, str(tmp_path)
+        )
+
+
+def test_more_kept_points_than_the_kept_cap_is_refused(tmp_path, monkeypatch):
+    rows = [
+        _row(m, "00:00:00", 27, -90, 70) for m in range(1, 2001)
+    ]  # 2000 ships, all in the box
+    monkeypatch.setattr(ais_mod, "MAX_KEPT_ROWS", 500)
+    monkeypatch.setattr(ais_mod, "_BLOCK_BYTES", 16 * 1024)
+    with pytest.raises(OSError, match=r"more than 500 points.*Fix: narrow"):
+        AisDownloader(_get=_serve(rows)[0]).download(DAY, str(tmp_path))
+
+
+def test_the_caps_are_sized_from_a_real_day():
+    assert ais_mod.MAX_KEPT_ROWS >= 10_000_000 and ais_mod.MAX_REPORTS >= 50_000_000
+    assert (
+        2 * 1024**3 <= ais_mod.MAX_CSV_BYTES <= 8 * 1024**3
+    )  # a real day is under 2 GiB of CSV
+
+
+# ----- small things -----
+
+
+def test_thin_minutes_may_be_a_numpy_int(tmp_path):
+    import numpy as np
+
+    get, _ = _serve()
+    assert (
+        len(
+            _read(
+                AisDownloader(_get=get).download(
+                    DAY, str(tmp_path), thin_minutes=np.int64(10)
+                )
+            )
+        )
+        == 2
+    )
+
+
+def test_a_bool_is_not_a_number_of_minutes(tmp_path):
+    with pytest.raises(ValueError, match="Fix:"):
+        AisDownloader(_get=_serve()[0]).download(DAY, str(tmp_path), thin_minutes=True)
+
+
+def test_a_vessel_type_off_the_int32_range_is_refused_with_a_fix(tmp_path):
+    with pytest.raises(ValueError, match="Fix:"):
+        AisDownloader(_get=_serve()[0]).download(
+            DAY, str(tmp_path), vessel_types=[2**40]
+        )
+
+
+def test_bins_are_counted_from_the_epoch_so_a_length_that_does_not_divide_a_day_shifts(
+    tmp_path,
+):
+    # 11 minutes does not divide 1440. 2024-09-26 00:00 UTC is 360 s past an epoch bin edge, so the next edge is at
+    # 00:05:00, and a point at 00:00 and one at 00:06 are in two bins (midnight-aligned bins would put both in one).
+    rows = [_row(1, "00:00:00", 27, -90, 70), _row(1, "00:06:00", 27, -90, 70)]
+    t = _read(
+        AisDownloader(_get=_serve(rows)[0]).download(
+            DAY, str(tmp_path), thin_minutes=11
+        )
+    )
+    assert len(t) == 2
+
+
+@pytest.mark.parametrize(
+    "lon,lat,want",
+    [
+        (-90.5, 27.25, "POINT (-90.5 27.25)"),
+        (0.0000001, -0.0000001, "POINT (0.0000001 -0.0000001)"),  # never 1e-07
+        (-0.00000001, 0.0, "POINT (0 0)"),  # rounds to zero with no sign
+        (27.0, 18.0, "POINT (27 18)"),
+        (-97.99999994, 30.1234567891, "POINT (-97.9999999 30.1234568)"),
+    ],
+)
+def test_the_point_is_written_with_fixed_decimals(tmp_path, lon, lat, want):
+    get, _ = _serve([_row(1, "00:00:00", lat, lon, 70)])
+    t = _read(
+        AisDownloader(_get=get).download(
+            DAY, str(tmp_path), bbox=(-98.0, -1.0, 30.0, 31.0)
+        )
+    )
+    assert t.column("geom").to_pylist() == [want]

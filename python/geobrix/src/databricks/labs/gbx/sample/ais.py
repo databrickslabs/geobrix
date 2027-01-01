@@ -4,7 +4,7 @@ The US Coast Guard Navigation Center collects Automatic Identification System (A
 Management and BOEM publish them on MarineCadastre.gov, one file for each day, on two hosts:
 
 - the current host, ``noaaocm.blob.core.windows.net``, which the NOAA InPort record names: a zstd-compressed CSV
-  (``csv<YYYY>/ais-<YYYY>-<MM>-<DD>.csv.zst``, 190 to 260 MB, snake_case columns; every year from 2015 to 2026 was found);
+  (``csv<YYYY>/ais-<YYYY>-<MM>-<DD>.csv.zst``, 190 to 260 MB, snake_case columns);
 - the legacy host, ``coast.noaa.gov``, a zip of a CSV (``<YYYY>/AIS_<YYYY>_<MM>_<DD>.zip``, 0.3 to 0.4 GB), which
   lacks some days, and is the fallback for a day the current host does not hold (a 404).
 
@@ -17,6 +17,7 @@ numpy pass for the bin boundaries; no step touches a row in Python. See the Rust
 """
 
 import json
+import numbers
 import os
 import shutil
 import zipfile
@@ -39,10 +40,11 @@ LEGACY_BASE = "https://coast.noaa.gov/htdata/CMSP/AISDataHandler"
 MAX_ZIP_BYTES = (
     2 * 1024**3
 )  # a day is 0.2-0.4 GB compressed; a file above this is refused
-MAX_CSV_BYTES = 16 * 1024**3  # a zip's CSV, uncompressed (about 1.5 GB a day)
-MAX_REPORTS = (
-    500_000_000  # a day is about 9 million reports; a stream of more is not a day
-)
+# Sized from real days (2024-06-15, the largest seen: 9,983,533 reports, 1.01 GB of CSV once decoded; the legacy zip's CSV
+# is about 1.5 GB), with headroom. A stream past any of them is not a day of AIS.
+MAX_CSV_BYTES = 4 * 1024**3  # the CSV as decoded, whatever the file says it holds
+MAX_REPORTS = 50_000_000  # reports read (a real day is about 10 million)
+MAX_KEPT_ROWS = 25_000_000  # points kept before the final thinning (a real day keeps about 0.1 million in the default box)
 PART_BYTES = 32 * 1024 * 1024  # each byte range of the zip
 _BLOCK_BYTES = 64 * 1024 * 1024  # the CSV is read in batches of about this size
 COLUMNS = ("MMSI", "BaseDateTime", "LAT", "LON", "SOG", "COG", "Heading", "VesselType")
@@ -110,7 +112,8 @@ class AisDownloader:
 
         ``bbox`` is ``(west, south, east, north)`` in degrees, edges included. ``vessel_types`` are AIS ship type codes
         (70 to 89 are cargo ships and tankers). ``thin_minutes`` keeps, for each vessel, the first point of each
-        clock-aligned bin of that many minutes (UTC); 0 keeps every point. The columns are ``MMSI``, ``BaseDateTime``
+        bin of that many minutes, counted from the Unix epoch in UTC (a length that divides 1440, such as 10, starts
+        its bins on the clock; another length shifts them from day to day); 0 keeps every point. The columns are ``MMSI``, ``BaseDateTime``
         (a timestamp with no zone, UTC), ``LAT``, ``LON``, ``SOG``, ``COG``, ``Heading``, ``VesselType`` and ``geom``
         (WKT ``POINT (lon lat)``), sorted by ``MMSI`` and time. A day with no such point gives a file with the columns
         and no rows. A file already there for the same options is kept.
@@ -255,20 +258,25 @@ def _check_types(vessel_types: Iterable[int]) -> list:
         raise ValueError(
             "vessel_types is empty. Fix: pass the AIS ship type codes to keep, such as range(70, 90)."
         )
+    if types[0] < 0 or types[-1] > 2**31 - 1:
+        raise ValueError(
+            f"vessel_types {types[0]}..{types[-1]} is outside 0 to {2**31 - 1}. "
+            "Fix: pass the AIS ship type codes to keep, such as range(70, 90)."
+        )
     return types
 
 
 def _check_thin(thin_minutes) -> int:
     if (
         isinstance(thin_minutes, bool)
-        or not isinstance(thin_minutes, int)
+        or not isinstance(thin_minutes, numbers.Integral)
         or thin_minutes < 0
     ):
         raise ValueError(
             f"thin_minutes {thin_minutes!r} is not a whole number of minutes, 0 or more. "
             "Fix: pass 10 for a point every 10 minutes, or 0 to keep every point."
         )
-    return thin_minutes
+    return int(thin_minutes)
 
 
 # ----- a file already built -----
@@ -325,6 +333,38 @@ def _source_types(kind: str):
     return dict(zip(_SOURCE_COLUMNS[kind], types))
 
 
+class _CappedStream:
+    """A read-only wrapper that counts the bytes read and raises ``OSError`` past ``cap``, so a small compressed file
+    cannot decode without bound (a zstd stream can expand more than 10,000 to 1)."""
+
+    closed = False
+
+    def __init__(self, inner, cap: int, name: str):
+        self._inner, self._cap, self._name, self.total = inner, cap, name, 0
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return False
+
+    def writable(self):
+        return False
+
+    def read(self, n=-1):
+        data = self._inner.read(_BLOCK_BYTES if n is None or n < 0 else n)
+        self.total += len(data)
+        if self.total > self._cap:
+            raise OSError(
+                f"{self._name}: more than {self._cap} bytes of CSV after decoding; the stream was cut off. "
+                "Fix: check the day and the base URL; a day of AIS is about 1 GB of CSV."
+            )
+        return data
+
+    def close(self):
+        self.closed = True
+
+
 def _open_reader(stream, kind: str, name: str):
     """The streaming CSV reader over ``stream``; a CSV that lacks a wanted column is refused with a Fix."""
     import pyarrow as pa
@@ -332,7 +372,7 @@ def _open_reader(stream, kind: str, name: str):
 
     try:
         return pacsv.open_csv(
-            stream,
+            pa.PythonFile(_CappedStream(stream, MAX_CSV_BYTES, name), mode="r"),
             read_options=pacsv.ReadOptions(block_size=_BLOCK_BYTES),
             convert_options=pacsv.ConvertOptions(
                 include_columns=list(_SOURCE_COLUMNS[kind]),
@@ -377,6 +417,7 @@ def _points(src: str, kind: str, box, types, thin_minutes: int):
     wanted = pa.array(types, pa.int32())
     kept = []
     n_read = 0
+    n_kept = 0
     name = os.path.basename(src)
     with contextlib.ExitStack() as stack:
         if (
@@ -423,6 +464,12 @@ def _points(src: str, kind: str, box, types, thin_minutes: int):
                 kept.append(
                     _thin(t, thin_minutes)
                 )  # a batch keeps its first points only
+                n_kept += len(kept[-1])
+                if n_kept > MAX_KEPT_ROWS:
+                    raise OSError(
+                        f"{name}: more than {MAX_KEPT_ROWS} points kept. "
+                        "Fix: narrow bbox or vessel_types, or raise thin_minutes."
+                    )
     if kept:
         t = _thin(pa.concat_tables(kept), thin_minutes)
     else:
@@ -433,7 +480,7 @@ def _points(src: str, kind: str, box, types, thin_minutes: int):
 
 
 def _thin(t, thin_minutes: int):
-    """``t`` sorted by vessel and time, with only the first point of each vessel in each clock-aligned bin."""
+    """``t`` sorted by vessel and time, with only the first point of each vessel in each epoch-aligned bin."""
     import numpy as np
     import pyarrow as pa
 
@@ -453,17 +500,41 @@ def _thin(t, thin_minutes: int):
     return t.filter(pa.array(keep))
 
 
+def _fixed(col):
+    """A degree column as text with up to 7 decimals and no exponent: 1e-7 is ``0.0000001``, 27.0 is ``27``, and a value
+    that rounds to zero has no sign. Vectorised: scaled to whole 1e-7 units, then split into its digits.
+    """
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    units = pc.cast(pc.round(pc.multiply(col, 1e7)), pa.int64())
+    mag = pc.abs(units)
+    whole = pc.divide(mag, pa.scalar(10**7, pa.int64()))
+    frac = pc.subtract(mag, pc.multiply(whole, pa.scalar(10**7, pa.int64())))
+    frac_txt = pc.utf8_rtrim(pc.utf8_lpad(pc.cast(frac, pa.string()), 7, "0"), "0")
+    whole_txt = pc.cast(whole, pa.string())
+    text = pc.if_else(
+        pc.equal(frac_txt, ""),
+        whole_txt,
+        pc.binary_join_element_wise(whole_txt, frac_txt, pa.scalar(".")),
+    )
+    return pc.if_else(
+        pc.less(units, 0),
+        pc.binary_join_element_wise(pa.scalar("-"), text, pa.scalar("")),
+        text,
+    )
+
+
 def _with_geom(t):
     """The output schema: ``BaseDateTime`` in microseconds, and ``geom`` as WKT ``POINT (lon lat)``."""
     import pyarrow as pa
     import pyarrow.compute as pc
 
-    as_text = lambda name: pc.cast(t[name], pa.string())  # noqa: E731
     wkt = pc.binary_join_element_wise(
         pa.scalar("POINT ("),
-        as_text("LON"),
+        _fixed(t["LON"]),
         pa.scalar(" "),
-        as_text("LAT"),
+        _fixed(t["LAT"]),
         pa.scalar(")"),
         pa.scalar(""),
     )

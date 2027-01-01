@@ -1,11 +1,14 @@
 """Calibrating the cordon hours and the load at the sites on TPIMS, and checking on sites that were not in the fit.
 
 The TPIMS profile of Part 7 covers one stretch of the week (Tuesday 16:00 to Wednesday 10:00). Half of the truck sites (by the parity
-of their id) fit two numbers; the other half checks them, and its profile enters nothing else:
+of their id) fit two numbers together; the other half checks them, and its profile enters nothing else:
 
-- the **cordon hours**: the mean share of the driving limit a long-haul truck has used when it enters. Agents alone (no load at
-  the sites) are run for several means; the mean whose agents fill, from 16:00 to 23:00, as large a share of the stalls as TPIMS saw is kept;
-- the **share of today's load** the sites still carry: what the observed occupancy has that the agents do not bring.
+- the **cordon hours**: the mean share of the driving limit a long-haul truck has used when it enters;
+- the **share of the load** of the TPIMS profile the sites still carry besides the simulated trucks.
+
+Each candidate pair is a run of arm A3 with both in place. A run's share of the stalls full is set against TPIMS at the fitting
+sites in two levels of the window, the evening (16:00 to 23:00) and the morning (0:00 to 10:00). The objective is the sum of the
+squared gaps, so an overshoot counts as much as a shortfall. One level alone is met along a line of pairs (`evening_ridge`).
 """
 import numpy as np
 import pandas as pd
@@ -29,14 +32,8 @@ def observed_window(occ):
     return pd.DataFrame({"site_id": o["site_id"].to_numpy(np.int64), "hour": (o["how"].to_numpy() % 24), "p_obs": o["p_mean"].to_numpy(float)})
 
 
-def residual_by_hour(obs, agents):
-    """For each hour, the mean over sites of what was observed and the agents do not carry: `max(p_obs - p_agents, 0)`."""
-    d = obs.merge(agents, on=["site_id", "hour"], how="left").fillna({"p_agents": 0.0})  # a site-hour with no agent row had no agent
-    return (d["p_obs"] - d["p_agents"]).clip(lower=0.0).groupby(d["hour"]).mean()
-
-
 def predict_held_out(obs, agents, resid):
-    """`site_id`, `hour`, `p_sim`: a site's own agents plus the residual of its hour, as a share of its stalls (at most 1).
+    """`site_id`, `hour`, `p_sim`: a site's own agents plus the load `resid` of its hour (a share of its stalls), at most 1.
 
     One row for each site-hour of `obs`; a site-hour with no agent row had no agent.
     """
@@ -56,23 +53,76 @@ def agents_level(obs, agents, lo=16, hi=23):
     return float(d["p_agents"].mean())
 
 
-def pick_cordon(cands, observed, col):
-    """`(best row, table)`: the candidate whose simulated `col` is nearest the observed value, in the ratio of the two."""
-    t = cands.assign(ratio=cands[col] / max(observed, 1e-9))
-    t["gap"] = np.abs(np.log(np.maximum(t["ratio"], 1e-6)))
-    return t.loc[t["gap"].idxmin()], t
-
-
-def background_share(obs, agents, profile):
-    """The share of the occupancy profile the sites still carry besides the agents: `(observed - agents) / profile`, kept in 0 to 1."""
-    d = obs.merge(agents, on=["site_id", "hour"], how="left").fillna({"p_agents": 0.0}).merge(profile, on=["site_id", "hour"])
-    gap = (d["p_obs"] - d["p_agents"]).clip(lower=0.0).sum()
-    return float(np.clip(gap / max(d["p_profile"].sum(), 1e-9), 0.0, 1.0))
-
-
 def compare(obs, pred):
     """How well `pred` (`site_id`, `hour`, `p_sim`) follows `obs` (`site_id`, `hour`, `p_obs`): correlation, mean absolute error, bias."""
     d = obs.merge(pred, on=["site_id", "hour"], how="left").fillna({"p_sim": 0.0})  # a site-hour the agents never touched is empty of them
     r = float(np.corrcoef(d["p_obs"], d["p_sim"])[0, 1]) if len(d) > 2 and d["p_obs"].std() > 0 and d["p_sim"].std() > 0 else float("nan")
     return {"r": r, "mae": float((d["p_sim"] - d["p_obs"]).abs().mean()), "bias": float((d["p_sim"] - d["p_obs"]).mean()),
             "sites": int(d["site_id"].nunique()), "site_hours": int(len(d))}
+
+
+LEVELS = {"evening": (16, 23), "morning": (0, 10)}  # the two stretches of the TPIMS window the fit sets the runs against
+
+
+def hourly_from_state(ss, cap, col, site_s=300.0):
+    """`site_id`, `hour`, `p`: the mean of `col` over the records of each hour (every `site_s` seconds) as a share of `cap` (a Series by site).
+
+    A run records a site only when something is there, so a record with no row of the site is an empty site, not a missing one.
+    """
+    per_hour = 3600.0 / site_s
+    ss = ss[ss["site_id"].isin(cap.index)].assign(hour=lambda d: (d["t"] // 3600).astype(int) % 24)
+    h = ss.groupby(["site_id", "hour"], as_index=False)[col].sum()
+    h["p"] = h[col] / per_hour / h["site_id"].map(cap)
+    return h[["site_id", "hour", "p"]]
+
+
+def levels(obs, sim=None, col="p"):
+    """The mean share of the stalls full over each stretch of `LEVELS`, at the site-hours of `obs`: observed (`p_obs`) when `sim` is None,
+    else the simulated `col` of `sim` (`site_id`, `hour`, `col`; a site-hour with no row is empty)."""
+    out = {}
+    for k, (lo, hi) in LEVELS.items():
+        o = obs[obs["hour"].between(lo, hi)]
+        if o.empty:  # the run does not cover these hours
+            out[k] = float("nan")
+        elif sim is None:
+            out[k] = float(o["p_obs"].mean())
+        else:
+            d = o[["site_id", "hour"]].merge(sim[["site_id", "hour", col]], on=["site_id", "hour"], how="left").fillna({col: 0.0})
+            out[k] = float(d[col].mean())
+    return out
+
+
+def joint_objective(cands, observed):
+    """`cands` (`m`, `b`, `sim_evening`, `sim_morning`) with the signed gaps to `observed` and the objective, the sum of their squares."""
+    t = cands.copy()
+    used = [k for k in LEVELS if np.isfinite(observed.get(k, np.nan))]  # a level the window of the run does not cover leaves the objective
+    for k in LEVELS:
+        t[f"gap_{k}"] = t[f"sim_{k}"] - observed.get(k, np.nan)
+    t["objective"] = sum(t[f"gap_{k}"] ** 2 for k in used)
+    return t
+
+
+def pick_joint(cands, observed):
+    """`(best row, table, interior)`: the pair with the least objective, and whether it lies inside the grid in both numbers (not on an edge)."""
+    t = joint_objective(cands, observed)
+    best = t.loc[t["objective"].idxmin()]
+    ms, bs = np.unique(t["m"]), np.unique(t["b"])
+    interior = bool(ms[0] < best["m"] < ms[-1] and bs[0] < best["b"] < bs[-1])
+    return best, t, interior
+
+
+def evening_ridge(cands, observed_evening):
+    """For each cordon share, the load share at which the simulated evening level meets the observed one (linear between runs; NaN if none)."""
+    out = {}
+    for m, g in cands.sort_values("b").groupby("m"):
+        b, e = g["b"].to_numpy(float), g["sim_evening"].to_numpy(float) - observed_evening
+        hit = np.nan
+        if (e == 0).any():
+            hit = float(b[np.flatnonzero(e == 0)[0]])
+        else:
+            k = np.flatnonzero(np.sign(e[:-1]) != np.sign(e[1:]))
+            if len(k):
+                i = int(k[0])
+                hit = float(b[i] + (0.0 - e[i]) / (e[i + 1] - e[i]) * (b[i + 1] - b[i]))
+        out[float(m)] = hit
+    return pd.Series(out, name="load share at the evening level")

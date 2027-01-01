@@ -41,6 +41,9 @@ def build_inventories(sr, ev_sites, ev_params, poi, stated, area, node, tt_ids, 
     rep = {}
     ok = sr["site_id"].isin(node["site_id"]) & sr["site_id"].isin(tt_ids)
     rep["dropped_no_node_or_tt"] = int((~ok).sum())
+    # a site with no road node of Part 8, or in none of the 20 nearest sites of any cell of Part 8's travel-time table, cannot be chosen
+    gone = sr[~ok].assign(no_node=~sr["site_id"].isin(node["site_id"]), no_travel_times=~sr["site_id"].isin(tt_ids))
+    rep["dropped_by_class"] = {c: {"no_node": int(g["no_node"].sum()), "no_travel_times": int(g["no_travel_times"].sum())} for c, g in gone.groupby("site_class")}
     sr = sr[ok].merge(node[["site_id", "node"]].drop_duplicates("site_id"), on="site_id")
     closed_ev = set(ev_sites.loc[ev_sites["status"] != "E", "site_id"])
     rep["closed_ev_sites_dropped"] = int(sr["site_id"].isin(closed_ev).sum())
@@ -94,7 +97,7 @@ def build_inventories(sr, ev_sites, ev_params, poi, stated, area, node, tt_ids, 
                         "lon": rec["lon"].to_numpy(), "lat": rec["lat"].to_numpy(), "h3_15": rec["h3_r15"].to_numpy(), "stated": rec["stated_capacity"].to_numpy(float), "closed": False})
     fb = {k: v for k, v in prior_t.items()}
     s_tr, prior_s = inv.single_source(rec, fallback=fb)
-    s_tr["node"] = s_tr["tt_site"].map(nd)
+    s_tr["node"] = s_tr["tt_site"].map(nd).astype(np.int64)  # every record's site has a node: a missing one would make the ids floats
     rep["single_provider"] = {"truck": best, "ev": "afdc"}
     rep["single_truck_prior"] = prior_s
     # AFDC lists every charger of its own: a record each, with its listed ports and its status
@@ -105,7 +108,7 @@ def build_inventories(sr, ev_sites, ev_params, poi, stated, area, node, tt_ids, 
                         "lon": ae["afdc_lon"].to_numpy(), "lat": ae["afdc_lat"].to_numpy(), "h3_15": inv.lookup(ae["site_id"], sr["site_id"], sr["site_h3_15"], 0),
                         "stated": np.where(ae["site_class"] == "ev_dc", ae["ports_dc"], ae["ports_l2"]).astype(float), "closed": (ae["status"] != "E").to_numpy()})
     s_ev, prior_ev = inv.single_source(rec)
-    s_ev["node"] = s_ev["tt_site"].map(nd)
+    s_ev["node"] = s_ev["tt_site"].map(nd).astype(np.int64)
     s_ev = _ev_params(s_ev, ev_params, class_med)
     rep["single_counts"] = {"truck_records": len(s_tr), "ev_records": len(s_ev), "ev_closed": int((~s_ev["open"]).sum())}
     s_tr = s_tr.assign(**{c: np.nan for c in (*EV_PARAMS, "lambda_peak_per_h")})

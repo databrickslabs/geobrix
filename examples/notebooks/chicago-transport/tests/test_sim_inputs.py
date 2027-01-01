@@ -69,6 +69,18 @@ def test_a_site_without_a_road_node_or_travel_times_is_left_out_and_counted():
     assert out["report"]["dropped_no_node_or_tt"] >= 2
 
 
+def test_the_sites_left_out_are_counted_by_class_and_by_what_they_lack():
+    out = _build(node=_frames()["node"].iloc[:5], tt_ids=np.array([1, 2, 3, 4, 6]))   # 6 has travel times but no node; 7 has neither; 5 has a node but no times
+    by = out["report"]["dropped_by_class"]
+    assert by == {"ev_dc": {"no_node": 1, "no_travel_times": 1}, "ev_l2": {"no_node": 1, "no_travel_times": 1}}
+    assert out["report"]["dropped_no_node_or_tt"] == 3
+
+
+def test_the_node_of_every_record_of_the_single_source_is_a_64_bit_integer():
+    out = _build()
+    assert out["sites_single"]["node"].dtype == np.int64 and out["sites"]["node"].dtype == np.int64
+
+
 def test_demand_rows_get_origin_and_destination_nodes_from_their_cells_and_a_cell_the_graph_cannot_place_stays_out():
     d = pd.DataFrame({"segment": ["T3", "E5", "E5"], "tod": ["TOD5"] * 3, "origin_h3_r9": [1, 2, 3], "dest_h3_r9": [4, 4, 4], "trips": [10.0, 5.0, 2.0]})
     node = {"truck": {1: 100, 4: 104}, "ev": {2: 200, 4: 104, 3: -1}}

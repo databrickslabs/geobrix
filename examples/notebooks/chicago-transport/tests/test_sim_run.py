@@ -19,7 +19,8 @@ def test_a_run_is_deterministic_for_a_seed():
 
 def test_the_metrics_have_the_metric_columns_and_no_nan():
     m = run.run_one(P, toy_inputs())["metrics"]
-    assert list(run.METRIC_COLS) == ["overflow", "p95_wait_min", "mean_wait_min", "share_wait_over_30", "idle_site_share", "absorbed_by_ring", "n_agents"]
+    assert list(run.METRIC_COLS) == ["overflow", "served_share", "p95_wait_min", "mean_wait_min", "share_wait_over_30", "mean_ttp_min", "p95_ttp_min", "idle_site_share",
+                                     "absorbed_by_ring", "n_agents"]
     for c in run.METRIC_COLS:
         assert c in m and np.isfinite(m[c]), c
     assert m["n_agents"] == 7
@@ -30,7 +31,7 @@ def test_the_run_returns_density_site_state_and_parked_tables():
     assert set(out) >= {"metrics", "density_r9", "density_r10", "site_state", "parked"}
     assert list(out["density_r9"].columns) == ["t", "h3_r9", "n_trucks", "n_evs", "n_general"]
     assert list(out["density_r10"].columns) == ["t", "h3_r10", "n_trucks", "n_evs", "n_general"]
-    assert list(out["site_state"].columns) == ["t", "site_id", "occupied", "queue", "reserved"]
+    assert list(out["site_state"].columns) == ["t", "site_id", "occupied", "queue", "reserved", "agents"]
     assert len(out["density_r9"]) > 0 and len(out["site_state"]) > 0
     slices = out["density_r9"]["t"].nunique()  # a slice is recorded every 5 minutes and has rows when a vehicle is on a road or at a site
     assert 0 < slices <= 4 * 12
@@ -113,20 +114,17 @@ def test_apply_runs_returns_one_manifest_row_per_run_and_writes_the_tables(tmp_p
             assert (tmp_path / "out" / p.split("/")[-1] / f"{name}.parquet").exists()
 
 
-def test_a_wait_runs_from_the_first_arrival_at_a_site_and_a_vehicle_that_reached_none_has_no_wait():
+def test_a_wait_runs_from_the_first_arrival_at_a_site_to_the_service_and_only_the_served_have_one():
     from types import SimpleNamespace
 
     from chicago.sim import state as st
 
     ag = st.Agents(4)
     ag.local[:] = False
-    ag.t_end[:] = np.nan
-    ag.t_first_arr[1] = 500.0              # arrived at 500 s and is still waiting at the end of the run
-    ag.t_first_arr[2], ag.t_end[2] = 800.0, 1400.0   # arrived at 800 s, left the road at 1400 s without service
+    ag.t_first_arr[1] = 500.0              # arrived at 500 s and is still waiting at the end of the run: no wait, a censored time to a place
     sim = SimpleNamespace(agents=ag, t_final=3600.0, ep_agent=[np.array([0])], ep_wait=[np.array([120.0])])   # agent 0 was served after 120 s
-    idx, w, served = run._episodes(sim)
-    assert idx.tolist() == [0, 1, 2] and served.tolist() == [True, False, False]   # agent 3 reached no site: no wait
-    assert w.tolist() == pytest.approx([2.0, (3600 - 500) / 60.0, 10.0])
+    idx, w = run._episodes(sim)
+    assert idx.tolist() == [0] and w.tolist() == pytest.approx([2.0])
 
 
 def test_a_run_writes_its_progress_to_the_heartbeat_file(tmp_path):
@@ -197,3 +195,8 @@ def test_a_run_that_spills_its_tables_to_disk_writes_the_same_tables_as_one_that
         pd.testing.assert_frame_equal(got, want, check_dtype=True)
     assert not list((tmp_path / "spill").glob("*.parquet"))      # the parts are gone once the table is written
     assert len(spilled["density_r9"]) == len(kept["density_r9"])
+
+
+def test_the_table_of_the_metrics_holds_every_metric_of_a_run():
+    cols = [c.split()[0] for c in grid.SIM_TABLES["sim_metrics"].split(", ")]
+    assert set(run.METRIC_COLS) <= set(cols)

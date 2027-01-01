@@ -57,8 +57,15 @@ def tree(road, root, direction, limit=np.inf):
 class CompactTree:
     """The nodes a bounded search reached and the predecessor of each, so it can be kept without the whole region's arrays."""
 
-    def __init__(self, nodes, pred, limit):
-        self.nodes, self.pred, self.limit = nodes, pred, limit
+    def __init__(self, nodes, pred, limit, dist=None):
+        self.nodes, self.pred, self.limit, self.dist = nodes, pred, limit, dist
+
+    def dist_of(self, x):
+        """The seconds from the root to each of `x` (inf where the search did not reach)."""
+        x = np.asarray(x, dtype=np.int64)
+        pos = np.clip(np.searchsorted(self.nodes, x), 0, max(len(self.nodes) - 1, 0))
+        hit = (self.nodes[pos] == x) if len(self.nodes) else np.zeros(len(x), bool)
+        return np.where(hit, self.dist[pos], np.inf) if self.dist is not None else np.where(hit, 0.0, np.inf)
 
     def pred_of(self, x):
         x = np.asarray(x, dtype=np.int64)
@@ -94,7 +101,7 @@ class TreeCache:
         dist, pred = tree(self.road, root, self.direction, limit=limit)
         self.searches += 1
         reached = np.flatnonzero(np.isfinite(dist))
-        ent = CompactTree(reached.astype(np.int32), pred[reached].astype(np.int32), limit)
+        ent = CompactTree(reached.astype(np.int32), pred[reached].astype(np.int32), limit, dist[reached].astype(np.float32))
         old = self.d.pop(int(root), None)
         if old is not None:
             self.entries -= len(old.nodes)

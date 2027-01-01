@@ -892,7 +892,7 @@ def test_cached_copy_is_redownloaded_when_the_etag_differs(stream_server, tmp_pa
 
 def _range_server(
     monkeypatch, body, *, honor=True, last_modified=None, short=None, flood=None, length_off=0, sent=None,
-    encoding=None, drop=None, content_range=None, cut=None,
+    encoding=None, drop=None, content_range=None, cut=None, drop_whole=0, drop_probe=0,
 ):  # fmt: skip
     """A local server of ``body`` at ``/f.zip`` that honors ``Range`` (206) unless ``honor`` is False (200, whole).
 
@@ -902,15 +902,23 @@ def _range_server(
     ``Content-Length`` (the body sent is that long too). ``encoding`` is sent as the ``Content-Encoding`` of every
     part; ``drop`` is a start whose first answer breaks off half way; ``content_range`` maps a start to the
     ``Content-Range`` its part is sent with (None: none); ``cut`` is a start whose part is sent one byte short with
-    no ``Content-Length``. Returns (url, ranges asked for, stop).
+    no ``Content-Length``. The first ``drop_whole`` answers to a request with no ``Range`` break off half way, and the
+    first ``drop_probe`` answers to a one-byte probe hang up before any header. Returns (url, ranges asked for, stop).
     """
     asked = []
     tries = {}
+    dropped = {"whole": 0, "probe": 0}
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             rng = self.headers.get("Range")
             asked.append(rng)
+            if rng == "bytes=0-0" and dropped["probe"] < drop_probe:
+                dropped["probe"] += 1
+                self.close_connection = (
+                    True  # no status line: the client sees the connection close
+                )
+                return
             lm = (
                 last_modified(0 if rng is None else int(rng[6:].split("-")[0]))
                 if last_modified
@@ -958,6 +966,15 @@ def _range_server(
                 return
             part = part + b"y" * length_off
             self.send_header("Content-Length", str(len(part)))
+            if (
+                rng is None and dropped["whole"] < drop_whole
+            ):  # says the whole file, sends half, hangs up
+                dropped["whole"] += 1
+                self.end_headers()
+                self.wfile.write(part[: len(part) // 2])
+                self.wfile.flush()
+                self.close_connection = True
+                return
             if (
                 status == 206 and drop == s and tries[s] == 1
             ):  # says the whole part, sends half, hangs up
@@ -1141,6 +1158,60 @@ def test_download_ranges_tries_a_dropped_part_again(monkeypatch, tmp_path):
         stop()
     assert open(out, "rb").read() == _BODY
     assert asked.count("bytes=3000-3999") == 2  # once broken, once whole
+
+
+def test_download_tries_a_dropped_stream_again(monkeypatch, tmp_path):
+    # a connection that drops part way is tried again from the start, under the same checks
+    url, asked, stop = _range_server(monkeypatch, _BODY, drop_whole=1)
+    out = str(tmp_path / "f.zip")
+    try:
+        _http.download(url, out, allowed_hosts=[".public.test"])
+    finally:
+        stop()
+    assert open(out, "rb").read() == _BODY
+    assert asked.count(None) == 2  # once broken, once whole
+
+
+def test_download_gives_up_after_its_tries_and_leaves_no_file(monkeypatch, tmp_path):
+    url, asked, stop = _range_server(monkeypatch, _BODY, drop_whole=10)
+    out = str(tmp_path / "f.zip")
+    try:
+        with pytest.raises(OSError):
+            _http.download(url, out, allowed_hosts=[".public.test"])
+    finally:
+        stop()
+    assert asked.count(None) == _http._RANGE_TRIES
+    assert not os.path.exists(out)
+
+
+def test_download_does_not_try_a_refused_host_again(monkeypatch, tmp_path):
+    url, asked, stop = _range_server(monkeypatch, _BODY, drop_whole=1)
+    try:
+        with pytest.raises(_http.RefusedHref):
+            _http.download(url, str(tmp_path / "f.zip"), allowed_hosts=["other.test"])
+    finally:
+        stop()
+    assert asked == []
+
+
+def test_probe_range_tries_a_dropped_connection_again(monkeypatch):
+    url, asked, stop = _range_server(monkeypatch, _BODY, drop_probe=1)
+    try:
+        probe = _http.probe_range(url, [".public.test"])
+    finally:
+        stop()
+    assert probe.supports_range and probe.size == len(_BODY)
+    assert asked == ["bytes=0-0", "bytes=0-0"]
+
+
+def test_probe_range_gives_up_after_its_tries(monkeypatch):
+    url, asked, stop = _range_server(monkeypatch, _BODY, drop_probe=10)
+    try:
+        with pytest.raises(OSError):
+            _http.probe_range(url, [".public.test"])
+    finally:
+        stop()
+    assert asked == ["bytes=0-0"] * _http._RANGE_TRIES
 
 
 def test_download_ranges_removes_its_parts_when_a_part_fails(monkeypatch, tmp_path):

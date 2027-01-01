@@ -509,7 +509,45 @@ def download(
     is not a download; ``outpath`` is removed). With ``expected_etag`` the response's ``ETag`` is compared by its opaque
     value (``W/`` and quotes ignored). A response that sends none is not checked. A differing ETag is a warning when the
     size matched ``expected_size`` (a CDN may send another ETag on a GET than on a probe), and an ``OSError`` when no
-    size was expected to vouch for the file."""
+    size was expected to vouch for the file.
+
+    A connection that drops or times out is tried again from the start, ``_RANGE_TRIES`` times in all (since 0.6.2); a
+    refusal, an HTTP error status or a failed check is not."""
+    dropped = _dropped_errors()
+    for attempt in range(_RANGE_TRIES):
+        try:
+            return _download_once(
+                url,
+                outpath,
+                allowed_hosts,
+                timeout,
+                expected_size,
+                expected_etag,
+                max_bytes,
+            )
+        except dropped:
+            if attempt == _RANGE_TRIES - 1:
+                raise
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _dropped_errors() -> tuple:
+    """The errors of a dropped or timed-out connection: the ones a request is tried again for. A refusal (the host
+    check, a redirect), an HTTP error status and a failed size or ETag check are none of them.
+    """
+    import requests
+
+    return (
+        requests.exceptions.ConnectionError,
+        requests.exceptions.ChunkedEncodingError,
+        requests.exceptions.Timeout,
+    )
+
+
+def _download_once(
+    url, outpath, allowed_hosts, timeout, expected_size, expected_etag, max_bytes
+) -> str:
+    """One attempt of ``download``."""
     limits = [v for v in (expected_size, max_bytes) if v is not None]
     limit = min(limits) if limits else None
     session = _session()
@@ -847,8 +885,21 @@ def probe_range(
     """Whether ``url`` serves byte ranges, judged under the checks above (the same host and redirect checks as every
     fetch here). One byte is asked for (``Range: bytes=0-0``) and the body is not read: a 206 means ranges are
     honored (the size is the total in ``Content-Range``); a 200 means the server ignores ``Range`` and would send the
-    whole file (the size is its ``Content-Length``), whatever ``Accept-Ranges`` advertises.
+    whole file (the size is its ``Content-Length``), whatever ``Accept-Ranges`` advertises. A connection that drops or
+    times out is tried again, ``_RANGE_TRIES`` times in all (since 0.6.2).
     """
+    dropped = _dropped_errors()
+    for attempt in range(_RANGE_TRIES):
+        try:
+            return _probe_once(url, allowed_hosts, timeout)
+        except dropped:
+            if attempt == _RANGE_TRIES - 1:
+                raise
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _probe_once(url, allowed_hosts, timeout) -> RangeProbe:
+    """One attempt of ``probe_range``."""
     session = _session()
     try:
         resp, _target_ = _follow(

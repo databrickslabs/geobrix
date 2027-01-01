@@ -891,16 +891,21 @@ def test_cached_copy_is_redownloaded_when_the_etag_differs(stream_server, tmp_pa
 
 
 def _range_server(
-    monkeypatch, body, *, honor=True, last_modified=None, short=None, flood=None, length_off=0, sent=None
+    monkeypatch, body, *, honor=True, last_modified=None, short=None, flood=None, length_off=0, sent=None,
+    encoding=None, drop=None, content_range=None, cut=None,
 ):  # fmt: skip
     """A local server of ``body`` at ``/f.zip`` that honors ``Range`` (206) unless ``honor`` is False (200, whole).
 
     ``last_modified(start)`` gives the Last-Modified of the part that starts at ``start``; ``short`` is a start whose
     part is sent one byte short; ``flood`` is a start whose part is followed by up to 64 MiB more, with no
     ``Content-Length`` (the bytes the server got out are added to ``sent``); ``length_off`` is added to every
-    ``Content-Length`` (the body sent is that long too). Returns (url, ranges asked for, stop).
+    ``Content-Length`` (the body sent is that long too). ``encoding`` is sent as the ``Content-Encoding`` of every
+    part; ``drop`` is a start whose first answer breaks off half way; ``content_range`` maps a start to the
+    ``Content-Range`` its part is sent with (None: none); ``cut`` is a start whose part is sent one byte short with
+    no ``Content-Length``. Returns (url, ranges asked for, stop).
     """
     asked = []
+    tries = {}
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -920,6 +925,14 @@ def _range_server(
                 extra = {"Content-Range": f"bytes {s}-{e}/{len(body)}"}
                 if short == s:
                     part = part[:-1]
+                if content_range and s in content_range:
+                    if content_range[s] is None:
+                        del extra["Content-Range"]
+                    else:
+                        extra["Content-Range"] = content_range[s]
+                if encoding:
+                    extra["Content-Encoding"] = encoding
+                tries[s] = tries.get(s, 0) + 1
             self.send_response(status)
             for k, v in extra.items():
                 self.send_header(k, v)
@@ -937,8 +950,22 @@ def _range_server(
                     pass
                 sent.append(out)
                 return
+            if (
+                status == 206 and cut == s
+            ):  # no length: the closed connection ends the body
+                self.end_headers()
+                self.wfile.write(part[:-1])
+                return
             part = part + b"y" * length_off
             self.send_header("Content-Length", str(len(part)))
+            if (
+                status == 206 and drop == s and tries[s] == 1
+            ):  # says the whole part, sends half, hangs up
+                self.end_headers()
+                self.wfile.write(part[: len(part) // 2])
+                self.wfile.flush()
+                self.close_connection = True
+                return
             self.end_headers()
             self.wfile.write(part)
 
@@ -1085,6 +1112,86 @@ def test_download_ranges_applies_the_allow_list(monkeypatch, tmp_path):
     finally:
         stop()
     assert asked == []
+
+
+def _ranges(url, out, **kw):
+    return _http.download_ranges(
+        url, out, allowed_hosts=[".public.test"], expected_size=len(_BODY), part_bytes=1000, parts=2, **kw
+    )  # fmt: skip
+
+
+def test_download_ranges_refuses_an_encoded_part(monkeypatch, tmp_path):
+    # the byte counts are of the file itself: a part sent gzip-encoded is refused before a byte is written
+    url, _, stop = _range_server(monkeypatch, _BODY, encoding="gzip")
+    out = str(tmp_path / "f.zip")
+    try:
+        with pytest.raises(OSError, match=r"Content-Encoding 'gzip'"):
+            _ranges(url, out)
+    finally:
+        stop()
+    assert not os.path.exists(out)
+
+
+def test_download_ranges_tries_a_dropped_part_again(monkeypatch, tmp_path):
+    url, asked, stop = _range_server(monkeypatch, _BODY, drop=3000)
+    out = str(tmp_path / "f.zip")
+    try:
+        _ranges(url, out)
+    finally:
+        stop()
+    assert open(out, "rb").read() == _BODY
+    assert asked.count("bytes=3000-3999") == 2  # once broken, once whole
+
+
+def test_download_ranges_removes_its_parts_when_a_part_fails(monkeypatch, tmp_path):
+    from databricks.labs.gbx.pyrx.core import local_temp
+
+    made = []
+    real = local_temp.new_local_temp_dir
+
+    def spy(prefix):
+        made.append(real(prefix))
+        return made[-1]
+
+    monkeypatch.setattr(local_temp, "new_local_temp_dir", spy)
+    url, _, stop = _range_server(monkeypatch, _BODY, short=5000)
+    out = str(tmp_path / "f.zip")
+    try:
+        with pytest.raises(OSError, match=r"bytes 5000-5999"):
+            _ranges(url, out)
+    finally:
+        stop()
+    assert made and not os.path.exists(made[0])  # the local parts folder is gone
+    assert not os.path.exists(out)
+
+
+def test_download_ranges_refuses_a_short_part_with_no_length(monkeypatch, tmp_path):
+    url, _, stop = _range_server(monkeypatch, _BODY, cut=4000)
+    out = str(tmp_path / "f.zip")
+    try:
+        with pytest.raises(
+            OSError, match=r"bytes 4000-4999/10500 arrived as 999 bytes"
+        ):
+            _ranges(url, out)
+    finally:
+        stop()
+    assert not os.path.exists(out)
+
+
+@pytest.mark.parametrize("sent", ["bytes 0-999/10500", None], ids=["wrong", "missing"])
+def test_download_ranges_refuses_a_part_whose_content_range_is_not_its_range(
+    monkeypatch, tmp_path, sent
+):
+    url, _, stop = _range_server(monkeypatch, _BODY, content_range={2000: sent})
+    out = str(tmp_path / "f.zip")
+    try:
+        with pytest.raises(
+            OSError, match=r"asked for bytes 2000-2999/10500, the server sent 206"
+        ):
+            _ranges(url, out)
+    finally:
+        stop()
+    assert not os.path.exists(out)
 
 
 def test_download_ranges_stops_a_part_that_runs_past_its_range(monkeypatch, tmp_path):

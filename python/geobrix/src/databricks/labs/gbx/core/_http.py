@@ -663,7 +663,8 @@ def _fetch_range(url, allowed_hosts, timeout, s, e, size, path):
     """Stream bytes ``s``..``e`` of ``url`` (a file of ``size`` bytes) to ``path``; ``(ETag, Last-Modified)`` of the
     answer. A 200 raises ``_RangesIgnored`` (the caller falls back to one ``download``, capped at the probed size). A
     wrong ``Content-Range`` or ``Content-Length`` raises ``OSError`` before a byte is written, and a stream that runs
-    past the range is cut off with ``OSError`` as soon as it does; a short one raises after it. A dropped connection
+    past the range is cut off with ``OSError`` as soon as it does; a short one raises after it. A part sent with a
+    ``Content-Encoding`` other than identity is refused before a byte is written. A dropped connection
     is tried again, ``_RANGE_TRIES`` times in all."""
     import requests
 
@@ -690,6 +691,14 @@ def _fetch_range(url, allowed_hosts, timeout, s, e, size, path):
                         "Fix: the file changed or the server does not serve ranges; run the download again."
                     )
                 n = e - s + 1
+                # the counts below are of the file itself, not of an encoding of it
+                coding = resp.headers.get("Content-Encoding") or "identity"
+                coding = coding.strip().lower()
+                if coding != "identity":
+                    raise OSError(
+                        f"{url!r}: {want} came with Content-Encoding {coding!r}, though identity was asked for. "
+                        "Fix: the server does not serve this range as asked; run the download again."
+                    )
                 length = resp.headers.get("Content-Length")
                 if length is not None and length.strip() != str(n):
                     raise OSError(

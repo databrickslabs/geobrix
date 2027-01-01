@@ -1281,24 +1281,19 @@ def _narrow_laz(cur, start: int, end: int, emit, lost, spans):
 
     Where damage starts is not known: after a seek lazrs 0.9.0 decodes a damaged
     chunk without an error up to the damage and returns garbage after it, so a
-    read of a piece of a chunk proves nothing about the points around it. Every
-    chunk but the last holds exactly the LAZ chunk size, so a chunk that does not
-    decode whole is damaged. The last chunk holds fewer points, and a header can
-    declare more than the file holds; a failed whole read of it cannot be told
-    from that, so the last chunk is read in pieces (:func:`_narrow_pieces`): the
-    points that decode are kept. Returns True when any point was read."""
+    read of a piece of a chunk proves nothing about the points around it. This
+    holds for the last chunk too. A header that declares more points than the file
+    holds, with every byte of the chunk present, fails its whole read the same way
+    as a damaged chunk, and nothing in the file tells the two apart, so the points
+    of such a last chunk are lost as well. Returns True when any point was read."""
     kept = False
-    last = spans[-1][2] if spans else None
     for first, stop, index in spans:
         a, b = max(start, first), min(end, stop)
         if a >= b:
             continue
         points, err = _try(cur, first, stop - first)
         if points is None:
-            if index == last:
-                kept |= yield from _narrow_pieces(cur, a, b, emit, lost, (index, index))
-            else:
-                lost.add(a, b, err, (index, index))
+            lost.add(a, b, err, (index, index))
             continue
         kept = True
         whole = (a, b) == (first, stop)

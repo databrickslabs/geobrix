@@ -225,7 +225,8 @@ Serverless:
   The reader sets aside the garbage points that lie outside the header bounds, and reads the few that lie inside them.
   When `on_error` is `skip` or `quarantine`, a LAZ file whose header declares more points than
   its chunk table holds is read up to the points the table holds. Any other read of such a file
-  fails.
+  fails. A header that declares more points than the last chunk holds loses that chunk whole,
+  because the file cannot show it apart from damage. The record names the chunk and the points lost.
 - **Parallelism is per file** — one InputPartition per file. A directory of many tiles
   parallelizes naturally across executors. A handful of very large files limits parallelism
   to the file count, so split or tile upstream if you need more executors engaged.

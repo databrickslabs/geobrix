@@ -201,17 +201,30 @@ if ! cd "$PROJECT_ROOT/docs"; then
 fi
 
 # docs/node_modules is untracked, so a linked worktree has none. Link the main checkout's when both lock files are
-# the same; otherwise say how to install.
-if [ ! -e node_modules ]; then
-    NM="$(gbx_resolve_untracked docs/node_modules)" || NM=""
-    if [ -n "$NM" ] && cmp -s package-lock.json "$(dirname "$NM")/package-lock.json"; then
+# the same; otherwise say how to install. A link made before is checked on every run: it must still resolve, and the
+# lock files must still match.
+node_modules_fail() {
+    echo -e "${RED}PRECONDITION MISSING: $1; the docs build not run${NC}"
+    EXIT_CODE=1
+    restart_servers
+    exit $EXIT_CODE
+}
+if [ -L node_modules ] || [ ! -e node_modules ]; then
+    if [ ! -L node_modules ]; then
+        NM="$(gbx_resolve_untracked docs/node_modules)" || NM=""
+        [ -n "$NM" ] || node_modules_fail "docs/node_modules (run 'npm ci' in docs/)"
+        cmp -s package-lock.json "$(dirname "$NM")/package-lock.json" \
+            || node_modules_fail "docs/node_modules: the main checkout's package-lock.json differs from this one (run 'npm ci' in docs/)"
         ln -s "$NM" node_modules
-    else
-        echo -e "${RED}PRECONDITION MISSING: docs/node_modules (run 'npm ci' in docs/); the docs build not run${NC}"
-        EXIT_CODE=1
-        restart_servers
-        exit $EXIT_CODE
     fi
+    NM="$(readlink node_modules)"
+    [ -d node_modules ] \
+        || node_modules_fail "docs/node_modules links to $NM, which is gone (remove the link with 'rm docs/node_modules', then run 'npm ci' in docs/ or run again)"
+    cmp -s package-lock.json "$(dirname "$NM")/package-lock.json" \
+        || node_modules_fail "docs/node_modules links to $NM, whose package-lock.json differs from this one (remove the link with 'rm docs/node_modules', then run 'npm ci' in docs/)"
+    # webpack keeps its cache under node_modules/.cache, which is the main checkout's: build without it
+    export DOCUSAURUS_NO_PERSISTENT_CACHE=1
+    echo -e "${CYAN}docs/node_modules is the main checkout's ($NM); building without the persistent webpack cache.${NC}"
 fi
 
 # Clear stale Docusaurus cache + prior build so a corrupt cache can't break a

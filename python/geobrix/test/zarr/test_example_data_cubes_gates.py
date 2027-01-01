@@ -378,3 +378,73 @@ def test_each_step_of_notebook_03_is_gated_on_its_stamp():
         'persist(vessel_hours_table, ship_hours, stamp("vessel_hours", exposure_stamp)'
         in code
     )
+
+
+NOTEBOOK_04 = CONFIG_NB.parent / "04_forecast_gefs.ipynb"
+
+
+@pytest.mark.parametrize(
+    "label, needs",
+    [
+        ("gefs", ["BUCKET", "f'{run:%Y-%m-%dT%H}'", "MEMBERS", "LEADS", "MESSAGES"]),
+        (
+            "cube",
+            ["[run_stamp(r) for r in RUNS]", "WINDOW", "VARIABLES", "CHUNKS", "ATTRS"],
+        ),
+        (
+            "tiles",
+            ["[run_stamp(r) for r in runs]", "WINDOW", "VARIABLES", "separatebands"],
+        ),
+        ("append", ["run_stamp(NEXT_RUN)"]),
+        ("pyramid", ["cube_stamp", "table_id", "WebMercatorQuad", "prmsl", "SHARDS"]),
+        ("ports", ["cube_stamp", "PORTS", "bilinear", "FIRST"]),
+        ("ensemble", ["ports_stamp"]),
+    ],
+)
+def test_each_stamp_of_notebook_04_names_its_inputs(label, needs):
+    """The same pin for the forecast notebook: a stamp that drops an input keeps a stale run, store, pyramid or table."""
+    inputs = _stamp_inputs(NOTEBOOK_04)
+    assert label in inputs, f"notebook 04 has no stamp({label!r}, ...)"
+    args = {  # each argument whole; a string constant without its quotes
+        a[1:-1] if a[:1] in "'\"" and a[-1:] == a[:1] else a
+        for a in inputs[label].split(" | ")
+    }
+    for need in needs:
+        assert (
+            need in args
+        ), f"stamp({label!r}) no longer includes {need}: {sorted(args)}"
+
+
+def test_each_step_of_notebook_04_is_gated_on_its_stamp():
+    """Each kept step of notebook 04 goes through a helper of config_nb. The GRIB tiles are a stamped table, the store
+    is stamped last after its create and its tag, the append adds its own stamp after it lands, and the append's write
+    id comes from that stamp.
+    """
+    code = _code_of(NOTEBOOK_04)
+    assert (
+        "stamped_dir(run_dir(run), run_stamp(run), build)" in code
+    )  # each run's files
+    assert "persist(table, lambda: gefs_tiles(runs), stamp(" in code  # a file read once
+    assert (
+        "tiles = tiles_of(tiles_table, ALL_RUNS)" in code
+    )  # one table of the three runs' tiles
+    assert "runs_of(tiles_of(tiles_table, ALL_RUNS), [NEXT_RUN])" in code
+    assert (
+        "table_stamp(cube_table) not in (cube_stamp, appended_stamp)" in code
+    )  # the create is kept before and after the append
+    create = "set_table_stamp(cube_table, cube_stamp)"
+    assert code.index('mode="create"') < code.index(create)
+    assert code.index("gbx_zarr_tag(") < code.index(create)
+    assert (
+        "appended_stamp = f\"{cube_stamp}+{stamp('append', run_stamp(NEXT_RUN))}\""
+        in code
+    )
+    assert "table_stamp(cube_table) != appended_stamp" in code
+    append = "set_table_stamp(cube_table, appended_stamp)"
+    assert code.index('mode="append"') < code.index(append)
+    assert "write_id=hashlib.sha256(appended_stamp.encode())" in code
+    assert 'stamped_dir(pyramid, stamp("pyramid", cube_stamp, table_id' in code
+    assert "persist(ports_table, port_members, ports_stamp" in code
+    assert (
+        'persist(ensemble_table, port_ensemble, stamp("ensemble", ports_stamp)' in code
+    )

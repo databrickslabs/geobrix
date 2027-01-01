@@ -9,6 +9,7 @@ Example notebooks that use **Zarr as the lens on a data cube**: a weather grid w
 | [`01_energy_assets_hrrr`](01_energy_assets_hrrr.ipynb) | University Lands wells and pipelines in Winter Storm Uri. It stages 192 hourly NOAA HRRR analyses over a box on the Permian Basin as one Zarr cube. It registers and tags the cube. It then samples the cube for every hour at 28,753 University Lands wells with the bilinear method, and along 1,475 pipeline segments. It reads one archive hour in place and checks it against the cube at every well. Two warehouse recipes run in SQL on the two tables. A native pyramid and a web map pyramid of the cube are each drawn on a map. |
 | [`02_crop_fields_gridmet`](02_crop_fields_gridmet.ipynb) | Corn fields against a season of daily weather. It takes the 2024 corn fields of Story County, Iowa, from the USDA Crop Sequence Boundaries. It reads gridMET daily maximum temperature and vapour pressure deficit for 2024 from NetCDF and writes them as one managed Zarr store over Iowa. It computes the mean, the maximum and the coverage of each field for every day from April to October. A SQL recipe counts the heat-stress days of each field. It builds a native pyramid of the season's temperature, and draws July on a map. |
 | [`03_shipping_ais_era5`](03_shipping_ais_era5.ipynb) | Cargo ships and tankers in Hurricane Helene. It copies five days of AIS ship positions over the Gulf of Mexico, 508,043 positions of 1,270 ships. It copies hourly ERA5 wind and wave height for the same box and days as one Zarr cube, then registers and tags it. It reads the cube at each position and its own time, linear in time and bilinear in space. A SQL query counts the ships over each wave height from 2 m to 6 m: 10 ships met seas over 4 m, and none over 5 m. The highest was 4.91 m. |
+| [`04_forecast_gefs`](04_forecast_gefs.ipynb) | The NOAA GEFS ensemble forecast of Hurricane Helene as one cube, by run, lead and member. It fetches only the three GRIB messages it needs from each file, as byte ranges: 4.8% of the whole files. It reads the GRIB files with `raster_gbx` and writes one managed Zarr store with CF forecast axes. It draws a pyramid with a slider for each axis, and reads every run that forecasts one valid hour. It samples seven Gulf ports and keeps the latest run for each valid hour in SQL. Last, it appends the next run to the store and the pyramid. |
 
 `config_nb` holds the install, the Unity Catalog location and the function registration. It also holds the helpers that keep a step when its input is the same and build it again when it changed. Each notebook runs it with `%run ./config_nb`. You do not run it on its own.
 
@@ -27,6 +28,10 @@ Example notebooks that use **Zarr as the lens on a data cube**: a weather grid w
 > - **Ship positions.** `AisDownloader` copies the daily AIS files that NOAA and the Bureau of Ocean Energy Management publish on MarineCadastre.gov. All five days come from one host, `noaaocm.blob.core.windows.net`. The [NOAA InPort record](https://www.fisheries.noaa.gov/inport/item/73064) gives Access Constraints "None" and Use Constraints "For coastal and ocean planning". It states no licence text. The reports come from the US Coast Guard's receivers on land and are cut to the US Exclusive Economic Zone. The files are cut and thinned, so they are modified data.
 > - **Weather.** `ArcoEra5Downloader` copies a box and a range of hours of Google's ARCO-ERA5, a Zarr copy of ERA5. ECMWF produces ERA5 for the Copernicus Climate Change Service. The [Climate Data Store](https://cds.climate.copernicus.eu/datasets/reanalysis-era5-single-levels) gives its licence as CC BY 4.0, DOI 10.24381/cds.adbb2d47. The cube contains modified Copernicus Climate Change Service information. Neither the European Commission nor ECMWF is responsible for any use of it. The ARCO-ERA5 README says wave variables are missing, but the store holds the wave height this notebook reads.
 >
+> **Data, notebook 04: NOAA GEFS and the USDOT Major Ports.**
+> - **Forecast.** `GefsDownloader` reads the 0.5 degree GEFS files on the public `noaa-gefs-pds` bucket, in NOAA's Open Data Dissemination program. The [AWS Registry of Open Data](https://registry.opendata.aws/noaa-gefs/) states: "NOAA data disseminated through NODD are open to the public and can be used as desired." NOAA requests attribution, and does not allow any claim of endorsement or affiliation. Modified data may not be called original, unaltered NOAA data. The files hold three messages of each original, cut to a box, so they are modified data. The registry asks for this citation: "NOAA Global Ensemble Forecast System (GEFS) was accessed on `DATE` from https://registry.opendata.aws/noaa-gefs."
+> - **Ports.** The seven port coordinates are from the Major Ports layer of the National Transportation Atlas Database, published by the USDOT Bureau of Transportation Statistics. The layer states no terms, so credit the Bureau of Transportation Statistics.
+>
 > The notebooks need no login and no sample data.
 
 <!-- BEGIN GENERATED what-this-shows -->
@@ -34,19 +39,25 @@ Example notebooks that use **Zarr as the lens on a data cube**: a weather grid w
 
 ### Capabilities
 
-- [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](https://databrickslabs.github.io/geobrix/docs/api/stac): 9 Python helpers.
+- [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](https://databrickslabs.github.io/geobrix/docs/api/stac): 11 Python helpers.
 - [Zarr data cubes: read, write, version and maintain Zarr stores](https://databrickslabs.github.io/geobrix/docs/readers/zarr): 8 Python helpers.
+- [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers): 2 formats.
 - [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](https://databrickslabs.github.io/geobrix/docs/api/vizx): 2 Python helpers.
-- [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers): 1 format.
+- [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 1 function.
+- [Raster tiles, large rasters, virtual tiles and raster I/O helpers](https://databrickslabs.github.io/geobrix/docs/api/tile-structure): 1 function.
 - [Read and write vector file formats: Shapefile, GeoPackage, File GDB and GeoJSON](https://databrickslabs.github.io/geobrix/docs/readers/vector): 1 format.
 
 ### Functions called
 
-Python helpers: `sample.AisDownloader`, `sample.AisDownloader.file_name`, `sample.ArcoEra5Downloader`, `sample.CsbDownloader`, `sample.EiaPipelinesDownloader`, `sample.GridmetDownloader`, `sample.HrrrZarrDownloader`, `sample.HrrrZarrDownloader.hour_path`, `sample.WellsDownloader`, `vizx.plot_interactive`, `vizx.zarr_cube_layer`, `zarr.gbx_zarr_pyramid`, `zarr.gbx_zarr_read`, `zarr.gbx_zarr_register`, `zarr.gbx_zarr_sample`, `zarr.gbx_zarr_sample_lines`, `zarr.gbx_zarr_tag`, `zarr.gbx_zarr_write`, `zarr.gbx_zarr_zonal_stats`.
+2 functions, by SQL name. The Python API drops the `gbx_` prefix.
+
+`gbx_rst_bandmetadata`, `gbx_rst_separatebands`
+
+Python helpers: `sample.AisDownloader`, `sample.AisDownloader.file_name`, `sample.ArcoEra5Downloader`, `sample.CsbDownloader`, `sample.EiaPipelinesDownloader`, `sample.GefsDownloader`, `sample.GefsDownloader.file_name`, `sample.GridmetDownloader`, `sample.HrrrZarrDownloader`, `sample.HrrrZarrDownloader.hour_path`, `sample.WellsDownloader`, `vizx.plot_interactive`, `vizx.zarr_cube_layer`, `zarr.gbx_zarr_pyramid`, `zarr.gbx_zarr_read`, `zarr.gbx_zarr_register`, `zarr.gbx_zarr_sample`, `zarr.gbx_zarr_sample_lines`, `zarr.gbx_zarr_tag`, `zarr.gbx_zarr_write`, `zarr.gbx_zarr_zonal_stats`.
 
 ### Formats
 
-[`geojson_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/geojson), [`netcdf_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/netcdf)
+[`geojson_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/geojson), [`netcdf_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/netcdf), [`raster_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/raster)
 
 ### Compute and products
 
@@ -95,6 +106,15 @@ Only `default` has been run and timed on Serverless. The cube always covers all 
 
 Only `default` has been run and timed on Serverless. `ladder1` was run once on a local Spark: 1,111,059 positions of 2,719 ships, on a grid of 133 x 257 cells. Alaska is not in the AIS files.
 
+### Notebook 04
+
+| `SIZE` | Members | Files a run |
+|---|---|---|
+| `default` | `gec00` and `gep01` to `gep05`, 6 members | 126 |
+| `ladder1` | `gec00` and `gep01` to `gep30`, all 31 members | 651 |
+
+The runs, the leads and the box are the same at both sizes. Only `default` has been run and timed on Serverless. `ladder1` was run once on a local Spark: 5,859 tiles of the three runs and 9,114 port rows, with every check passed. Its viewer draws the first six members, since the full product is 1,302 frames.
+
 ## What it writes
 
 Names are for `default`. Another size adds `_<size>` to the table names and to the folder.
@@ -126,3 +146,11 @@ The clip is shared by the sizes. The gridMET files and the cube are named by the
 - A registered table `<catalog>.<schema>.helene_era5_cube`, tagged `helene`.
 - A position table `<catalog>.<schema>.ais_exposure` with one row for each position. It keeps the AIS columns, such as `MMSI`, `BaseDateTime`, `LAT`, `LON` and `SOG`. It adds `u10`, `v10`, `swh`, `wind_speed` and `cube_version`. It is clustered by `MMSI` and `BaseDateTime`.
 - A ship-hour table `<catalog>.<schema>.ais_vessel_hours` with one row for each ship and hour. It holds the highest wave height and wind, the mean speed over ground and the position. It is clustered by `MMSI` and `hour`.
+
+### Notebook 04
+
+- The GRIB files of each run at `<Volume>/data-cubes/gefs-helene/gefs/<run>/`, one file for each member and lead, with a stamp beside each.
+- A tiles table `<catalog>.<schema>.gefs_grib_tiles` with one row for each variable of each file, cut to the box.
+- A managed Zarr store `<catalog>.<schema>.gefs_helene`: `prmsl`, `u10` and `v10`, as `init_time`, `lead_time`, `member`, `latitude` and `longitude`. The first version is tagged `two-runs`, and the latest holds three runs. Its files are under `<Volume>/data-cubes/gefs-helene/cubes/`.
+- A WebMercatorQuad pyramid of `prmsl` at `<Volume>/data-cubes/gefs-helene/pyramids/prmsl_webmercator.zarr`.
+- A port table `<catalog>.<schema>.gefs_port_members` with one row for each port, run, lead and member, and `gefs_port_ensemble` with the members folded into one row for each port, run and valid hour. Both are clustered by `asset_id` and `valid_time`.

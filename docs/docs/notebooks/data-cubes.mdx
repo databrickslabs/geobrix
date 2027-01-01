@@ -12,26 +12,32 @@ import ZarrNav from '@site/src/components/ZarrNav';
 
 ![Data cubes: stage a cube, register and tag it, sample it at assets, keep the samples as tables, and map the cube](../../../resources/images/diagrams/data-cubes/data-cubes-overview.png)
 
-A data cube is a weather grid with a time axis. This series uses [Zarr](../readers/zarr) as the lens on real cubes. Each notebook stages a public cube and reads it at real places. It keeps the result as a table that a SQL warehouse can query, and maps the cube. The first notebook samples a weather cube at wells and pipelines. The second takes per-field zonal statistics of a daily cube over corn fields. The third reads an hourly cube at moving ships, each at its own time.
+A data cube is a weather grid with a time axis. This series uses [Zarr](../readers/zarr) as the lens on real cubes. Each notebook stages a public cube and reads it at real places. It keeps the result as a table that a SQL warehouse can query, and maps the cube. The first notebook samples a weather cube at wells and pipelines. The second takes per-field zonal statistics of a daily cube over corn fields. The third reads an hourly cube at moving ships, each at its own time. The fourth builds a forecast cube with two time axes and an ensemble.
 
 {/* BEGIN GENERATED what-this-shows: edit the notebooks, then run gbx:sage:gen */}
 ## What this shows
 
 ### Capabilities
 
-- [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](../api/stac): 9 Python helpers.
+- [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](../api/stac): 11 Python helpers.
 - [Zarr data cubes: read, write, version and maintain Zarr stores](../readers/zarr): 8 Python helpers.
+- [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](../readers/overview.mdx): 2 formats.
 - [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](../api/vizx): 2 Python helpers.
-- [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](../readers/overview.mdx): 1 format.
+- [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](../api/raster-functions): 1 function.
+- [Raster tiles, large rasters, virtual tiles and raster I/O helpers](../api/tile-structure): 1 function.
 - [Read and write vector file formats: Shapefile, GeoPackage, File GDB and GeoJSON](../readers/vector): 1 format.
 
 ### Functions called
 
-Python helpers: `sample.AisDownloader`, `sample.AisDownloader.file_name`, `sample.ArcoEra5Downloader`, `sample.CsbDownloader`, `sample.EiaPipelinesDownloader`, `sample.GridmetDownloader`, `sample.HrrrZarrDownloader`, `sample.HrrrZarrDownloader.hour_path`, `sample.WellsDownloader`, `vizx.plot_interactive`, `vizx.zarr_cube_layer`, `zarr.gbx_zarr_pyramid`, `zarr.gbx_zarr_read`, `zarr.gbx_zarr_register`, `zarr.gbx_zarr_sample`, `zarr.gbx_zarr_sample_lines`, `zarr.gbx_zarr_tag`, `zarr.gbx_zarr_write`, `zarr.gbx_zarr_zonal_stats`.
+2 functions, by SQL name. The Python API drops the `gbx_` prefix.
+
+`gbx_rst_bandmetadata`, `gbx_rst_separatebands`
+
+Python helpers: `sample.AisDownloader`, `sample.AisDownloader.file_name`, `sample.ArcoEra5Downloader`, `sample.CsbDownloader`, `sample.EiaPipelinesDownloader`, `sample.GefsDownloader`, `sample.GefsDownloader.file_name`, `sample.GridmetDownloader`, `sample.HrrrZarrDownloader`, `sample.HrrrZarrDownloader.hour_path`, `sample.WellsDownloader`, `vizx.plot_interactive`, `vizx.zarr_cube_layer`, `zarr.gbx_zarr_pyramid`, `zarr.gbx_zarr_read`, `zarr.gbx_zarr_register`, `zarr.gbx_zarr_sample`, `zarr.gbx_zarr_sample_lines`, `zarr.gbx_zarr_tag`, `zarr.gbx_zarr_write`, `zarr.gbx_zarr_zonal_stats`.
 
 ### Formats
 
-[`geojson_gbx`](../readers/geojson), [`netcdf_gbx`](../readers/netcdf)
+[`geojson_gbx`](../readers/geojson), [`netcdf_gbx`](../readers/netcdf), [`raster_gbx`](../readers/raster)
 
 ### Compute and products
 
@@ -195,6 +201,55 @@ One chunk of the source holds one hour of the whole globe, so the copy reads 363
 
 The tables say only what the cube holds at each position. They say nothing about why a ship was where it was.
 
+## Notebook 04: The GEFS forecast of Hurricane Helene, by run, lead and member
+
+A forecast has two times. The run is when it starts, and the lead is how far ahead it looks. Their sum is the valid time. An ensemble adds a third axis: each member starts from slightly different conditions. The notebook keeps all three axes in one Zarr store.
+
+The forecast is NOAA's Global Ensemble Forecast System, GEFS, on a 0.5 degree grid. The default size takes the runs of 2024-09-24T00Z and 2024-09-25T00Z, then appends 2024-09-26T00Z. It takes leads of 0 to 120 hours every 6 hours, and the control and five perturbed members. The box, 98 W to 78 W and 18 N to 36 N, covers the Gulf of Mexico and the south-east US. The variables are mean sea level pressure and the 10 m wind.
+
+It takes the forecast through six steps:
+
+1. **Fetch** only the three GRIB messages it needs from each file, as byte ranges, with `GefsDownloader`. It measures what it read against the whole files.
+2. **Ingest** the GRIB files with `raster_gbx`. `rst_bandmetadata` gives each band's run and lead, and `rst_separatebands` gives a tile of each band. `gbx_zarr_write` writes one managed store, with `dim_cols` for the run, lead and member. `attrs` gives the axes their CF roles: `forecast_reference_time`, `forecast_period` in hours, and `realization`.
+3. **Build a web map pyramid** of the pressure with `gbx_zarr_pyramid`, and draw it with a slider for the run, the lead and the member.
+4. **Read one valid hour** with `sel={"valid_time": ...}`: every (run, lead) pair that forecasts it.
+5. **Sample seven Gulf ports** with `gbx_zarr_sample` and `valid_time=True`. A SQL recipe keeps the latest run for each port and valid hour.
+6. **Append the next run** to the store and to the pyramid, and read the valid hour again.
+
+:::tip View on GitHub
+**[examples/notebooks/data-cubes](https://github.com/databrickslabs/geobrix/tree/main/examples/notebooks/data-cubes)** — download `04_forecast_gefs.ipynb` and `config_nb.ipynb`, and import both into your Databricks workspace to run.
+:::
+
+### What the run measured
+
+On Serverless environment 6, a cold run of the whole notebook takes 10.6 minutes, 634 seconds. Downloads are included. A separate second run on the same Volume kept every step and took 216 seconds, the install included. Its outputs are not the ones in the notebook. Only the `default` size was run on Serverless.
+
+| Step | Result |
+|---|---|
+| Fetch three runs | 24 to 26 s a run of 126 files. The first run read 92.4 MB of messages and indexes, 4.8% of its 1,919 MB of whole files. |
+| Read the GRIB files into tiles | 1,134 tiles in 225 s, the longest step. It is the first Spark step, so it includes the start of the Serverless workers. |
+| Write the store | 2 runs x 21 leads x 6 members x 3 variables in 36 s: 23 files, 3.8 MB. |
+| Build the pyramid | Zoom 0 to 2 in 38 s: 36 shard files, 7.8 MB. A shard file holds the 21 leads of one run and one member. |
+| Draw the viewer | 252 frames, within `max_frames` of 256. The page embeds 2.4 MB. |
+| Sample the ports | 1,764 rows in 17 s, end to end, with no empty value. |
+| Append the next run | The store in 26 s. The pyramid in 33 s: 18 shard files. |
+
+Each GRIB file is opened over the Volume by the reader, then for each band's keys and for the split. Those opens, and the start of the workers, are most of the tile step.
+
+### What the forecast shows
+
+The store keeps pressure in Pa, and the tables show hPa, Pa / 100. Wind is in m/s.
+
+- For 2024-09-26T18Z, the lowest pressure of any member in the box is 976.1 hPa in the 09-24 run. It is 978.4 hPa in the 09-25 run.
+- The control member's low moved about 230 km between the runs, from 29.5 N 84.5 W to 27.5 N 85.0 W.
+- Helene's central pressure at landfall was about 940 hPa. A 0.5 degree cell is about 55 km across, so the grid smooths the core and the lows are higher.
+- Of the seven ports, Tampa had the lowest ensemble-mean pressure, 992.8 hPa, and the strongest mean wind, 20.2 m/s. Both are valid at 2024-09-27T00Z, from the 09-25 run.
+- At that hour the Tampa members range from 978.4 to 1001.5 hPa, a spread of 23.1 hPa. One member, `gep01`, put the core near Tampa, with 34.9 m/s of wind.
+- At the other six ports the widest spread is 3.5 to 6.0 hPa. Houston, Lake Charles and Corpus Christi, far west of the track, stay above 1006 hPa.
+- After the append, 2024-09-26T18Z has three (run, lead) pairs: leads of 66, 42 and 18 hours.
+
+The tables say what each member forecast at each port. They do not say which member was right.
+
 ---
 
 ## Files
@@ -204,6 +259,7 @@ The tables say only what the cube holds at each position. They say nothing about
 | `01_energy_assets_hrrr.ipynb` | The walk-through: stage, load, register, sample, read in place, recipes, pyramids. |
 | `02_crop_fields_gridmet.ipynb` | The walk-through: load fields, ingest NetCDF, zonal statistics, the heat-stress recipe, a pyramid. |
 | `03_shipping_ais_era5.ipynb` | The walk-through: copy AIS and ERA5, register, sample each position at its own time, check, the ship-hour query. |
+| `04_forecast_gefs.ipynb` | The walk-through: fetch GRIB byte ranges, ingest, a pyramid with three sliders, a valid-hour read, the ports and the latest-run recipe, the append of the next run. |
 | `config_nb.ipynb` | The install, the Unity Catalog location, the function registration and the helpers that keep a step when its input is the same and build it again when it changed. Each notebook runs it with `%run`. |
 | `README.md` | Setup instructions, the `SIZE` settings and what each notebook writes. |
 
@@ -224,6 +280,15 @@ The tables say only what the cube holds at each position. They say nothing about
 
 - **Ship positions: AIS from MarineCadastre.gov.** NOAA and the Bureau of Ocean Energy Management publish the daily files. All five days come from one host, `noaaocm.blob.core.windows.net`. The [NOAA InPort record](https://www.fisheries.noaa.gov/inport/item/73064) gives Access Constraints "None" and Use Constraints "For coastal and ocean planning". It states no licence text and gives no citation. The notebook suggests one, composed from the record's credit line. The files are cut and thinned, so they are modified data. See the [AIS downloader](../sample-data/ais-downloader).
 - **Weather: ERA5, through ARCO-ERA5.** ECMWF produces ERA5 for the Copernicus Climate Change Service. The [Climate Data Store](https://cds.climate.copernicus.eu/datasets/reanalysis-era5-single-levels) gives its licence as CC BY 4.0, DOI [10.24381/cds.adbb2d47](https://doi.org/10.24381/cds.adbb2d47). Google's ARCO-ERA5 README says the data is used "according to the terms of the Copernicus license". The cube contains modified Copernicus Climate Change Service information. Neither the European Commission nor ECMWF is responsible for any use of it. The README also says wave variables are missing, but the store holds the wave height read here. See the [ERA5 downloader](../sample-data/arco-era5-downloader).
+
+### Notebook 04
+
+- **Forecast: NOAA GEFS.** The files are on the public `noaa-gefs-pds` bucket, in NOAA's Open Data Dissemination program. The AWS Registry of Open Data entry for [NOAA Global Ensemble Forecast System (GEFS)](https://registry.opendata.aws/noaa-gefs/) gives this licence:
+
+  > NOAA data disseminated through NODD are open to the public and can be used as desired. NOAA requests attribution for the use or dissemination of unaltered NOAA data. However, it is not permissible to state or imply endorsement by or affiliation with NOAA. If you modify NOAA data, you may not state or imply that it is original, unaltered NOAA data.
+
+  The entry asks for this citation: "NOAA Global Ensemble Forecast System (GEFS) was accessed on `DATE` from https://registry.opendata.aws/noaa-gefs." The files hold three messages of each original, cut to a box, so they are modified data. See the [GEFS downloader](../sample-data/gefs-downloader#licence).
+- **Ports: USDOT Bureau of Transportation Statistics.** The seven coordinates are from the Major Ports layer of the National Transportation Atlas Database. The layer states no terms, so credit the Bureau of Transportation Statistics.
 
 ## Sizes
 
@@ -257,3 +322,12 @@ Only `default` has been run and timed on Serverless. The cube always covers all 
 | `ladder1` | the US coasts, 128 W to 64 W and 17 N to 50 N | the same days |
 
 Only `default` has been run and timed on Serverless. `ladder1` was run once on a local Spark: 1,111,059 positions of 2,719 ships, on a grid of 133 x 257 cells. Alaska is not in the AIS files.
+
+### Notebook 04
+
+| `SIZE` | Members | Files a run |
+|---|---|---|
+| `default` | `gec00` and `gep01` to `gep05`, 6 members | 126 |
+| `ladder1` | `gec00` and `gep01` to `gep30`, all 31 members | 651 |
+
+The runs, the leads and the box are the same at both sizes. Only `default` has been run and timed on Serverless. `ladder1` was run once on a local Spark: 5,859 tiles of the three runs and 9,114 port rows, with every check passed. Its viewer draws the first six members, since the full product is 1,302 frames.

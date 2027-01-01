@@ -890,6 +890,23 @@ def test_cached_copy_is_redownloaded_when_the_etag_differs(stream_server, tmp_pa
 # --- download_ranges: one large file as byte ranges on threads ---------------------------------------------------
 
 
+def _refused_early(handler, rng, status_whole, dropped, drop_probe) -> bool:
+    """The answers of ``_range_server`` that come before any body: an HTTP error status for the whole file, or a
+    one-byte probe that hangs up before its status line. True when it answered."""
+    if rng is None and status_whole is not None:
+        handler.send_response(status_whole)
+        handler.send_header("Content-Length", "0")
+        handler.end_headers()
+        return True
+    if rng == "bytes=0-0" and dropped["probe"] < drop_probe:
+        dropped["probe"] += 1
+        handler.close_connection = (
+            True  # no status line: the client sees the connection close
+        )
+        return True
+    return False
+
+
 def _range_server(
     monkeypatch, body, *, honor=True, last_modified=None, short=None, flood=None, length_off=0, sent=None,
     encoding=None, drop=None, content_range=None, cut=None, drop_whole=0, drop_probe=0, status_whole=None,
@@ -913,18 +930,7 @@ def _range_server(
         def do_GET(self):
             rng = self.headers.get("Range")
             asked.append(rng)
-            if (
-                rng is None and status_whole is not None
-            ):  # an HTTP error status for the whole file
-                self.send_response(status_whole)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            if rng == "bytes=0-0" and dropped["probe"] < drop_probe:
-                dropped["probe"] += 1
-                self.close_connection = (
-                    True  # no status line: the client sees the connection close
-                )
+            if _refused_early(self, rng, status_whole, dropped, drop_probe):
                 return
             lm = (
                 last_modified(0 if rng is None else int(rng[6:].split("-")[0]))
@@ -973,18 +979,11 @@ def _range_server(
                 return
             part = part + b"y" * length_off
             self.send_header("Content-Length", str(len(part)))
-            if (
-                rng is None and dropped["whole"] < drop_whole
-            ):  # says the whole file, sends half, hangs up
-                dropped["whole"] += 1
-                self.end_headers()
-                self.wfile.write(part[: len(part) // 2])
-                self.wfile.flush()
-                self.close_connection = True
-                return
-            if (
+            whole_dropped = rng is None and dropped["whole"] < drop_whole
+            if whole_dropped or (
                 status == 206 and drop == s and tries[s] == 1
-            ):  # says the whole part, sends half, hangs up
+            ):  # says the whole file or part, sends half, hangs up
+                dropped["whole"] += int(whole_dropped)
                 self.end_headers()
                 self.wfile.write(part[: len(part) // 2])
                 self.wfile.flush()

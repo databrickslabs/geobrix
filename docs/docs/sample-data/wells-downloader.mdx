@@ -1,11 +1,13 @@
 ---
 sidebar_position: 11
-title: TX RRC Wells Downloader
+title: University Lands Wells Downloader
 ---
 
-## TX RRC Wells Downloader
+## University Lands Wells Downloader
 
-`WellsDownloader` fetches **Texas Railroad Commission (TX RRC) well surface-hole locations** (the `WellSHL` layer) for any bounding-box AOI from an **open ArcGIS REST FeatureServer**. It stages them as a single merged GeoJSON in a Unity Catalog Volume.
+`WellsDownloader` fetches **University Lands well surface-hole locations** (the `WellSHL` layer) for any bounding-box AOI from an **open ArcGIS REST FeatureServer**. It stages them as a single merged GeoJSON in a Unity Catalog Volume.
+
+University Lands is the land manager of the University of Texas System. The layer lists the wells on its acreage in West Texas, about 28,800 wells in 22 counties. It does not list every well of the Permian Basin or of Texas, and it is edited daily, so counts change. The service states no licence and no copyright. Credit University Lands, and check its terms before you redistribute the data.
 
 WellSHL carries each well's surface location plus operator, lease, field, and county attributes — useful for attributing a detected methane plume to nearby oil & gas infrastructure. The service is **public — no authentication required**.
 
@@ -13,7 +15,7 @@ WellSHL carries each well's surface location plus operator, lease, field, and co
 - GeoBrix installed (wheel includes `databricks.labs.gbx.sample`)
 - Unity Catalog Volume already exists at `/Volumes/{catalog}/{schema}/{volume}/...`
 - `requests` installed (standard with most Python environments)
-- No authentication required — TX RRC WellSHL is a public ArcGIS FeatureServer
+- No authentication required — the University Lands WellSHL layer is a public ArcGIS FeatureServer
 :::
 
 ---
@@ -28,7 +30,7 @@ WellSHL carries each well's surface location plus operator, lease, field, and co
 
 3. **`repair(bbox, out_dir, page_size=1000)`** — re-downloads only if `wells.geojson` is missing or below the size floor; otherwise returns the existing file's metadata unchanged.
 
-4. **`read(out_dir)`** — loads the merged `wells.geojson` via the `geojson_gbx` reader. Returns a DataFrame with the raw TX RRC attributes (e.g. `API`, `CompanyName`, `LeaseName`, `FieldName`) plus `geom_0` (WKB point), `geom_0_srid`, `geom_0_srid_proj`.
+4. **`read(out_dir)`** — loads the merged `wells.geojson` via the `geojson_gbx` reader. Returns a DataFrame with the raw University Lands attributes (e.g. `API`, `CompanyName`, `LeaseName`, `FieldName`) plus `geom_0` (WKB point), `geom_0_srid`, `geom_0_srid_proj`.
 
 Serverless-safe: a single driver-side fetch of one merged file, with no runtime Spark-config mutation or JVM-bridge access.
 
@@ -42,12 +44,12 @@ Serverless-safe: a single driver-side fetch of one merged file, with no runtime 
 from databricks.labs.gbx.sample.wells import WellsDownloader
 
 downloader = WellsDownloader()
-# Default service_url: TX RRC WellSHL FeatureServer (services3.arcgis.com/8jYUORGmDUL39WkJ/...)
+# Default service_url: University Lands WellSHL FeatureServer (services3.arcgis.com/8jYUORGmDUL39WkJ/...)
 ```
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `service_url` | `str` | ArcGIS REST FeatureServer query endpoint. Default is the public TX RRC `WellSHL` layer. Override to point at a different ArcGIS FeatureServer with a compatible schema. |
+| `service_url` | `str` | ArcGIS REST FeatureServer query endpoint. Default is the public University Lands `WellSHL` layer. Override to point at a different ArcGIS FeatureServer with a compatible schema. |
 | `_get` | injectable | Mock `requests.get`-like callable `(url, params) -> dict` for offline unit tests. |
 
 #### `discover(bbox, page_size=1000, spark=None) → int`
@@ -89,7 +91,7 @@ If `wells.geojson` already exists and is above the size floor, returns its metad
 | `out_dir` | `str` | Directory written by `download()` |
 | `spark` | `SparkSession \| None` | Active SparkSession. |
 
-Loads `wells.geojson` (`filterRegex=r".*wells\.geojson$"`) via `geojson_gbx`. Returns a DataFrame with the raw TX RRC attributes (`API`, `CompanyName`, `LeaseName`, `WellNbr`, `FieldName`, `County`, `WellURL`, ...) plus `geom_0` (WKB point of the surface hole), `geom_0_srid`, `geom_0_srid_proj`.
+Loads `wells.geojson` (`filterRegex=r".*wells\.geojson$"`) via `geojson_gbx`. Returns a DataFrame with the raw University Lands attributes (`API`, `CompanyName`, `LeaseName`, `WellNbr`, `FieldName`, `County`, `WellURL`, ...) plus `geom_0` (WKB point of the surface hole), `geom_0_srid`, `geom_0_srid_proj`.
 
 ---
 
@@ -112,7 +114,7 @@ download_wells_aoi(
 
 ## Copy-Paste Example
 
-The example below fetches TX RRC well surface-hole locations for a Delaware Basin (Permian, TX) AOI. It then ranks the nearest wells to a point of interest. This is the pattern used to attribute a detected methane plume to candidate operator wells.
+The example below fetches University Lands well surface-hole locations for a Delaware Basin (Permian, TX) AOI. It then ranks the nearest wells to a point of interest. This is the pattern used to attribute a detected methane plume to candidate operator wells.
 
 ```python
 from pyspark.sql import functions as F

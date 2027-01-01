@@ -1,4 +1,4 @@
-"""WellsDownloader — TX RRC well surface-hole locations via ArcGIS REST (GeoJSON).
+"""WellsDownloader — University Lands well surface-hole locations via ArcGIS REST (GeoJSON).
 
 Open, no auth. Pages the FeatureServer (resultOffset / resultRecordCount, honoring
 exceededTransferLimit) and checks the paged total against ``returnCountOnly`` so a
@@ -138,5 +138,5 @@ class WellsDownloader:
 
 
 def download_wells_aoi(spark, bbox: Sequence[float], out_dir: str, **kw):
-    """One-shot: default WellsDownloader + download TX RRC wells for an AOI."""
+    """One-shot: default WellsDownloader + download University Lands wells for an AOI."""
     return WellsDownloader().download(bbox, out_dir, spark=spark, **kw)

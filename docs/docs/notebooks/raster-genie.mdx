@@ -203,7 +203,7 @@ All tables live in the bundle schema.
 | land | `rasters` | One row per master COG, with the FILE column `file` |
 | land | `s2_scene_assets` | The band files of the scenes chosen for the fire |
 | pipeline | `aois` | The fire, the focus areas, every Texas county and the Texas outline |
-| pipeline | `wells` | The RRC WellSHL layer: well locations |
+| pipeline | `wells` | The University Lands WellSHL layer: well locations |
 | pipeline | `population_bg` | Census block-group population for the counties that meet a focus area |
 | pipeline | `coverage` | Per product, tier and area: the best resolution, the dates and the number of files |
 | pipeline | `index_summary` | Per Enhanced scene, focus area and index: the mean and the 10th and 90th percentiles |
@@ -255,7 +255,7 @@ The `tier` column of `rasters` says how a scene was chosen.
 
 The Enhanced run of notebook 03 also writes three tables:
 
-- `wells`: the RRC WellSHL layer, which holds 28,835 wells, all in the Permian Basin box, and not every well in Texas.
+- `wells`: the University Lands WellSHL layer, which holds 28,835 wells on University Lands acreage in West Texas, and not every well in the Permian Basin or in Texas.
 - `population_bg`: 2020 census block groups of the counties that meet a focus area.
 - `index_summary`: per scene, the mean and the 10th and 90th percentiles of NDVI, SAVI and NBR over the focus area. Percentiles are exact to 0.01.
 
@@ -454,7 +454,7 @@ To ask the agents from a script, seed the two spaces once with `genie/seed_agent
 ```text
 NIFC WFIGS perimeter, Census TIGER counties            →  aois
 Planetary Computer Sentinel-2 L2A (StacClient)         →  s2_scene_assets, band files
-3DEP elevation, WorldCover, WorldPop, RRC wells, census →  band files, wells, population_bg
+3DEP elevation, WorldCover, WorldPop, University Lands wells, census →  band files, wells, population_bg
         │
         ▼  stack_scene: 7 bands, 512-px blocks, overviews (cloud-masked once at the Enhanced tier)
 master COGs  (Volume)

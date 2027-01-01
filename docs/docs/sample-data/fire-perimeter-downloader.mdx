@@ -20,7 +20,7 @@ WFIGS holds the incident perimeters of US wildland fires, from the current year 
 
 ## How It Works
 
-`FirePerimeterDownloader` talks directly to the ArcGIS REST API, as the [TX RRC Wells Downloader](./wells-downloader) does:
+`FirePerimeterDownloader` talks directly to the ArcGIS REST API, as the [University Lands Wells Downloader](./wells-downloader) does:
 
 1. **`download(incident_name, out_dir, year=None, state=None, latest_only=True)`** pages the FeatureServer for the incident, in a stable `OBJECTID` order.
    - The name matches `poly_IncidentName` in any case.

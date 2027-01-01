@@ -1273,7 +1273,58 @@ def _laz_spans(table, limit: int):
     return spans
 
 
-def _narrow_laz(cur, start: int, end: int, emit, lost, spans):
+def _stated_point_counts(local: str) -> list:
+    """The point counts a LAS header states besides the one laspy reads: the
+    legacy count, the sum of the legacy points-by-return counts and, from LAS 1.4,
+    the extended count and the sum of the extended points-by-return counts. Zeros
+    (a field a writer leaves empty) are left out; an unreadable header gives []."""
+    try:
+        f = _listing._retry_transient(lambda: open(local, "rb"))
+        with f:
+            raw = f.read(375)
+        if len(raw) < 227 or raw[:4] != b"LASF":
+            return []
+        counts = [
+            struct.unpack_from("<I", raw, 107)[0],
+            sum(struct.unpack_from("<5I", raw, 111)),
+        ]
+        if raw[25] >= 4 and len(raw) >= 375:
+            counts.append(struct.unpack_from("<Q", raw, 247)[0])
+            counts.append(sum(struct.unpack_from("<15Q", raw, 255)))
+        return [c for c in counts if c > 0]
+    except _quarantine.PASS_THROUGH:
+        raise
+    except Exception:  # noqa: BLE001 - only a hint; the chunk is lost without it
+        return []
+
+
+_HEADER_COUNT_PROBLEM = (
+    "the header declares {declared} points, but the last chunk of the file holds "
+    "{held} (a count the header states in another field); {held} were read"
+)
+
+
+def _last_chunk_by_stated_count(cur, first, stop, stated):
+    """The points of the last LAZ chunk ``[first, stop)`` when its whole read
+    failed because the header declares more points than the chunk holds, or None.
+
+    Another field of the header (the extended count, a by-return sum) states a
+    count ``c`` below the declared one. The chunk is taken to hold ``c`` points only
+    when a whole read of exactly ``c`` points succeeds and a whole read of one more
+    fails: the chunk then ends where that field says. A count found by trying
+    sizes proves nothing, as a damaged chunk can decode to garbage without an
+    error. Tried from the largest; returns ``(points, c)``."""
+    for c in sorted({c for c in stated if first < c < stop}, reverse=True):
+        points, _ = _try(cur, first, c - first)
+        if points is None:
+            continue
+        more, _ = _try(cur, first, c - first + 1)
+        if more is None:
+            return points, c
+    return None
+
+
+def _narrow_laz(cur, start: int, end: int, emit, lost, spans, stated=None, hook=None):
     """Re-read the failed range ``[start, end)`` of a LAZ file one LAZ chunk at a
     time. A chunk is decoded whole, from its first point, and its points are kept
     only when that read succeeds. Otherwise the part of it in the range is lost,
@@ -1284,14 +1335,33 @@ def _narrow_laz(cur, start: int, end: int, emit, lost, spans):
     read of a piece of a chunk proves nothing about the points around it. This
     holds for the last chunk too. A header that declares more points than the file
     holds, with every byte of the chunk present, fails its whole read the same way
-    as a damaged chunk, and nothing in the file tells the two apart, so the points
-    of such a last chunk are lost as well. Returns True when any point was read."""
+    as a damaged chunk. Only when another field of the header states the real
+    count, and the chunk decodes whole to exactly that count and to no more
+    (:func:`_last_chunk_by_stated_count`), are its points kept; the rest is a
+    record of the mismatch. Otherwise they are lost. Returns True when any point
+    was read."""
     kept = False
+    last = spans[-1][2] if spans else None
     for first, stop, index in spans:
         a, b = max(start, first), min(end, stop)
         if a >= b:
             continue
         points, err = _try(cur, first, stop - first)
+        if points is None and index == last and b == stop and stated is not None:
+            found = _last_chunk_by_stated_count(cur, first, stop, stated())
+            if found is not None:
+                points, held = found
+                kept = True
+                batch = emit(points if a == first else points[a - first :], a)
+                if batch is not None:
+                    yield batch
+                if hook is not None:
+                    hook(
+                        f"points={held}-{stop - 1}",
+                        _quarantine.RECORDS_NOT_READ,
+                        _HEADER_COUNT_PROBLEM.format(declared=stop, held=held),
+                    )
+                continue
         if points is None:
             lost.add(a, b, err, (index, index))
             continue
@@ -1303,12 +1373,14 @@ def _narrow_laz(cur, start: int, end: int, emit, lost, spans):
     return kept
 
 
-def _narrow(cur, start: int, end: int, emit, lost, spans=None):
+def _narrow(cur, start: int, end: int, emit, lost, spans=None, stated=None, hook=None):
     """Re-read the failed chunk ``[start, end)``: a LAZ file (``spans``) one LAZ
     chunk at a time (:func:`_narrow_laz`), any other file in pieces
     (:func:`_narrow_pieces`). Returns True when any point was read."""
     if spans is not None:
-        return (yield from _narrow_laz(cur, start, end, emit, lost, spans))
+        return (
+            yield from _narrow_laz(cur, start, end, emit, lost, spans, stated, hook)
+        )
     return (yield from _narrow_pieces(cur, start, end, emit, lost))
 
 
@@ -1363,7 +1435,16 @@ def _checked_chunks(laspy, local, reader, limit, chunk_size, emit, hook, table=N
                 if batch is not None:
                     yield batch
                 continue
-            yield from _narrow(cur, start, end, emit, lost, spans)
+            yield from _narrow(
+                cur,
+                start,
+                end,
+                emit,
+                lost,
+                spans,
+                lambda: _stated_point_counts(local),
+                hook,
+            )
             start = end
             if lost.unread_before(start) >= give_up and start < limit:
                 lost.add(start, limit, err)

@@ -87,13 +87,30 @@ def v3(spark_delta, era5_v3_sharded):
     spark_delta.sql(f"DROP TABLE IF EXISTS {table}")
 
 
-@pytest.fixture
-def utc(spark_delta):
-    """Timestamps compare as wall-clock text only in a known session time zone."""
-    old = spark_delta.conf.get("spark.sql.session.timeZone")
-    spark_delta.conf.set("spark.sql.session.timeZone", "UTC")
-    yield
-    spark_delta.conf.set("spark.sql.session.timeZone", old)
+@pytest.fixture(params=["UTC", "America/New_York"])
+def zone(request, spark_delta):
+    """The session time zone AND this process's zone set to ``request.param``. A TIMESTAMP is
+    an instant: a read must give the same one in every zone, and show it as Spark (and DBSQL)
+    show an instant in the session zone. PySpark's classic ``collect`` turns a TIMESTAMP into a
+    naive ``datetime`` in the process zone, so a test that compares wall clocks must set it.
+    """
+    import os
+    import time
+
+    old_session = spark_delta.conf.get("spark.sql.session.timeZone")
+    old_tz = os.environ.get("TZ")
+    os.environ["TZ"] = request.param
+    time.tzset()
+    spark_delta.conf.set("spark.sql.session.timeZone", request.param)
+    try:
+        yield request.param
+    finally:
+        spark_delta.conf.set("spark.sql.session.timeZone", old_session)
+        if old_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old_tz
+        time.tzset()
 
 
 # --- blocks ------------------------------------------------------------------------
@@ -214,7 +231,7 @@ def test_use_zarr_fill_value_as_mask_reaches_the_read_through_gbx_zarr_read(
 # --- tables ------------------------------------------------------------------------
 
 
-def test_table_output_time_column_is_timestamp(spark_delta, v3, era5_v3_sharded, utc):
+def test_table_output_time_column_is_timestamp(spark_delta, v3, era5_v3_sharded, zone):
     df = gbx_zarr_read(
         spark_delta,
         v3,
@@ -229,9 +246,17 @@ def test_table_output_time_column_is_timestamp(spark_delta, v3, era5_v3_sharded,
     ordered = df.orderBy("time", F.col("latitude").desc(), "longitude")
     rows = ordered.collect()
     assert len(rows) == 2 * 3 * 4
-    assert rows[0]["time"] == datetime(2023, 1, 1, 0, 0, 0)  # the session zone is UTC
+    # collect gives the process zone's wall clock (naive): as an instant it is the store's
+    first, last = (rows[i]["time"].astimezone(timezone.utc) for i in (0, -1))
+    assert first == datetime(2023, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
     assert (rows[0]["latitude"], rows[0]["longitude"]) == (90.0, 0.0)
-    assert rows[-1]["time"] == datetime(2023, 1, 1, 1, 0, 0)
+    assert last == datetime(2023, 1, 1, 1, 0, 0, tzinfo=timezone.utc)
+    # Spark shows the instant in the session zone, as DBSQL does
+    shown = ordered.select(F.date_format("time", "yyyy-MM-dd HH:mm")).first()[0]
+    assert (
+        shown
+        == {"UTC": "2023-01-01 00:00", "America/New_York": "2022-12-31 19:00"}[zone]
+    )
     for name in ("t2m", "u10"):
         got = np.array([r[name] for r in rows], dtype="float32").reshape(2, 3, 4)
         np.testing.assert_array_equal(
@@ -537,3 +562,25 @@ def test_a_table_of_variables_chunked_differently_equals_xarray_from_a_registere
     np.testing.assert_array_equal([r["a"] for r in rows], theirs.a.values.reshape(-1))
     np.testing.assert_array_equal([r["b"] for r in rows], theirs.b.values.reshape(-1))
     assert min(abs(r["b"]) for r in rows) >= 1  # no cell read as the fill value
+
+
+def test_a_part_of_a_table_of_variables_chunked_differently_equals_xarray(
+    spark_delta, mixed, monkeypatch
+):
+    """A corner of the grid: ``b``'s shards under it (``c/0/1``, ``c/0/2``) share no key with
+    ``a``'s chunks (``c/2/2`` .. ``c/3/3``), so ``b`` fetched with ``a``'s keys would read its
+    fill value."""
+    path, table = mixed
+    monkeypatch.setattr(_read, "_budget_bytes", lambda: 1)  # many units, merged rows
+    isel = {"y": slice(4, 8), "x": slice(6, 12)}
+    rows = (
+        gbx_zarr_read(spark_delta, table, output="table", isel=isel)
+        .orderBy("y", "x")
+        .collect()
+    )
+    theirs = _xarray_dataset(path).isel(isel)
+    assert [(r["y"], r["x"]) for r in rows] == [
+        (y, x) for y in range(4, 8) for x in range(6, 12)
+    ]
+    np.testing.assert_array_equal([r["a"] for r in rows], theirs.a.values.reshape(-1))
+    np.testing.assert_array_equal([r["b"] for r in rows], theirs.b.values.reshape(-1))

@@ -126,3 +126,27 @@ def evening_ridge(cands, observed_evening):
                 hit = float(b[i] + (0.0 - e[i]) / (e[i + 1] - e[i]) * (b[i + 1] - b[i]))
         out[float(m)] = hit
     return pd.Series(out, name="load share at the evening level")
+
+
+PIN_RISE = 4e-4  # a share is pinned when a step of the grid off its best raises the objective this much on each side: a gap of 2 points on one level
+
+
+def axis_profiles(table, rise=PIN_RISE, axes=("m", "b")):
+    """Whether the data pin each share: along each axis, the least objective over the other one, and how it rises around its best.
+
+    Returns, for each axis, `profile` (the least objective at each value, in order), `best`, `rise_low` and `rise_high` (the rise
+    one step below and above the best, NaN at an edge of the grid), `curvature` (of the parabola through the best and its two
+    neighbours, NaN at an edge), `range` (largest less least) and `pinned`: the best lies inside the grid and the objective rises
+    by at least `rise` on both sides.
+    """
+    out = {}
+    for ax in axes:
+        prof = table.groupby(ax)["objective"].min().sort_index()
+        x, y = prof.index.to_numpy(float), prof.to_numpy(float)
+        i = int(np.argmin(y))
+        lo = y[i - 1] - y[i] if i > 0 else np.nan
+        hi = y[i + 1] - y[i] if i < len(y) - 1 else np.nan
+        curv = float(2.0 * np.polyfit(x[i - 1: i + 2], y[i - 1: i + 2], 2)[0]) if 0 < i < len(y) - 1 else np.nan
+        out[ax] = {"profile": prof, "best": float(x[i]), "rise_low": float(lo), "rise_high": float(hi), "curvature": curv,
+                   "range": float(y.max() - y.min()), "pinned": bool(np.isfinite(lo) and np.isfinite(hi) and lo >= rise and hi >= rise)}
+    return out

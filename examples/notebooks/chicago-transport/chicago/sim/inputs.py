@@ -216,6 +216,25 @@ def place_cells(cells, nodes, in_part, max_m, centres=cell_centres):
     return pd.Series(out, index=cells)
 
 
+def place_ends(cells, nodes, in_part, near_m, far_m, centres=cell_centres):
+    """Each trip-end cell on the nearest road node of `in_part` within `far_m`: a frame of `node` (-1 beyond), `km` and `far`.
+
+    Outside the 40-mile core the graph keeps only the main roads, so a cell there can lie kilometres from a node; its trips
+    start or end at the node nearest it (`far`: the node lies beyond `near_m`), and the stretch off the graph is not driven.
+    """
+    cells = np.asarray(cells, np.int64)
+    lon, lat = centres(cells)
+    pool = nodes[nodes["id"].isin(in_part)]
+    ok = np.isfinite(lon) & np.isfinite(lat)
+    node, km = np.full(len(cells), -1, dtype=np.int64), np.full(len(cells), np.nan)
+    if ok.any() and len(pool):
+        lat0 = float(np.mean(pool["lat"]))
+        d, i = network._nearest(network._plane(lon[ok], lat[ok], lat0), network._plane(pool["lon"], pool["lat"], lat0))
+        km[ok] = d
+        node[ok] = np.where(d * 1000.0 <= far_m, pool["id"].to_numpy()[i], -1)
+    return pd.DataFrame({"node": node, "km": km, "far": (node >= 0) & (km * 1000.0 > near_m)}, index=cells)
+
+
 def hour_weights(demand):
     """The share of the day's trips that depart in each hour, from the periods of the demand rows (`tod`, `trips`)."""
     return st._hour_weights(demand)

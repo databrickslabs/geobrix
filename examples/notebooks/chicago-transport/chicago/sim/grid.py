@@ -67,7 +67,7 @@ def _machine():
         load1 = round(os.getloadavg()[0], 2)
     except OSError:
         load1 = None
-    return {"host": socket.gethostname(), "ncpu": os.cpu_count() or 1, "load1": load1}
+    return {"host": socket.gethostname() or "n/a", "ncpu": os.cpu_count() or 1, "load1": load1}
 
 
 def _prepared(path, inventory="resolved"):

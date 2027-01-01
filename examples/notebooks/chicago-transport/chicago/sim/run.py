@@ -33,6 +33,8 @@ OPTIONAL_FILES = ("routes", "general")  # the paths of long trips, and the hourl
 SINGLE_ARMS = ("A0", "A1")  # the arms that read the records of one source; the others read the resolved sites
 HEARTBEAT_STEPS = 120  # a run writes its progress every hour of the simulated day
 COVER_M = 2000.0  # an agent mid-route uses the travel times of the nearest origin cell with rows if one lies within this
+CORE_M = 40 * 1609.344  # the core of Part 8 (config_nb CORE_MI): the travel-time table covers its cells, the ring beyond has none
+COVER_CORE_M = 5000.0  # inside the core a road between the cells of the table reaches a cell this far (the holes are 2 to 3.4 km)
 ARRIVE_M = 800.0  # a trip ends when the vehicle is this close to its destination at the end of a step
 PEAK_HOURS = (12, 18)  # EV load peaks from noon to 6 pm
 SESSION_MAX_L2_S = 3 * 3600.0
@@ -323,6 +325,9 @@ class Prepared:
         net = self.net
         ax, bx = net.a_from[0::2], net.a_to[0::2]
         mx, my = (net.node_x[ax] + net.node_x[bx]) / 2, (net.node_y[ax] + net.node_y[bx]) / 2
+        lx, ly = net.xy(np.array([self.meta.get("lon0", LON0)]), np.array([self.meta.get("lat0", LAT0)]))
+        self.edge_r_m = np.hypot(mx - lx[0], my - ly[0])  # how far each edge lies from the centre of the core
+        reach = cover_radius_m(self.edge_r_m)
         cov = np.full((2, net.n_edges), -1, np.int32)
         ids = self.tt_table.cell_ids
         for m, mode in enumerate(("truck", "ev")):
@@ -332,8 +337,8 @@ class Prepared:
                 continue
             ni = net.node_pos(c["node"].to_numpy(np.int64))
             tree = cKDTree(np.column_stack([net.node_x[ni], net.node_y[ni]]))
-            d, j = tree.query(np.column_stack([mx, my]), distance_upper_bound=COVER_M)
-            ok = np.isfinite(d)
+            d, j = tree.query(np.column_stack([mx, my]), distance_upper_bound=max(COVER_M, COVER_CORE_M))
+            ok = np.isfinite(d) & (d <= reach)
             cov[m, ok] = np.searchsorted(ids, c["h3_r9"].to_numpy(np.int64)[j[ok]])
         self.cell_cov = cov
 
@@ -369,8 +374,8 @@ class Prepared:
     def _demand(self, d):
         net = self.net
         node = d["origin_node"].to_numpy(np.int64)
-        # a trip starts at a node of the graph and ends at one: a trip whose origin or destination cell has no node within 2 km
-        # cannot be driven (it would wander toward a place no road reaches), so it is counted and left out
+        # a trip starts at a node of the graph and ends at one: a trip whose origin or destination cell has no node within the
+        # inputs' far radius (25 km) cannot be driven (it would wander toward a place no road reaches), so it is counted and left out
         orig = np.isin(node, net.node_id)
         dest = np.isfinite(d["dest_lon"].to_numpy(float)) & np.isfinite(d["dest_lat"].to_numpy(float))
         if "dest_node" in d:
@@ -392,6 +397,31 @@ class Prepared:
 
 
 # ---- the run ------------------------------------------------------------------------------------------------------
+
+
+def cover_radius_m(r_m):
+    """How far from a road edge a cell of the travel-time table may be and still serve it, by the edge's distance from the core's centre."""
+    return np.where(np.asarray(r_m) <= CORE_M, COVER_CORE_M, COVER_M)
+
+
+def loo_background(p, site_ids, site_class, loo_ids):
+    """The background profile `p` (hours by sites) with each site of `loo_ids` given the mean profile of the other sites of `loo_ids`.
+
+    A site of `loo_ids` is a TPIMS site: its own profile holds its own TPIMS series, which the calibration fits against, so it takes
+    the mean of the other TPIMS sites of its class instead (of all the other TPIMS sites when its class has no other). Any other
+    site keeps its profile. Returns a new array.
+    """
+    out = np.array(p, dtype=float, copy=True)
+    ids = np.asarray(site_ids, dtype=np.int64)
+    cls = np.asarray(site_class).astype(str)
+    member = np.isin(ids, np.asarray(list(loo_ids), dtype=np.int64))
+    for i in np.flatnonzero(member):
+        others = member & (np.arange(len(ids)) != i)
+        same = others & (cls == cls[i])
+        pool = same if same.any() else others
+        if pool.any():
+            out[:, i] = np.asarray(p, dtype=float)[:, pool].mean(axis=1)
+    return out
 
 
 def _rss_mb():
@@ -433,6 +463,7 @@ class Sim:
         self.start_s = float(params.get("start_h", 0.0)) * 3600.0
         self.hours = float(params.get("hours", 24.0))
         self.bg_share = float(params.get("bg_share", 1.0))  # of the truck profile
+        self.bg_loo_ids = list(params.get("bg_loo_ids") or [])  # TPIMS sites: their background is the other TPIMS sites' profile, not their own
         self.ev_bg_share = float(params.get("ev_bg_share", 0.0))  # of the charging arrivals of Part 7: no EV source but the check itself
         self.patience = tuple(params.get("patience_min", PATIENCE_MIN))
         self.ring_margin_s = float(params.get("ring_margin_min", RING_MARGIN_MIN)) * 60.0
@@ -453,6 +484,8 @@ class Sim:
         self.paths.reset()
         self.rev, self.fwd = prep.rev, prep.fwd  # bounded searches from a site, by kind of vehicle: the way to it and the way back
         self.bg_occ = np.zeros(S, np.int64)  # trucks parked at a site that the simulated agents did not bring
+        self.bg_p = prep.bg_p
+        self._loo_background()
         self.occ_a = np.zeros(S, np.int64)  # agents in a place
         self.occ_g = np.zeros(S, np.int64)  # background cars charging
         self.q_g = np.zeros(S, np.int64)  # background cars in line
@@ -596,11 +629,17 @@ class Sim:
         ag.t_spawn[new] = t
         self.active = np.concatenate([self.active, new[routed | np.isin(new, walk[ok])]])
 
+    def _loo_background(self):
+        """The background of the run: the profile of the inputs, with the TPIMS sites of `bg_loo_ids` given the others' profile."""
+        if self.bg_loo_ids:
+            s = self.prep.sites
+            self.bg_p = loo_background(self.prep.bg_p, s.out_id, s.site_class, self.bg_loo_ids)
+
     def _hour_start(self, hour):
         """The trucks the profile puts at each site this hour; they never take a place an agent holds."""
         s = self.prep.sites
         tr = s.kind == st.TRUCK
-        p = np.clip(self.prep.bg_p[hour] * self.bg_share, 0.0, 1.0)
+        p = np.clip(self.bg_p[hour] * self.bg_share, 0.0, 1.0)
         draw = self.rng_bg.binomial(s.cap, p)
         room = np.maximum(s.cap - self.occ_a - self.res.held, 0)
         self.bg_occ = np.where(tr, np.minimum(draw, room), 0).astype(np.int64)
@@ -786,7 +825,7 @@ class Sim:
 
     def _renege(self, t):
         """An EV that has waited in a line longer than its patience leaves it for the next site (a truck at a full lot leaves at once)."""
-        ag, s = self.agents, self.prep.sites
+        ag = self.agents
         q = self.active[ag.status[self.active] == st.QUEUED]
         gone = q[(t - ag.t_site_arr[q]) > ag.patience_s[q]]
         if gone.size == 0:
@@ -995,7 +1034,8 @@ class Sim:
             return
         new = np.isnan(ag.t_need[idx])
         ag.t_need[idx[new]] = t
-        ag.need_cov[idx[new]] = self.tt.covered(idx[new]) >= 0  # where the vehicle was when it began to look: a site can be offered only inside the table
+        ag.need_edge[idx[new]] = ag.edge[idx[new]]
+        ag.need_cov[idx] |= self.tt.covered(idx) >= 0  # a site can be offered only inside the table: was the vehicle there at some step of the need
         ag.needed[idx] = True
         got = arms_mod.assign(self.arm, idx, self.prep.sites, self.tt, self, self.rng)
         if not got:
@@ -1151,7 +1191,7 @@ class Sim:
 
     def _node_of(self, idx):
         """The graph node at a stopped vehicle: its site's node, or the end of its arc."""
-        ag, s, net = self.agents, self.prep.sites, self.prep.net
+        ag, net = self.agents, self.prep.net
         out = net.a_to[ag.edge[idx]].astype(np.int64)
         has = ag.target_site[idx] >= 0
         if has.any():
@@ -1249,6 +1289,7 @@ def _episodes(sim):
 
 
 UNSERVED = ("overflow", "trip ended", "looking at the end", "stuck")
+NO_DATA = "outside the table"  # a need never inside the travel-time table: no site could be offered, so it is neither served nor overflow
 
 
 def _needs_table(sim):
@@ -1256,7 +1297,8 @@ def _needs_table(sim):
 
     A served need runs from the step the vehicle first looked to the start of its service. A need never served is censored: it
     runs to the step the vehicle gave up (ran out of hours or charge, or ended its trip) or to the end of the run, and its
-    minutes are a lower bound of the time it would have taken.
+    minutes are a lower bound of the time it would have taken. A need never served while the vehicle was never inside the travel-time
+    table has the outcome `outside the table`: the data could offer it no site.
     """
     ag = sim.agents
     if sim.ttp_agent:
@@ -1268,6 +1310,7 @@ def _needs_table(sim):
     stt = ag.status[op]
     outcome = np.where(stt == st.OVERFLOW, UNSERVED[0], np.where(np.isin(stt, (st.DONE, st.EXITED)), UNSERVED[1],
                                                                   np.where(stt == st.STUCK, UNSERVED[3], UNSERVED[2])))
+    outcome = np.where(ag.need_cov[op], outcome, NO_DATA)
     return pd.DataFrame({"agent": np.concatenate([a_s, op]), "minutes": np.concatenate([m_s, np.maximum(end - ag.t_need[op], 0.0) / 60.0]),
                          "served": np.concatenate([np.ones(len(a_s), bool), np.zeros(len(op), bool)]),
                          "outcome": np.concatenate([np.full(len(a_s), "served", dtype=object), outcome.astype(object)])})
@@ -1276,11 +1319,16 @@ def _needs_table(sim):
 def _metrics(sim):
     ag, s = sim.agents, sim.prep.sites
     idx, w = _episodes(sim)
-    nt = _needs_table(sim)
+    nt_all = _needs_table(sim)
+    nodata = (nt_all["outcome"] == NO_DATA).to_numpy()
+    nt = nt_all[~nodata]                       # the needs the data could serve: served share and times are of these
     need = np.flatnonzero(ag.needed & ~ag.local)
     n_need = len(need)
     n_wait = len(idx)
-    over = int((ag.status == st.OVERFLOW).sum())
+    is_over = ag.status == st.OVERFLOW
+    sought = ~np.isnan(ag.t_need)
+    real_over = is_over & sought & ag.need_cov  # no free place: it looked inside the table and ran out of hours or charge unserved
+    over = int(real_over.sum())
     n_stretch = int(ag.stretched.sum())
     started = ~np.isnan(ag.t_spawn) & (ag.status != st.PENDING)
     n_agents = int(np.rint(ag.weight[started].sum())) if len(ag) else 0
@@ -1307,8 +1355,8 @@ def _metrics(sim):
         "n_needed": int(n_need),
         "n_needed_trucks": int((ag.cls[need] == st.TRUCK).sum()),
         "n_needed_evs": int((ag.cls[need] == st.EV).sum()),
-        "overflow_trucks": int(((ag.status == st.OVERFLOW) & (ag.cls == st.TRUCK)).sum()),
-        "overflow_evs": int(((ag.status == st.OVERFLOW) & (ag.cls == st.EV)).sum()),
+        "overflow_trucks": int((real_over & (ag.cls == st.TRUCK)).sum()),
+        "overflow_evs": int((real_over & (ag.cls == st.EV)).sum()),
         "served": int(ag.served.sum()),
         "waits": int(n_wait),
         "needs": int(len(nt)),
@@ -1333,17 +1381,24 @@ def _metrics(sim):
     }
     for o in UNSERVED:
         summary[f"needs_unserved_{o.split()[0]}"] = int((nt["outcome"] == o).sum())
-    ov = np.flatnonzero(ag.status == st.OVERFLOW)
-    # where the travel-time table had no cell within 2 km of the vehicle, at the step it stopped (the counter of the earlier rounds)
-    summary["overflow_outside_table"] = int((sim.tt.covered(ov) < 0).sum()) if len(ov) else 0
-    # what an overflow is made of, from the need: no cell where the vehicle began to look, no site offered, a site offered but no place
-    never = np.isnan(ag.t_need[ov])
-    summary["overflow_never_sought"] = int(never.sum())
-    summary["overflow_no_cell_at_need"] = int((~never & ~ag.need_cov[ov]).sum())
-    summary["overflow_none_offered"] = int((~never & ag.need_cov[ov] & ~ag.offered[ov]).sum())
-    summary["overflow_offered_not_served"] = int((~never & ag.need_cov[ov] & ag.offered[ov]).sum())
+    # the needs the data could not serve: never inside the travel-time table while the vehicle looked, beyond the core or in a hole of it
+    nd_agents = nt_all["agent"].to_numpy(np.int64)[nodata]
+    nd_edge = ag.need_edge[nd_agents]
+    r_m = getattr(sim.prep, "edge_r_m", None)
+    in_core = (nd_edge >= 0) & (r_m[np.maximum(nd_edge, 0) >> 1] <= CORE_M) if r_m is not None else np.zeros(len(nd_edge), bool)
+    summary["needs_outside_table"] = int(nodata.sum())
+    summary["needs_outside_table_in_core"] = int(in_core.sum())
+    summary["needs_outside_table_beyond_core"] = int((~in_core).sum())
+    summary["needs_outside_table_trucks"] = int((ag.cls[nd_agents] == st.TRUCK).sum())
+    # what an overflow is made of: no site offered, or a site offered but no place had; and the vehicles that ran out and are not
+    # overflow: those that never looked inside the table, and those that drove on past the sites to leave the region
+    ov = np.flatnonzero(real_over)
+    summary["overflow_none_offered"] = int((~ag.offered[ov]).sum())
+    summary["overflow_offered_not_served"] = int(ag.offered[ov].sum())
+    summary["overflow_outside_table_need"] = int((is_over & sought & ~ag.need_cov).sum())
+    summary["overflow_past_sites"] = int((is_over & ~sought).sum())
     for k, name in enumerate(st.SEGMENTS):
-        summary[f"overflow_{name}"] = int(((ag.status == st.OVERFLOW) & (ag.segment == k)).sum())
+        summary[f"overflow_{name}"] = int((real_over & (ag.segment == k)).sum())
         summary[f"needed_{name}"] = int((ag.segment[need] == k).sum())
         summary[f"lost_{name}"] = int((ag.lost & (ag.segment == k)).sum())
         summary[f"started_{name}"] = int((started & (ag.segment == k)).sum())

@@ -53,6 +53,7 @@ def test_the_time_to_a_place_runs_from_the_need_to_the_service_and_a_need_never_
     ag.t_need[:] = [np.nan, 100.0, 300.0, 600.0]      # 0 was served (its need closed at the service); 1, 2, 3 were never served
     ag.t_end[:] = [np.nan, 1300.0, np.nan, 900.0]     # 1 ran out at 1300 s, 2 still looks at the end of the run, 3 ended its trip
     ag.status[:] = [state.DONE, state.OVERFLOW, state.DRIVING, state.DONE]
+    ag.need_cov[:] = True                             # all looked inside the travel-time table
     sim = SimpleNamespace(agents=ag, t_final=3600.0, ttp_agent=[np.array([0])], ttp_s=[np.array([240.0])])
     t = run._needs_table(sim)
     assert t["agent"].tolist() == [0, 1, 2, 3]
@@ -82,6 +83,7 @@ def test_the_wait_and_its_percentiles_are_over_the_served_only_and_the_served_sh
     ag.needed[:] = True
     ag.t_need[:] = [np.nan, np.nan, 0.0]
     ag.t_first_arr[:] = [np.nan, np.nan, 50.0]         # 2 reached a full site and never got a place
+    ag.need_cov[:] = True
     ag.status[:] = [state.DONE, state.DONE, state.OVERFLOW]
     ag.t_end[:] = [np.nan, np.nan, 1800.0]
     sim.agents, sim.tt.agents = ag, ag
@@ -112,9 +114,10 @@ def test_overflow_is_split_by_its_cause_at_the_time_of_need():
     ag.t_end[:] = 900.0
     sim.agents, sim.tt.agents = ag, ag
     sim.t_final = 3600.0
-    _, s = run._metrics(sim)
-    assert s["overflow_no_cell_at_need"] == 1 and s["overflow_none_offered"] == 1
-    assert s["overflow_offered_not_served"] == 1 and s["overflow_never_sought"] == 1
+    m, s = run._metrics(sim)
+    assert s["overflow_outside_table_need"] == 1 and s["overflow_none_offered"] == 1
+    assert s["overflow_offered_not_served"] == 1 and s["overflow_past_sites"] == 1
+    assert m["overflow"] == 2                          # only the two that looked inside the table and found no place
 
 
 # ---- N4: the chargers' other cars are not scaled by the truck share -----------------------------------------------

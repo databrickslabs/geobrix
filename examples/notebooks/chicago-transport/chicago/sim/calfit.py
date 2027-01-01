@@ -14,13 +14,52 @@ import pandas as pd
 from . import calibrate, grid, inventory
 
 
-def run_params(local_sample, divisor, seek_at, hours, start_h):
+def run_params(local_sample, divisor, seek_at, hours, start_h, bg_loo_ids=None):
     """The parameters every run of a notebook shares, so the calibration and the grid are run with the same ones (and a fit is keyed by them).
 
     The charging sites carry no load of other cars (`ev_bg_share` 0): the only figure for it, 16.2% of a day, is the check of the runs.
+    `bg_loo_ids` are the TPIMS sites: the background of each is the mean profile of the others, never its own TPIMS series.
     """
-    return {"local_sample": local_sample, "divisor": divisor, "seek_at": seek_at, "hours": hours, "start_h": start_h, "ev_detour_max_min": 10.0, "compliance": 1.0,
-            "attract_public_min": 30.0, "ev_bg_share": 0.0}
+    rp = {"local_sample": local_sample, "divisor": divisor, "seek_at": seek_at, "hours": hours, "start_h": start_h, "ev_detour_max_min": 10.0, "compliance": 1.0,
+          "attract_public_min": 30.0, "ev_bg_share": 0.0}
+    if bg_loo_ids is not None:
+        rp["bg_loo_ids"] = sorted({int(i) for i in bg_loo_ids})
+    return rp
+
+
+def tpims_ids(spark, inp_dir, sites_r, start_h, hours):
+    """The TPIMS sites of the resolved inventory in the window of the run: the fitting and the held-out ones."""
+    win_fit, win_ho = window(spark, inp_dir, sites_r, start_h, hours)
+    return sorted({int(i) for i in set(win_fit["site_id"]) | set(win_ho["site_id"])})
+
+
+def refine(vals, best, floor=None):
+    """A finer axis around `best` of the axis `vals`: half a step to each side, and down to `floor` past a low edge."""
+    vals = sorted(vals)
+    i = vals.index(best)
+    lo = (vals[i - 1] + best) / 2 if i > 0 else best - (vals[1] - best) / 2
+    hi = (vals[i + 1] + best) / 2 if i < len(vals) - 1 else best + (best - vals[i - 1]) / 2
+    pts = {lo, best, hi} | ({floor} if floor is not None and i == 0 else set())
+    return tuple(sorted({round(p, 2) for p in pts if floor is None or p >= floor}))
+
+
+FAF_ZONES = (171, 181)  # the FAF5 zones of the Chicago area: its Illinois and Indiana parts
+
+
+def cordon_share_from_faf(faf_od, zones=FAF_ZONES, speed_mph=50.0, inside_mi=40.0, limit_h=11.0, year=2024, mode=1):
+    """The mean share of the driving limit a long-haul truck has used when it reaches the cordon, from FAF5 truck flows into `zones`.
+
+    A flow's distance is its ton-miles over its tons. The truck drives that, less `inside_mi` inside the region, at `speed_mph`,
+    and starts a new limit of `limit_h` hours after each full one (a rest), so it has used the remainder. The mean is weighted by
+    tons. Flows within the zones and flows that do not end in them are left out.
+    """
+    z = set(zones)
+    f = faf_od[(faf_od["dms_mode"] == mode) & faf_od["dms_dest"].isin(z) & ~faf_od["dms_orig"].isin(z) & (faf_od[f"tons_{year}"] > 0)]
+    miles = 1000.0 * f[f"tmiles_{year}"].to_numpy(float) / f[f"tons_{year}"].to_numpy(float)   # million ton-miles over thousand tons
+    hours = np.maximum(miles - inside_mi, 0.0) / speed_mph
+    used = np.mod(hours + 1e-9, limit_h) / limit_h
+    used = np.where(used < 1e-6, 0.0, used)
+    return float(np.average(used, weights=f[f"tons_{year}"].to_numpy(float)))
 
 
 def profile(inp_dir):
@@ -52,8 +91,8 @@ def held_out_check(win_fit, win_ho, prof, run_dir, cap, bg):
     """The held-out check of a run (`r`, `mae`, `bias` of the share of stalls full) against what TPIMS saw at the sites left out of the fit.
 
     The test predicts a held-out site from the run's own trucks there plus `bg` times the mean profile of the fitting sites in the
-    hour: nothing of the held-out site's TPIMS data enters it. The run itself carries `bg` times the site's own profile, which Part 7
-    fitted on all TPIMS sites, held-out ones too, so that line is a fit check.
+    hour: nothing of the held-out site's TPIMS data enters it. The run itself gives a TPIMS site the mean profile of the other TPIMS
+    sites as its background, so the run at the held-out sites is a test too.
     """
     tot, ag = hourly(run_dir, cap, "occupied"), hourly(run_dir, cap, "agents")
     fit_prof = win_fit[["site_id", "hour"]].merge(prof, on=["site_id", "hour"], how="left").groupby("hour")["p_profile"].mean()
@@ -62,7 +101,7 @@ def held_out_check(win_fit, win_ho, prof, run_dir, cap, bg):
     fit_mean = win_fit.groupby("hour")["p_obs"].mean()
     clim = win_ho[["site_id", "hour"]].assign(p_sim=lambda d: d["hour"].map(fit_mean))
     res = {"agents of the run and the load, from the fitting sites (the test)": calibrate.compare(win_ho, pred),
-           "the run at the held-out sites (a fit check: their own profile is in it)": calibrate.compare(win_ho, tot.rename(columns={"p": "p_sim"})),
+           "the run at the held-out sites (their background is the other sites' profile)": calibrate.compare(win_ho, tot.rename(columns={"p": "p_sim"})),
            "agents of the run alone": calibrate.compare(win_ho, ho.rename(columns={"p_agents": "p_sim"})),
            "mean of the fitting sites, no agents": calibrate.compare(win_ho, clim)}
     return pd.DataFrame(res).T
@@ -82,7 +121,7 @@ def window(spark, inp_dir, sites_r, start_h, hours):
     return win[win["site_id"].map(fit_site)], win[~win["site_id"].map(fit_site)]
 
 
-def fit(stager, spark, *, inp_dir, out_dir, run_params, cal_means, cal_bg, seed, sites_r, notebook, max_parallel=None):
+def fit(stager, spark, *, inp_dir, out_dir, run_params, cal_means, cal_bg, seed, sites_r, notebook, max_parallel=None, say_interior=True):
     """Run the calibration runs (or read them, when this code, these inputs and parameters ran them already) and fit. Returns the fit as a dict."""
     cal_dir = f"{out_dir}/cal"
     start_h, hours = float(run_params["start_h"]), float(run_params["hours"])
@@ -104,7 +143,18 @@ def fit(stager, spark, *, inp_dir, out_dir, run_params, cal_means, cal_bg, seed,
     print(f"... at the fitting sites TPIMS saw {obs['evening']:.1%} of the stalls full from 16:00 to 23:00, and {obs['morning']:.1%} from 0:00 to 10:00.")
     prof = profile(inp_dir)
     alone = calibrate.levels(win_fit, win_fit[["site_id", "hour"]].merge(prof, on=["site_id", "hour"], how="left").fillna({"p_profile": 0.0}), col="p_profile")
-    print(f"... the TPIMS profile of Part 7 alone gives {alone['evening']:.1%} and {alone['morning']:.1%} there: the load is fitted to the same feed.")
+    print(f"... the TPIMS profile of Part 7 alone gives {alone['evening']:.1%} and {alone['morning']:.1%} there: it is the site's own series.")
+    loo_ids = run_params.get("bg_loo_ids") or []
+    if loo_ids:
+        piv = prof[prof["site_id"].isin(loo_ids)].pivot_table(index="hour", columns="site_id", values="p_profile")
+        cls = sites_r.set_index("site_id")["site_class"].reindex(piv.columns).fillna("").to_numpy()
+        from . import run as simrun
+
+        loo = pd.DataFrame(simrun.loo_background(piv.to_numpy(), piv.columns.to_numpy(np.int64), cls, loo_ids), index=piv.index, columns=piv.columns)
+        loo = loo.stack().rename("p_profile").reset_index()
+        bg_lv = calibrate.levels(win_fit, win_fit[["site_id", "hour"]].merge(loo, on=["site_id", "hour"], how="left").fillna({"p_profile": 0.0}), col="p_profile")
+        print(f"... the background of the runs gives {bg_lv['evening']:.1%} and {bg_lv['morning']:.1%} at a load share of 1.")
+        print("... at each TPIMS site it is the mean profile of the other TPIMS sites of its class, never the site's own.")
     for col, what in (("gap_evening", "the evening level of each run less TPIMS's"), ("gap_morning", "the morning level of each run less TPIMS's"),
                       ("objective", "the objective, the sum of the two squared gaps")):
         print(f"... {what}. Rows: cordon share. Columns: load share.")
@@ -114,7 +164,8 @@ def fit(stager, spark, *, inp_dir, out_dir, run_params, cal_means, cal_bg, seed,
     print(ridge.round(2).to_string())
     cordon, bg = float(best["m"]), float(best["b"])
     print(f"... the least objective is at cordon share {cordon:.2f} and load share {bg:.2f}. The gaps are {best['gap_evening']:+.3f} and {best['gap_morning']:+.3f}.")
-    print("... that pair lies inside the grid." if interior else "... that pair lies on an edge of the grid, so the grid does not bracket the optimum.")
+    if say_interior:
+        print("... that pair lies inside the grid." if interior else "... that pair lies on an edge of the grid, so the grid does not bracket the optimum.")
     best_dir = f"{cal_dir}/{cal_name(cordon, bg)}-A3-r00"
     held = None
     if len(win_ho):
@@ -130,6 +181,115 @@ def fit(stager, spark, *, inp_dir, out_dir, run_params, cal_means, cal_bg, seed,
             "fit_window": win_fit, "held_window": win_ho}
 
 
+def faf_shares(faf_zip, speeds=(45.0, 50.0, 55.0), insides=(20.0, 40.0, 60.0), member="FAF5.7.1_2018-2024.csv"):
+    """`cordon_share_from_faf` of the FAF5 file `faf_zip` at each assumed speed and miles driven inside the region: a frame."""
+    import zipfile
+
+    with zipfile.ZipFile(faf_zip) as z, z.open(member) as f:
+        od = pd.read_csv(f, usecols=["dms_orig", "dms_dest", "dms_mode", "tons_2024", "tmiles_2024"])
+    return pd.DataFrame([{"speed_mph": v, "inside_mi": d, "share": cordon_share_from_faf(od, speed_mph=v, inside_mi=d)} for v in speeds for d in insides])
+
+
+FAF_SPEED_MPH, FAF_INSIDE_MI = 50.0, 40.0  # assumed: the mean speed of a long-haul truck, and the miles it drives inside the region
+
+
+def faf_basis(faf_zip):
+    """`(share, table)`: the cordon share of FAF5 at the assumed speed and miles inside, and the table of it at other assumptions."""
+    table = faf_shares(faf_zip)
+    central = table[(table["speed_mph"] == FAF_SPEED_MPH) & (table["inside_mi"] == FAF_INSIDE_MI)]["share"].iloc[0]
+    return float(central), table
+
+
+def print_pins(pins, rise):
+    """Say, for each share, how the least objective moves along it and whether the data pin it."""
+    names = {"m": "cordon share", "b": "load share"}
+    for ax, p in pins.items():
+        print(f"... the least objective at each {names[ax]} (over the other share):")
+        print(p["profile"].round(5).to_string())
+        if p["pinned"]:
+            print(f"... the {names[ax]} is pinned at {p['best']:.2f}: a step off it raises the objective by {p['rise_low']:.4f} and {p['rise_high']:.4f}.")
+        elif not (np.isfinite(p["rise_low"]) and np.isfinite(p["rise_high"])):
+            print(f"... the {names[ax]} is not pinned: its best, {p['best']:.2f}, lies on an edge of the grid.")
+        else:
+            print(f"... the {names[ax]} is not pinned: a step off its best raises the objective by {min(p['rise_low'], p['rise_high']):.5f}, under {rise:.4f}.")
+        print(f"... across the grid the least objective moves by {p['range']:.5f}" + (f", with a curvature of {p['curvature']:.3f}." if np.isfinite(p["curvature"]) else "."))
+
+
+def fit_pinned(stager, spark, *, inp_dir, out_dir, run_params, cal_means, cal_bg, cal_floor, seed, sites_r, notebook, faf_share, max_parallel=None,
+               rise=calibrate.PIN_RISE):
+    """The calibration as a whole: a coarse grid, a finer one when its least pair is on an edge, and a test of whether each share is pinned.
+
+    When the cordon share is not pinned, it is set from FAF5 (`faf_share()` returns the share and its table of assumptions) and the
+    load share is fitted along a line of three values at it. Returns the fit of `fit`, with `cordon_basis` (`TPIMS` or `FAF5`),
+    `pinned_m`, `pinned_b`, `surface` (every pair run) and `cost_dirs` (the folders of the runs, by grid).
+    """
+    kw = dict(inp_dir=inp_dir, run_params=run_params, seed=seed, sites_r=sites_r, notebook=notebook, max_parallel=max_parallel)
+    cal = fit(stager, spark, out_dir=out_dir, cal_means=cal_means, cal_bg=cal_bg, **kw)
+    tables, dirs = [cal["candidates"].assign(grid="coarse")], {"coarse": (f"{out_dir}/cal", cal["cal_runs"])}
+    if not cal["interior"]:
+        fm, fb = refine(cal_means, cal["cordon_mean"], cal_floor), refine(cal_bg, cal["bg_share"])
+        print(f"... the finer grid: cordon shares {fm} and load shares {fb}, {len(fm) * len(fb)} runs.")
+        cal = fit(stager, spark, out_dir=f"{out_dir}/fine", cal_means=fm, cal_bg=fb, **kw)
+        tables.append(cal["candidates"].assign(grid="fine"))
+        dirs["fine"] = (f"{out_dir}/fine/cal", cal["cal_runs"])
+    surface = pd.concat(tables, ignore_index=True).drop_duplicates(["m", "b"], keep="last")
+    pins = calibrate.axis_profiles(surface, rise)
+    print("... is each share pinned by the data? Both grids together:")
+    print_pins(pins, rise)
+    basis = "TPIMS"
+    if not pins["m"]["pinned"]:
+        m_faf, table = faf_share()
+        m_faf = round(float(m_faf), 2)
+        print(f"... so the cordon share is set from FAF5 instead: {m_faf:.2f}, and the load share is fitted at it.")
+        if len(table):
+            print(f"... the FAF5 share at other speeds (mph) and miles driven inside the region; {FAF_SPEED_MPH:.0f} mph and {FAF_INSIDE_MI:.0f} miles are used:")
+            print(table.pivot(index="speed_mph", columns="inside_mi", values="share").round(2).to_string())
+        cal, line, line_dirs = _faf_line(stager, spark, out_dir, m_faf, sorted({round(float(b), 2) for b in surface["b"]}), kw)
+        dirs.update(line_dirs)
+        line_pin = calibrate.axis_profiles(line.assign(m=m_faf), rise, axes=("b",))["b"]
+        print("... the load share at the FAF5 share, along its line (gaps: the run less TPIMS):")
+        print(line.set_index("b")[["gap_evening", "gap_morning", "objective"]].round(4).to_string())
+        print(f"... the least objective is at load share {cal['bg_share']:.2f}. "
+              + ("Runs on both sides of it fit worse." if line_pin["pinned"] else "The line does not pin it."))
+        pins["b"] = line_pin
+        basis = "FAF5"
+        cal.update(faf_table=table, faf_line=line)
+    cal.update(cordon_basis=basis, pinned_m=bool(pins["m"]["pinned"]), pinned_b=bool(pins["b"]["pinned"]), surface=surface, cost_dirs=dirs, pins=pins)
+    return cal
+
+
+FAF_EXTEND = 4   # at most this many runs past an end of the load line at the FAF5 share
+B_FLOOR = 0.05   # the least load share the line goes down to
+
+
+def _faf_line(stager, spark, out_dir, m, bs, kw):
+    """The load share at a set cordon share `m`: a line over `bs`, runs past an end while its best lies there, and half a step each side of the best.
+
+    Returns the fit of the last line, every run of the line (`b`, gaps, `objective`) and the folders of its runs.
+    """
+    runs, dirs = [], {}
+
+    def go(name, folder, line):
+        cal = fit(stager, spark, out_dir=folder, cal_means=(m,), cal_bg=tuple(line), say_interior=False, **kw)
+        runs.append(cal["candidates"])
+        dirs[name] = (f"{folder}/cal", cal["cal_runs"])
+        seen = pd.concat(runs, ignore_index=True).drop_duplicates("b", keep="last").sort_values("b").reset_index(drop=True)
+        return cal, seen, float(seen.loc[seen["objective"].idxmin(), "b"])
+
+    cal, seen, best = go("faf", f"{out_dir}/faf", bs)
+    for k in range(1, FAF_EXTEND + 1):
+        b = seen["b"].tolist()
+        if b[0] < best < b[-1]:
+            break
+        nxt = round(best + (b[-1] - b[-2]) if best == b[-1] else best - (b[1] - b[0]), 2)
+        if nxt < B_FLOOR:
+            break
+        print(f"... the load share {best:.2f} lies at an end of the line, so the line goes on to {nxt:.2f}.")
+        cal, seen, best = go(f"faf_x{k}", f"{out_dir}/faf/x{k}", (nxt,))
+    cal, seen, best = go("faf_fine", f"{out_dir}/faf/fine", refine(seen["b"].tolist(), best, B_FLOOR))
+    return cal, seen[["b", "gap_evening", "gap_morning", "objective"]], dirs
+
+
 def to_row(cal, *, inputs_version, inputs_digest, code_digest, fitted_at=None):
     """The fit as one row of `sim_calibration` (a dict of plain values)."""
     at = pd.Timestamp(fitted_at) if fitted_at is not None else pd.Timestamp.now(tz="UTC")
@@ -141,7 +301,8 @@ def to_row(cal, *, inputs_version, inputs_digest, code_digest, fitted_at=None):
             "candidates": cal["candidates"].to_json(orient="records"), "held_out": held.reset_index().to_json(orient="records") if held is not None else "[]",
             "cal_runs": json.dumps(cal["cal_runs"]), "obs_morning": float(cal.get("obs_morning", np.nan)), "interior": bool(cal.get("interior", False)),
             "cal_bg": json.dumps(cal.get("cal_bg", [])), "run_params": json.dumps(cal.get("run_params", {}), sort_keys=True),
-            "fit_window": _frame_json(cal.get("fit_window")), "held_window": _frame_json(cal.get("held_window"))}
+            "fit_window": _frame_json(cal.get("fit_window")), "held_window": _frame_json(cal.get("held_window")),
+            "cordon_basis": str(cal.get("cordon_basis", "TPIMS")), "pinned_m": bool(cal.get("pinned_m", False)), "pinned_b": bool(cal.get("pinned_b", False))}
 
 
 def _frame_json(df):

@@ -99,11 +99,7 @@ class Stager:
                     rss.append(int(hb.get("rss_mb", 0)))
                 except (OSError, ValueError):
                     pass
-            el = time.time() - t0
-            print(f"... {label}runs done {done} of {len(rows)}, {el / 60:.1f} min elapsed"
-                  + (f", {done / (el / 60):.2f} runs per minute" if done else "")
-                  + (f"; {len(hours)} runs started, at hour {min(hours):.0f} to {max(hours):.0f} of {self.sim_hours}" if hours else "; no run has started a day yet")
-                  + (f"; the largest holds {max(rss):,} MB" if rss and max(rss) else ""))
+            print(progress_line(label, done, len(rows), (time.time() - t0) / 60, hours, rss, self.sim_hours))
         if "error" in box:
             raise box["error"]
         return box["manifest"]
@@ -124,3 +120,10 @@ class Stager:
         json.dump(now, open(stamp, "w"))
         print(f"... {name}: {len(manifest)} runs in {secs / 60:.1f} min; the largest had {int(manifest['n_agents_peak'].max()):,} vehicles on the road at once")
         return manifest, secs
+
+
+def progress_line(label, done, n, minutes, hours, rss, sim_hours):
+    """One line of the progress of a wave, of at most 25 words: runs done, the hours of the day the runs have reached, the largest memory."""
+    line = f"... {label}{done} of {n} runs done at {minutes:.1f} min"
+    line += f"; hours {min(hours):.0f} to {max(hours):.0f} of {sim_hours:.0f}" if hours else "; no run has started a day yet"
+    return line + (f"; the largest holds {max(rss):,} MB" if rss and max(rss) else "")

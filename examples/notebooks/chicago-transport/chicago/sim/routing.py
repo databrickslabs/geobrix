@@ -12,7 +12,6 @@ import os
 from collections import OrderedDict
 
 import numpy as np
-import pandas as pd
 
 TREE_SLACK = (1.15, 60.0)  # a search reaches `a * need + b` seconds, so a later vehicle that needs a little more still shares it
 TREE_FLOOR_S = 450.0  # and never less than this

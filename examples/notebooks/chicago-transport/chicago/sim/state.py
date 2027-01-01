@@ -39,8 +39,9 @@ _FIELDS = {
     "route_ptr": ("i8", -1), "route_end": ("i8", -1), "main_ptr": ("i8", -1), "main_end": ("i8", -1), "det_ptr": ("i8", -1), "det_end": ("i8", -1),  # the arcs still to drive (a route), and the main route kept while a detour is driven
     "dest_node": ("i8", -1), "patience_s": ("f8", np.inf), "lost": ("?", False), "t_leave": ("f8", np.nan),
     "stretched": ("?", False), "det_s": ("f8", 0.0), "leave_node": ("i8", -1),
-    # the need of the current stop: whether the vehicle was where the travel-time table has a cell when it began, and whether a site was offered since
-    "need_cov": ("?", False), "offered": ("?", False),
+    # the need of the current stop: whether the vehicle was inside the travel-time table at some step of it, whether a site was
+    # offered since, and the arc it was on when it began to look
+    "need_cov": ("?", False), "offered": ("?", False), "need_edge": ("i8", -1),
 }
 ROUTED = SEGMENTS  # every trip follows the shortest path of its origin and destination nodes
 

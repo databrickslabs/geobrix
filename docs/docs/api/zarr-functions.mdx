@@ -4,6 +4,7 @@ sidebar_position: 10
 
 import CodeFromTest from '@site/src/components/CodeFromTest';
 import zarrFunctions from '!!raw-loader!../../tests/python/api/zarr_functions_examples.py';
+import cubes from '!!raw-loader!../../tests/python/api/zarr_cubes_examples.py';
 import ZarrNav from '@site/src/components/ZarrNav';
 
 # Zarr Function Reference
@@ -38,6 +39,8 @@ these names, which stand for what is yours:
 |---|---|
 | [`gbx_zarr_read`](#gbx_zarr_read) | Reads a store, or a cut of one, as blocks, a table of cells or GeoBrix tiles |
 | [`gbx_zarr_sample`](#gbx_zarr_sample) | Reads a store at the points of a DataFrame |
+| [`gbx_zarr_sample_lines`](#gbx_zarr_sample_lines) | Reads a store along the lines of a DataFrame (since 0.6.2) |
+| [`gbx_zarr_zonal_stats`](#gbx_zarr_zonal_stats) | Statistics of a store over the polygons of a DataFrame (since 0.6.2) |
 | [`gbx_zarr_write`](#gbx_zarr_write) | Creates, appends to, updates or overwrites a store, in one transaction |
 | [`gbx_zarr_register`](#gbx_zarr_register) | Registers an existing store in place as a table |
 | [`gbx_zarr_sync`](#gbx_zarr_sync) | Brings a registered table up to date with changes made by other tools |
@@ -46,7 +49,9 @@ these names, which stand for what is yours:
 | [`gbx_zarr_tag`](#gbx_zarr_tag), [`gbx_zarr_untag`](#gbx_zarr_untag) | Names a version so it outlives vacuum; removes the name |
 | [`gbx_zarr_history`](#gbx_zarr_history) | Lists the commits of a store |
 | [`gbx_zarr_restore`](#gbx_zarr_restore) | Makes the store equal an older version again, as a new commit |
-| [`gbx_zarr_export`](#gbx_zarr_export) | Takes a version out as a plain Zarr store or a reference file, or publishes an overlay |
+| [`gbx_zarr_export`](#gbx_zarr_export) | Takes a version out as a plain Zarr store, a zip snapshot or a reference file, or publishes an overlay |
+| [`gbx_zarr_pyramid`](#gbx_zarr_pyramid) | Builds a GeoZarr multiscale pyramid of a cube, and lists it in a catalog table (since 0.6.2) |
+| [`CURRENT_BUILD_SQL`](#current_build_sql), `CURRENT_BUILD_PORTABLE_SQL` | The catalog query for the current build of each pyramid (since 0.6.2) |
 | [`BLOCKS_SCHEMA`](#blocks_schema), [`block_to_numpy`](#block_to_numpy), [`block_to_xarray`](#block_to_xarray) | The schema of a blocks read, and the helpers that turn a block into an array |
 
 Every error GeoBrix defines is a subclass of `ZarrError`, and its message ends with a `Fix:` that says how
@@ -67,6 +72,8 @@ New to Zarr in GeoBrix? Read the topic pages in this order. Each opens with what
 | [Versions, time travel and tags](./zarr-versions) | Read, name, restore and export versions |
 | [Lifecycle, retention and optimize](./zarr-lifecycle) | Free storage and keep reads fast |
 | [Performance and limits](./zarr-performance) | Size a workload and check what is not supported |
+| [Pyramids and GeoZarr](./zarr-pyramids) | Put a cube on a web map, keep it current, list it for SQL and share it as one file |
+| [Sampling at assets](./zarr-sampling) | Turn a cube into the time series of points, tracks, lines and zones, and query them in SQL |
 
 ## Read and sample
 
@@ -76,7 +83,8 @@ New to Zarr in GeoBrix? Read the topic pages in this order. Each opens with what
 gbx_zarr_read(spark, source, *, source_type="auto", variables=None, sel=None, isel=None,
               output="blocks", version_as_of=None, timestamp_as_of=None, access="auto",
               decode=True, virtual_tiles=True, band_dim=None, tile_size=None,
-              use_zarr_fill_value_as_mask=None)
+              use_zarr_fill_value_as_mask=None, level=None, resolution=None, grid_crs=None,
+              bbox=None, bbox_crs="EPSG:4326", valid_time=False)
 ```
 
 Reads a Zarr store, or a selection of it, into a DataFrame. The read is planned on the driver and run in
@@ -100,11 +108,46 @@ meanwhile. Returns a `DataFrame` (the schema depends on `output`).
 | `band_dim` | `str` | `output="tiles"` only. A dimension to stack as the bands of each tile. |
 | `tile_size` | `tuple[int, int]` | `output="tiles"` only. `(width, height)` in cells; default one inner chunk. |
 | `use_zarr_fill_value_as_mask` | `bool` or `None` | xarray's option of the same name. `None` (default) masks on the array `fill_value` for Zarr v2 only. |
+| `level` | `int` or `str` | Since 0.6.2. A level of a store with GeoZarr multiscales, by its asset name (`3` or `"3"`). Then `variables=["t2m"]` means `"3/t2m"`; a name with a `/` is read as the path it is. |
+| `resolution` | `float` | Since 0.6.2. A cell size in the CRS's units: the coarsest level whose cell is no larger. When every level is coarser, the finest, logged at INFO. Not with `level`. |
+| `grid_crs` | `str` | Since 0.6.2. The CRS of a grid whose store has no `grid_mapping`, such as `"EPSG:5070"` or WKT. Tiles are placed in it and a `bbox` is moved to it. A store whose `grid_mapping` names another CRS raises `ValueError`, for every output. |
+| `bbox` | `tuple` | Since 0.6.2. `(west, south, east, north)` in `bbox_crs`: cuts the two spatial dimensions, whatever the grid's CRS. West above east is a box across the antimeridian. |
+| `bbox_crs` | `str` | Since 0.6.2. The CRS of `bbox`. Default `"EPSG:4326"`. |
+| `valid_time` | `bool` | Since 0.6.2. `output="table"` only: adds a `valid_time` `TIMESTAMP` column (init plus lead) after the init and lead columns of a forecast cube. |
+
+A multiscale store is one whose root carries the GeoZarr multiscales convention: a GeoBrix pyramid or another tool's. With neither `level` nor `resolution` it reads its finest level, and `variables=None` takes that level's gridded variables.
+
+`sel` takes since 0.6.2:
+
+- a duration for a forecast lead, as ISO 8601 text (`"PT24H"`) or a `datetime.timedelta`;
+- a text label for a dimension of text labels (`{"scenario": "ssp245"}`). A number there is refused as "not a text label": pass the label as a string;
+- `{"valid_time": ...}`, a time or an inclusive slice of times. It keeps the (init, lead) pairs whose valid time is the nearest to it, or in the slice. It needs a CF `forecast_reference_time` and `forecast_period` pair, or a dimension named `valid_time`. Blocks and tiles refuse it, as the pairs are not a box.
+
+A `bbox` smaller than one cell, or outside the grid, reads no rows. A `bbox` edge is densified before it is moved, so a projected grid gets the true envelope.
+
+<CodeFromTest code={cubes} language="python" functionName="read_a_box"
+  source="docs/tests/python/api/zarr_cubes_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cubes_examples.py"
+  outputConstant="READ_A_BOX_output" />
+
+<CodeFromTest code={cubes} language="python" functionName="read_by_valid_time"
+  source="docs/tests/python/api/zarr_cubes_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cubes_examples.py"
+  outputConstant="READ_BY_VALID_TIME_output" />
+
+:::info Changed in 0.6.2
+- A CF `forecast_period` coordinate reads as `INTERVAL DAY TO SECOND` instead of its stored number.
+- A dimension labelled by text reads as a `STRING` column with its labels, and `sel` takes the labels.
+- A dimension's coordinate is found in the nearest ancestor group, not only the array's own group and the root.
+- A store with GeoZarr multiscales reads its finest level by default; pass `level=` or name the arrays by path for another.
+- New options `level`, `resolution`, `bbox`, `bbox_crs`, `grid_crs` and `valid_time`; a tile-matrix pyramid level read as tiles adds `z`, `x` and `y` columns.
+:::
 
 **Returns.** `output="blocks"`: [`BLOCKS_SCHEMA`](#blocks_schema), one row per variable and touched chunk.
 `output="table"`: one row per selected cell, with a column per dimension and per variable, typed as
 [the Reader describes](../readers/zarr#column-types), `NULL` for missing data, in no defined order.
-`output="tiles"`: a `(source, tile)` DataFrame of [GeoBrix tiles](./virtual-tiles).
+`output="tiles"`: a `(source, tile)` DataFrame of [GeoBrix tiles](./virtual-tiles). A tile-matrix pyramid level adds
+`z`, `x` and `y` (`INT`) after `source` and `tile`: one web map tile per 256 x 256 chunk.
 
 <CodeFromTest code={zarrFunctions} language="python" functionName="read_a_store"
   source="docs/tests/python/api/zarr_functions_examples.py"
@@ -129,6 +172,16 @@ the GeoBrix error name and `Fix:` line.
 | `ValueError` | A dimension is in both `sel` and `isel` | `select each dimension one way` |
 | `ValueError` | `sel` or `isel` names a dimension the variables lack | `select only existing dimensions` |
 | `ValueError` | `band_dim` is not a dimension of the variables | `name a dimension of the variables` |
+| `ValueError` | Both `level` and `resolution` are given | `drop one of them.` |
+| `ValueError` | `level` or `resolution` on a store with one resolution | `drop level; the store has one resolution.` |
+| `ValueError` | `grid_crs` names another CRS than the store's `grid_mapping` | `drop grid_crs; the store's grid_mapping says <crs>.` |
+| `ValueError` | `bbox` is not four numbers, or south is above north | `pass bbox=(w, s, e, n)` |
+| `ValueError` | `bbox` and `sel` or `isel` both select a spatial dimension | `select the area with bbox only.` |
+| `ValueError` | `bbox` lies outside the area the grid's CRS covers | `pass a bbox inside the area the grid's CRS covers.` |
+| `ValueError` | `valid_time` or `sel={"valid_time": ...}` on a store with no init and lead pair | `drop valid_time, or pass roles= in gbx_zarr_pyramid;` |
+| `ValueError` | `valid_time=True` for blocks or tiles | `drop valid_time, or use output='table'.` |
+| `ValueError` | A tile-matrix level read as tiles with a `tile_size` | `drop tile_size.` |
+| `ValueError` | A label for a dimension of text labels that is not one of them | `pass one of its labels as a string.` |
 | `ZarrVersionUnavailable` | A plain store is read with `version_as_of` or `timestamp_as_of` | `register the store with gbx_zarr_register to read it as of a version, or drop version_as_of and timestamp_as_of` |
 | `ZarrVersionUnavailable` | The version does not exist, or is older than the store's `retain` horizon | `pick a later version or tag the version you need with gbx_zarr_tag` |
 | `ZarrVersionUnavailable` | The tag does not exist | `pick an existing tag, or create it with gbx_zarr_tag` |
@@ -145,7 +198,9 @@ the GeoBrix error name and `Fix:` line.
 ```python
 gbx_zarr_sample(spark, points_df, source, *, geom_col="geom", crs=None, variables=None, sel=None,
                 method="nearest", version_as_of=None, timestamp_as_of=None, access="auto",
-                use_zarr_fill_value_as_mask=None)
+                use_zarr_fill_value_as_mask=None, level=None, resolution=None, grid_crs=None,
+                valid_time=False, key_col=None, at_cols=None, at_method="nearest",
+                at_tolerance=None, version_col=None)
 ```
 
 Samples a store at the points of a DataFrame. Returns `points_df` with every column it had. Then it adds a column
@@ -164,7 +219,15 @@ dimensions, so one point's time series is its rows. Row order is not defined.
 | `sel` | `dict` | Selects the dimensions the points do not choose (time, level), by label. |
 | `method` | `str` | `"nearest"` (default): the cell the point lies in, in the variable's own type. `"bilinear"` (since 0.6.2): the four cell centres around the point, weighted by distance in the store's CRS, as `DOUBLE`. A global longitude wraps across its seam. A point within half a cell beyond the outermost centres takes the edge cell. A neighbour with no data is dropped and the other weights are renormalised, so the value is `NULL` only when none has data. A variable with CF `flag_values` is refused: use `"nearest"`. |
 | `key_col` | `str` | Since 0.6.2, for `method="bilinear"`. A column with a different value in every row. Above 100,000 points a bilinear sample keys each point by a hash of its whole row, so a re-read or reordered `points_df` gives the same rows, and copies of one row each get their own. With `key_col` the key is that column instead, and a repeated value raises `ValueError`. Columns whose names start with `__gbx_` are reserved. |
+| `level`, `resolution`, `grid_crs`, `valid_time` | | Since 0.6.2. As in [`gbx_zarr_read`](#gbx_zarr_read). A multiscale store is sampled at its finest level unless one is named. |
+| `at_cols` | `dict[str, str]` | Since 0.6.2. Dimension to the `points_df` column that holds each row's own label, such as `{"time": "obs_time"}`. A row is read at that label and is not repeated for the dimension. Not with `sel` on the same dimension. |
+| `at_method` | `str` or `dict` | Since 0.6.2. How a row's label is placed: `"nearest"` (default), `"previous"`, `"linear"` or `"exact"`; or a dict of dimension to method. See [Moving points](./zarr-sampling#moving-points-and-rows-with-their-own-time). |
+| `at_tolerance` | `dict` | Since 0.6.2. Dimension to the furthest a label may lie from the one read: an ISO 8601 duration (`"PT1H"`) for a time or a lead, a number for a number. A period of months is refused. |
+| `version_col` | `str` | Since 0.6.2. A `BIGINT` column, added after the variables, with the store version the sample read. `NULL` for a plain store path. |
 | `version_as_of`, `timestamp_as_of`, `access`, `use_zarr_fill_value_as_mask` | | As in [`gbx_zarr_read`](#gbx_zarr_read). |
+
+[Zarr Sampling at Assets](./zarr-sampling) shows bilinear points, moving points and the asset tables. Written as a Delta
+table, a sample is the time-series table a SQL warehouse reads; the sampling itself runs in a notebook or a job.
 
 Three cases give `NULL`. First, a point is outside the grid (more than half a cell beyond its first or last cell).
 Second, a geometry is missing or empty. Third, a cell equals the fill value.
@@ -187,11 +250,118 @@ Second, a geometry is missing or empty. Third, a cell equals the fill value.
 | `ValueError` | `method` is not `"nearest"` or `"bilinear"` | `pass method='nearest' or method='bilinear'` |
 | `ValueError` | `key_col` is not a column, is not unique, or `method` is `"nearest"` | `pass a column with a different value in every row, or drop key_col` |
 | `ValueError` | `points_df` has a column that starts with `__gbx_` | `rename them in points_df` |
+| `ValueError` | `at_cols` names a dimension the points do not leave open | `name one of those; the points choose latitude and longitude.` |
+| `ValueError` | `at_cols` names a column `points_df` lacks | `pass the column that holds each row's label.` |
+| `ValueError` | `at_cols` and `sel` both select a dimension | `pick the dimension with one of them.` |
+| `ValueError` | `at_method` is not a method | `use one of nearest, previous, linear, exact.` |
+| `ValueError` | `at_method` names a dimension `at_cols` does not | `name only the dimensions in at_cols.` |
+| `ValueError` | `at_method="previous"` or `"linear"` on a text or boolean dimension | `use at_method='exact' or 'nearest'.` |
+| `ValueError` | `at_tolerance` is not a duration for a time | `pass an ISO 8601 duration such as 'PT1H' or 'P1D'.` |
+| `ValueError` | `at_tolerance` is a period of months | `pass days or hours, such as 'P30D' or 'PT720H'.` |
+| `ValueError` | `at_method` or `at_tolerance` without `at_cols` | `pass at_cols={<dimension>: <column>}, or drop them.` |
+| `ZarrError` | A dimension in `at_cols` has repeated or missing labels | `make the labels unique, or select the steps you want with sel or isel` |
 | `ZarrUnsupported` | `method="bilinear"` and a variable has CF `flag_values`, or is not a number | `use method='nearest' for categorical variables` |
 | `ZarrUnsupported` | The array has no latitude and longitude (or `y` and `x`) dimensions | `name the dimensions latitude/longitude or y/x` |
 | `ZarrUnsupported` | The coordinates neither rise nor fall | `sample a store whose latitude/longitude (or y/x) labels are monotonic` |
 | `ZarrGridMismatch` | The variables are on different grids | `sample variables with the same dimensions, or sample them separately` |
 | `ZarrError` | `points_df` changed between planning and reading | `make points_df deterministic (write it to a table first), then sample that` |
+
+### `gbx_zarr_sample_lines`
+
+_Since:_ **v0.6.2**
+
+```python
+gbx_zarr_sample_lines(spark, lines_df, source, *, geom_col="geom", crs=None, at="cells", spacing_m=None,
+                      method="nearest", variables=None, sel=None, at_cols=None, at_method="nearest",
+                      at_tolerance=None, level=None, resolution=None, grid_crs=None, valid_time=False,
+                      version_as_of=None, timestamp_as_of=None, access="auto",
+                      use_zarr_fill_value_as_mask=None, version_col=None)
+```
+
+Samples a store along the lines of a DataFrame. Returns `lines_df` with every column it had, then `sample INT`,
+`distance_m DOUBLE`, `length_m DOUBLE` and `sample_geom BINARY`. A column for each dimension that `sel` leaves in follows,
+then the variables, then `version_col` if given. A line is moved to the grid's CRS after its edges are densified to a
+quarter of a cell.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `lines_df` | `DataFrame` | A LINESTRING or MULTILINESTRING column `geom_col` of WKB, EWKB, WKT or EWKT. An embedded SRID wins over `crs`. |
+| `at` | `str` | `"cells"` (default): one sample for each cell the line passes through, with `length_m` the line's length in it. `"spacing"`: a sample every `spacing_m` metres, then the end point. |
+| `spacing_m` | `float` | The step of `at="spacing"`, in metres. Required there, refused with `"cells"`. |
+| `method` | `str` | `"nearest"` (default) or `"bilinear"`. Bilinear needs `at="spacing"`. |
+| `geom_col`, `crs`, `variables`, `sel`, `at_cols`, `at_method`, `at_tolerance`, `level`, `resolution`, `grid_crs`, `valid_time`, `version_col` | | As in [`gbx_zarr_sample`](#gbx_zarr_sample). |
+| `version_as_of`, `timestamp_as_of`, `access`, `use_zarr_fill_value_as_mask` | | As in [`gbx_zarr_read`](#gbx_zarr_read). |
+
+`sample` counts from 0 along the line, across the parts of a MULTILINESTRING. `distance_m` is from the line's start,
+without the gaps between parts. Lengths are geodesic on a geographic grid and planar on a projected one. A line that
+is missing, empty, or has a vertex that cannot be moved to the grid's CRS is one row of `NULL` samples. See
+[Lines](./zarr-sampling#lines).
+
+<CodeFromTest code={cubes} language="python" functionName="sample_along_a_line"
+  source="docs/tests/python/api/zarr_cubes_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cubes_examples.py"
+  outputConstant="SAMPLE_ALONG_A_LINE_output" />
+
+**Warehouse.** The sampling reads files, so it runs in a notebook or a job. Write the result with
+`df.write.saveAsTable(...)`: the exposure table is what a SQL warehouse queries, from `length_m`.
+
+**Errors.** The errors of [`gbx_zarr_sample`](#gbx_zarr_sample) for the source, `at_cols` and the columns, and:
+
+| Error | Raised when | The fix says |
+|---|---|---|
+| `ValueError` | `at` is not `"cells"` or `"spacing"` | `pass at='cells' (a sample for each cell the line crosses) or at='spacing' (a sample every spacing_m metres).` |
+| `ValueError` | `at="spacing"` without a positive `spacing_m` | `pass spacing_m=<metres>, such as spacing_m=1000.` |
+| `ValueError` | `spacing_m` with `at="cells"` | `drop spacing_m, or pass at='spacing'.` |
+| `ValueError` | `method="bilinear"` with `at="cells"` | `use at='spacing', or method='nearest'; a cell's value is the cell.` |
+| `ValueError` | A geometry is not a LINESTRING or MULTILINESTRING | `use gbx_zarr_sample for points or gbx_zarr_zonal_stats for polygons.` |
+| `ValueError` | `lines_df` already has a column the result adds | `rename them in lines_df.` |
+
+### `gbx_zarr_zonal_stats`
+
+_Since:_ **v0.6.2**
+
+```python
+gbx_zarr_zonal_stats(spark, zones_df, source, *, geom_col="geom", crs=None,
+                     stats=("mean", "min", "max", "coverage"), variables=None, sel=None, at_cols=None,
+                     at_method="nearest", at_tolerance=None, level=None, resolution=None, grid_crs=None,
+                     valid_time=False, version_as_of=None, timestamp_as_of=None, access="auto",
+                     use_zarr_fill_value_as_mask=None, version_col=None)
+```
+
+Statistics of a store over the polygons of a DataFrame, one row per zone and step. Returns `zones_df` with every column
+it had, a column for each dimension that `sel` leaves in, and `cells BIGINT` (the cells the zone touches). Then comes
+`<variable>_<stat>` for each variable and stat: `DOUBLE`, and `count` as `BIGINT`. A zone is moved to the grid's CRS,
+so a field in EPSG:5070 reads a cube in EPSG:4326.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `zones_df` | `DataFrame` | A POLYGON or MULTIPOLYGON column `geom_col` of WKB, EWKB, WKT or EWKT. An embedded SRID wins over `crs`. |
+| `stats` | `tuple[str]` | Some of `mean`, `min`, `max`, `sum`, `count` and `coverage`. Default `("mean", "min", "max", "coverage")`. See [Zones](./zarr-sampling#zones). |
+| `geom_col`, `crs`, `variables`, `sel`, `at_cols`, `at_method`, `at_tolerance`, `level`, `resolution`, `grid_crs`, `valid_time`, `version_col` | | As in [`gbx_zarr_sample`](#gbx_zarr_sample). With `at_cols` each zone is read at its own label. |
+| `version_as_of`, `timestamp_as_of`, `access`, `use_zarr_fill_value_as_mask` | | As in [`gbx_zarr_read`](#gbx_zarr_read). |
+
+A cell is weighed by the share of its area inside the zone, times its area (on the sphere for a geographic grid).
+`coverage` is the share of the zone's whole area over cells with data. A zone's result is that of the zone read alone,
+however its cells lie in chunks; sums differ from a one-pass sum by rounding only.
+
+<CodeFromTest code={cubes} language="python" functionName="zonal_stats"
+  source="docs/tests/python/api/zarr_cubes_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cubes_examples.py"
+  outputConstant="ZONAL_STATS_output" />
+
+**Warehouse.** The statistics read files, so they run in a notebook or a job. Write the result with
+`df.write.saveAsTable(...)`: the zone-by-step table is what a SQL warehouse queries.
+
+**Errors.** The errors of [`gbx_zarr_sample`](#gbx_zarr_sample) for the source, `at_cols` and the columns, and:
+
+| Error | Raised when | The fix says |
+|---|---|---|
+| `ValueError` | `stats` is empty, or names a stat that is not one of the six | `use some of mean, min, max, sum, count, coverage.` |
+| `ValueError` | `at_method="linear"` with `min`, `max` or `count` | `pass stats from mean, sum and coverage, or read the step with at_method='nearest'.` |
+| `ValueError` | A geometry is not a POLYGON or MULTIPOLYGON | `ST_Buffer lines or points first, or use gbx_zarr_sample_lines / gbx_zarr_sample.` |
+| `ValueError` | `zones_df` already has a column the result adds | `rename them in zones_df, or pass other variables or stats.` |
+| `ZarrUnsupported` | `mean` or `sum` of a variable with CF `flag_values` | `use count, or min/max (or coverage), for categorical variables` |
+| `ZarrUnsupported` | A grid of one cell | `use a store with at least two coordinates along one of its axes` |
 
 ### `BLOCKS_SCHEMA`
 
@@ -230,9 +400,9 @@ coordinates are attached.
 
 ```python
 gbx_zarr_write(data, target, *, mode="create", root=None, variables=None, append_dim=None,
-               dim_cols=None, coords=None, complete=False, chunks="balanced", shards=None, codecs=None, file_mode=None,
-               retain="7 days", write_id=None, access="auto", optimize=False, transactional=True,
-               spark=None)
+               dim_cols=None, coords=None, complete=False, attrs=None, chunks="balanced", shards=None,
+               codecs=None, file_mode=None, retain="7 days", write_id=None, access="auto", optimize=False,
+               transactional=True, geozarr=None, spark=None)
 ```
 
 Writes `data` to the Zarr store whose manifest table is `target`, in one transaction. Returns the store
@@ -251,7 +421,8 @@ layouts, tiles and concurrency in detail.
 | `dim_cols` | `dict[str, str]` | Tiles and tables of cells. Dimension to the column that labels each tile or cell along it. For cells the dict's order is the array's dimension order, every other column is a variable (or the ones `variables` names), and the mode is `create` or `append`. See [Write from a table of cells](../writers/zarr#write-from-a-table-of-cells). |
 | `coords` | `dict[str, array]` | Cells only. In a `create`, the labels of each dimension, in array order, instead of the distinct values of its column sorted ascending. In an `append`, the new labels of the append dimension only. It saves the pass over that column. |
 | `complete` | `bool` | Cells with `coords` for every dimension of a `create`, or for the append dimension of an `append`. `True` says every storage unit of that grid holds at least one cell, so the writer skips the scan that finds the units: the table is read once. A unit with no cell ends the write; default `False`. |
-| `chunks` | `str` or `dict` | `create` only. `"balanced"` (default), `"maps"`, `"series"` or a dict of dimension to size. |
+| `attrs` | `dict` | Since 0.6.2, `create` only. `{array: {attribute: value}}`: the CF attributes of arrays the create makes, a `dim_cols` dimension's coordinate or a variable. A forecast from tiles or cells needs it to say which columns are the run and the lead. Values must be JSON values. See [A forecast cube from tiles or cells](../writers/zarr#a-forecast-cube-from-tiles-or-cells). |
+| `chunks` | `str` or `dict` | `create` only. `"balanced"` (default), `"maps"`, `"series"`, `"web"` (since 0.6.2: 256 x 256 cells, one step per chunk) or a dict of dimension to size. |
 | `shards` | `None`, `False` or `dict` | `create` only. `None` computes the shards, a dict sets some, `False` means none. |
 | `codecs` | `list` | `create` only. The inner chunk's codec chain as Zarr v3 codec documents or zarr codec objects. Default `bytes`, `zstd` (level 3), `crc32c`. |
 | `file_mode` | `str` | `create` only: `None` (default) is `"fuse"` (path strings, so the store reads on every compute), `"auto"` (FILE references where the compute has them, otherwise `"fuse"`) or `"external"`. `"managed"` is not available in this release. A later write follows the store's own mode and raises if given another. |
@@ -260,7 +431,17 @@ layouts, tiles and concurrency in detail.
 | `access` | `str` | `"auto"` (default), `"fuse"` or `"direct"`; see [Access](../readers/zarr#access). |
 | `optimize` | `bool` | Fold the shards the write touched right after it commits. The version returned is the write's own. |
 | `transactional` | `bool` | `True` (default) writes a managed store in one Delta commit. `False` writes a plain Zarr store at the path `target`: no manifest table, ledger, marker or commit; only `mode="create"` or `"append"`; one writer at a time. Returns `{"path", "mode", "arrays", "chunks", "bytes"}`, not a version. See [Plain stores](../writers/zarr#plain-stores-opt-in). |
+| `geozarr` | `bool` or `None` | Since 0.6.2. A plain write's GeoZarr 1.0 `proj:` and `spatial:` attributes. `None` (default) writes them where they apply; `True` raises where they cannot; `False` writes none. See [GeoZarr metadata](./zarr-pyramids#geozarr-metadata). |
 | `spark` | `SparkSession` | Required for an `xarray.Dataset`, which has no session of its own. |
+
+:::info Changed in 0.6.2
+- Plain Zarr writes (`transactional=False`) carry GeoZarr 1.0 `proj:` and `spatial:` attributes (Zarr v3 only). Pass `geozarr=False` for the previous output.
+- An `xarray.Dataset` with a 0-d variable or coordinate, such as a CF `spatial_ref` grid mapping, is written. Before, its write failed in a task.
+:::
+
+<CodeFromTest code={cubes} language="python" functionName="write_a_forecast_from_cells"
+  source="docs/tests/python/api/zarr_cubes_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cubes_examples.py" />
 
 <CodeFromTest code={zarrFunctions} language="python" functionName="write_a_store"
   source="docs/tests/python/api/zarr_functions_examples.py"
@@ -286,6 +467,15 @@ nothing.
 | `ZarrError` | `transactional=False` and `mode="create"` at a path that holds a store | `choose a new path, add to the store with mode='append', or remove the store first` |
 | `ZarrError` | `transactional=False` and `mode="append"` at a path that holds no store | `create it first with mode='create', or point at the store's path` |
 | `ZarrGridMismatch` | `transactional=False` append of values that would be cut to fit the stored type | `convert <variable> to the store's type before appending, or write it to a new store` |
+| `ValueError` | `attrs` is not a dict of array name to a dict of attributes | `pass attrs={'lead_time': {'units': 'hours', 'standard_name': 'forecast_period'}}.` |
+| `ValueError` | `attrs` in a mode other than `create` | `drop attrs.` |
+| `ValueError` | `attrs` sets an attribute the write sets itself: `_FillValue`, `missing_value`, `scale_factor`, `add_offset`, `grid_mapping`, `dtype`, or the `units` and `calendar` of an array that holds times or durations | `leave them out of attrs.` |
+| `ValueError` | `attrs` sets an attribute named `gbx:` | `leave them out of attrs.` |
+| `ValueError` | `attrs` names an array the create does not make | `name a dim_cols dimension or a variable.` |
+| `ValueError` | `attrs` holds a value that is not a JSON value | `use strings, numbers, booleans, lists and dicts.` |
+| `ValueError` | `geozarr=True` with `transactional=True` | `drop geozarr;` |
+| `ValueError` | `geozarr=True` where the attributes cannot apply (an irregular grid) | `leave geozarr unset to write them where they apply.` |
+| `ValueError` | `geozarr` is not `True`, `False` or `None` | `pass True, False or leave it unset.` |
 | `ValueError` | `write_id` is not 32 lowercase hex characters | `pass uuid.uuid4().hex, or leave write_id unset` |
 | `ValueError` | `retain` is not a number and a unit | `pass a number and a unit, such as retain='7 days'.` |
 | `ValueError` | `data` is not a blocks DataFrame or a Dataset | `pass gbx_zarr_read(output='blocks') output or an xarray.Dataset` |
@@ -621,20 +811,21 @@ one is retried like a write's, up to twenty attempts.
 ### `gbx_zarr_export`
 
 ```python
-gbx_zarr_export(spark, source, to=None, *, method="copy", version_as_of=None, access="auto")
+gbx_zarr_export(spark, source, to=None, *, method="copy", version_as_of=None, access="auto", geozarr=None)
 ```
 
 Exports a version of the store whose manifest table is `source`. Returns the path `to` (a `str`) for
-`"copy"` and `"reference"`, and the version of the base store's new commit (an `int`) for `"publish"`.
+`"copy"` and `"reference"`, a `dict` for `"zip"`, and the version of the base store's new commit (an `int`) for `"publish"`.
 
 | Parameter | Type | Description |
 |---|---|---|
 | `spark` | `SparkSession` | The session. |
-| `source` | `str` | The manifest table of the store (not a path). |
-| `to` | `str` | The target: a directory for `"copy"` (it must not exist, or be empty), a `.json` path for `"reference"`. Not for `"publish"`. |
-| `method` | `str` | `"copy"` (default), `"reference"` or `"publish"`. |
+| `source` | `str` | The manifest table of the store. For `"zip"` only, also the path of a plain store, such as a pyramid. |
+| `to` | `str` | The target: a directory for `"copy"` (it must not exist, or be empty), a `.json` path for `"reference"`, a new `.zip` path for `"zip"`. Not for `"publish"`. |
+| `method` | `str` | `"copy"` (default), `"reference"`, `"publish"` or `"zip"` (since 0.6.2). |
 | `version_as_of` | `int` or `str` | The version to export, an int or `"tag:<name>"`. Default: the latest. Not for `"publish"`. |
 | `access` | `str` | `"reference"` only. With `"direct"`, the reference names the cloud URL of each file (`s3://`, `abfss://`, `gs://`) for readers outside Databricks. |
+| `geozarr` | `bool` or `None` | Since 0.6.2. GeoZarr 1.0 attributes on a `"copy"` or `"zip"` of a Zarr v3 store. `None` (default) writes them where they apply; `True` raises where they cannot; `False` writes none. |
 
 - **`copy`** writes a plain Zarr store at canonical keys, in the store's own format.
   A copy of a Zarr v2 store is Zarr v2, and of a v3 store is v3. It writes the metadata last, so a reader never sees a half-written store.
@@ -651,6 +842,15 @@ Exports a version of the store whose manifest table is `source`. Returns the pat
   the runtime shares `fsspec` with `s3fs`, `gcsfs` and `adlfs`.
 - **`publish`** writes the overlay of a writable registered store into the store itself, so every Zarr reader
   sees it, and returns the version it committed. See the [Zarr Writer](../writers/zarr#publishing).
+- **`zip`** (since 0.6.2) writes one `.zip` snapshot. Each object is an entry at its Zarr key, stored without
+  compression, and the root `zarr.json` with the consolidated metadata is the last entry. `zarr.storage.ZipStore` opens it,
+  and GDAL opens it as `ZARR:"/vsizip/<to>"`. The driver writes it as one stream with no seek, which suits a Volume.
+  It returns `{"path", "entries", "bytes", "seconds"}`. See [Zip snapshots](./zarr-pyramids#zip-snapshots).
+
+:::info Changed in 0.6.2
+A `"copy"` of a Zarr v3 store carries GeoZarr 1.0 `proj:` and `spatial:` attributes in its array documents and its
+consolidated metadata. The store's own documents are not changed. Pass `geozarr=False` for the previous output.
+:::
 
 <CodeFromTest code={zarrFunctions} language="python" functionName="export_a_copy"
   source="docs/tests/python/api/zarr_functions_examples.py"
@@ -669,12 +869,17 @@ Exports a version of the store whose manifest table is `source`. Returns the pat
 | Error | Raised when | The fix says |
 |---|---|---|
 | `ValueError` | `method` is not `copy`, `reference` or `publish` | `pass 'copy', 'reference' or 'publish'` |
-| `ValueError` | `source` is a path | `register the store with gbx_zarr_register and export its table` |
+| `ValueError` | `source` is a path, for a method other than `"zip"` | `register the store with gbx_zarr_register and export its table, or use method='zip' to snapshot the path.` |
 | `ValueError` | `publish` is given `to` or `version_as_of` | `call gbx_zarr_export(spark, table, method='publish')` |
 | `ValueError` | A copy target is not a path every node sees | `export to a /Volumes path, for example /Volumes/<catalog>/<schema>/<volume>/<dir>` |
 | `ValueError` | A copy target is not empty | `pass a directory that does not exist yet, or an empty one` |
 | `ValueError` | A reference target does not end in `.json` | `pass a path ending in .json` |
 | `ValueError` | A reference target exists | `pass a path that does not exist, or remove it` |
+| `ValueError` | A zip target does not end in `.zip` | `pass a path such as /Volumes/.../snapshot.zip.` |
+| `ValueError` | A zip target exists | `pass a new path; a snapshot is never overwritten.` |
+| `ValueError` | A zip target is a DBFS path outside Volumes, or a remote URI | `pass a Unity Catalog Volume path such as /Volumes/<catalog>/<schema>/<volume>/snapshot.zip, or a local path.` |
+| `ValueError` | `geozarr=True` with `"reference"` or `"publish"` | `use method='copy' or method='zip' for a GeoZarr store; a reference and a publish keep the store's own documents.` |
+| `ValueError` | `geozarr=True` for a Zarr v2 store | `GeoZarr needs Zarr v3; leave geozarr unset to copy the v2 store as it is.` |
 | `ZarrUnsupported` | A reference meets a shard made of chunk rows | `run gbx_zarr_optimize first, or use method="copy"` |
 | `ZarrReadOnly` | `publish` on a store with no overlay | `register the store with writable=True and an overlay_root` |
 | `ZarrStoreDrift` | `publish` finds the store changed since the last sync | `run gbx_zarr_sync(spark, '<table>'), then publish again` |
@@ -687,6 +892,100 @@ Exports a version of the store whose manifest table is `source`. Returns the pat
 For a publish, the way back from either `ZarrWriteConflict` (a write landed, or Delta rejected the commit) or
 `ZarrStoreDrift` is `gbx_zarr_sync(spark, table)` and then the publish again. A lock left by a killed publish
 is cleared with `break_lock=True` once it is an hour old. See [Publishing](../writers/zarr#publishing).
+
+## Pyramids
+
+### `gbx_zarr_pyramid`
+
+_Since:_ **v0.6.2**
+
+```python
+gbx_zarr_pyramid(spark, source, to, *, mode="create", source_type="auto", variables=None, sel=None,
+                 time=None, retain=None, tms=None, min_zoom=None, max_zoom=None, levels=None,
+                 resampling=None, roles=None, grid_crs=None, wrap_longitude=None, shards=None,
+                 codecs=None, version_as_of=None, timestamp_as_of=None, access="auto",
+                 use_zarr_fill_value_as_mask=None, catalog_table=None, name=None, labels=None)
+```
+
+Builds a GeoZarr multiscale pyramid of a cube at `to`, a plain Zarr v3 store. The finest level is the source warped to a
+tile matrix set, or the source grid for `tms="native"`. Each coarser level is the 2 x 2 reduction of the one before. A
+chunk is 256 x 256 cells, one web map tile, and chunks that hold only fill are not written.
+[Zarr Pyramids and GeoZarr](./zarr-pyramids) explains levels, roles, appends and the catalog.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `spark` | `SparkSession` | The session. |
+| `source` | `str` | A plain store path, or the manifest table of a managed or registered store (`source_type` as for `gbx_zarr_read`). |
+| `to` | `str` | The pyramid's path. A `create` needs a path that does not exist or an empty folder. An `append` needs a GeoBrix pyramid. |
+| `mode` | `str` | `"create"` (default) or `"append"`: add the steps the source has after the pyramid's last, at every level. An append takes its settings from the pyramid. |
+| `variables` | `str` or `list[str]` | The variables to build, on one grid. Default: every gridded variable. |
+| `sel`, `time`, `retain` | | Pick cells of the non-spatial dimensions by label (`sel`), steps by the tile series time rules (`time`), and the latest steps to keep (`retain`, `create` only). |
+| `tms` | `str` | `"WebMercatorQuad"` (default on create), `"WorldCRS84Quad"` or `"native"`. |
+| `min_zoom`, `max_zoom` | `int` | A tile matrix set's zoom range. Default `max_zoom`: the smallest zoom no coarser than the source. |
+| `levels` | `int` | `"native"` only: the number of levels. |
+| `resampling` | `str` or `dict` | `"average"` (default), `"nearest"`, `"mode"`, `"min"`, `"max"`, `"sum"` or `"bilinear"` (the warp only), or a dict of variable to method. |
+| `roles` | `dict` | Dimension to role, over the roles CF attributes give: `time`, `init`, `lead`, `member`, `scenario` and others. |
+| `grid_crs` | `str` | The CRS of a grid whose store names none. |
+| `wrap_longitude` | `bool` | Put longitudes into -180..180. Default `True` for a tile matrix set, `False` for `"native"`. |
+| `shards`, `codecs` | | `None` computes shards so a task fits its memory, `False` writes one object per chunk, a dict sets sizes. `codecs` is a Zarr v3 codec chain. |
+| `version_as_of`, `timestamp_as_of`, `access`, `use_zarr_fill_value_as_mask` | | As in [`gbx_zarr_read`](#gbx_zarr_read). |
+| `catalog_table` | `str` | A Delta table, `catalog.schema.table`, that lists the pyramids: one row per `create` or `append`. Created on first use. |
+| `name` | `str` | The logical pyramid. Default: the last part of `to`. Builds at new paths with one name are its versions. |
+| `labels` | `dict[str, str]` | Tags stored in the catalog row, for row filters. Needs `catalog_table`. An append with none carries those of the pyramid's row. |
+
+**Returns.** A `dict` with `path`, `mode`, `tms`, `levels` (level name to `[rows, columns]`), `steps_written`, `objects`,
+`bytes`, `source`, `source_version` (`None` for a path) and `catalog_row` (the row added, or `None`).
+
+<CodeFromTest code={cubes} language="python" functionName="build_a_pyramid"
+  source="docs/tests/python/api/zarr_cubes_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cubes_examples.py"
+  outputConstant="BUILD_A_PYRAMID_output" />
+
+**Warehouse.** A build writes files, so it runs in a notebook or a job, not on a SQL warehouse. The warehouse reads the
+catalog table, with its grants, governed tags and row filters; see [The catalog](./zarr-pyramids#the-catalog).
+
+**Errors.** Everything that can fail is checked before the first object is written.
+
+| Error | Raised when | The fix says |
+|---|---|---|
+| `ValueError` | `mode` is not `create` or `append` | `pass mode='create' or mode='append'.` |
+| `ValueError` | `tms` is not a known tile matrix set | `pass one of WebMercatorQuad, WorldCRS84Quad, native.` |
+| `ValueError` | `min_zoom` or `max_zoom` with `"native"` | `drop <names>; native pyramids take levels=.` |
+| `ValueError` | `levels` with a tile matrix set | `pass min_zoom/max_zoom, or tms='native'.` |
+| `ValueError` | A `resampling` that is unknown | `pass one of average, nearest, mode, min, max, sum, bilinear.` |
+| `ValueError` | `average`, `bilinear` or `sum` for a variable with CF `flag_values` | `pass resampling='mode' or 'nearest' for <variable>.` |
+| `ValueError` | `sel` and `time` both select the time-role dimension | `select the time-role dimension with time= only.` |
+| `ValueError` | `wrap_longitude=True` for a projected grid | `leave wrap_longitude unset.` |
+| `ValueError` | `wrap_longitude=False` for a tile matrix set on longitudes past 180 | `leave wrap_longitude unset; web tile matrix sets run from -180 to 180.` |
+| `ValueError` | `labels` with no `catalog_table` | `pass catalog_table='catalog.schema.zarr_pyramids', or leave labels out.` |
+| `ValueError` | An append changes a setting the pyramid has | `build a new pyramid at a new path with these settings.` |
+| `ValueError` | `retain` with `mode="append"` | `build a new pyramid with mode='create', retain=<window> at a new path; PMTiles series (gbx_tiles_to_pmtiles) keep rolling windows in place.` |
+| `ValueError` | An append's `name` is not the pyramid's | `leave name out, or pass name=<name>; build a new pyramid at a new path with mode='create' to name it differently.` |
+| `ZarrError` | A `create` at a path that is not empty | `choose a new path, or empty the directory first` |
+| `ZarrError` | An `append` at a path that holds no GeoBrix pyramid | `pass the path a gbx_zarr_pyramid create wrote, or use mode='create' at a new path` |
+| `ZarrError` | An append cannot see its pyramid's catalog row (none written, or a row filter hides it) | `pass name= and labels= to say what this append is` |
+| `ZarrError` | Another append holds the lease; a killed driver leaves it until you delete `<pyramid>/.gbx-append` | `wait for it to finish;` |
+| `ZarrError` | An append on Databricks at a path that is not on a Volume, `/mnt` included | `keep the pyramid on a Volume, /Volumes/<catalog>/<schema>/<volume>/..., to append to it` |
+| `ValueError` | `catalog_table` exists with another schema | `pass a new table name, or the table an earlier gbx_zarr_pyramid made.` |
+| `ZarrStoreDrift` | The source table changed a step the pyramid holds | `rebuild the pyramid at a new path with mode='create'; the source changed steps the pyramid already holds` |
+| `ZarrGridMismatch` | Variables on different grids | `pass variables= on one grid` |
+| `ZarrGridMismatch` | An append from a source whose grid is not the pyramid's | `pass the source the pyramid was built from;` |
+| `ZarrUnsupported` | A grid with no CRS | `pass grid_crs=<the grid's CRS>, for example grid_crs='EPSG:5070'` |
+| `ZarrUnsupported` | Longitudes that cross 180 without covering the globe, on `"native"` | `select longitudes on one side of 180 with sel, or use tms='native'` |
+| `ZarrUnsupported` | A lead dimension with no CF duration units | `give its coordinate <units>, with standard_name 'forecast_period'` |
+
+### `CURRENT_BUILD_SQL`
+
+`CURRENT_BUILD_SQL` and `CURRENT_BUILD_PORTABLE_SQL` (in `databricks.labs.gbx.zarr`, since 0.6.2) are the catalog query for
+the current build of each name. Fill `{table}` with the catalog table. `CURRENT_BUILD_SQL` uses `QUALIFY`, as a SQL warehouse
+and Databricks Runtime run it:
+
+<CodeFromTest code={cubes} language="sql" functionName="CURRENT_BUILD_QUERY" />
+
+### `CURRENT_BUILD_PORTABLE_SQL`
+
+The same query for a Spark with no `QUALIFY`, such as a local session. Ties on `built_at` break on `time_steps` and
+then `path`, so every reader gets the same row. [The catalog](./zarr-pyramids#the-catalog) shows it run.
 
 ## Errors
 
@@ -705,7 +1004,7 @@ their details, so one raised on a Spark worker reaches the driver intact. From a
 |---|---|
 | `ZarrError` | The base class of every error below. Raised itself for a failure with no more specific kind, such as a store that is not a Zarr store or a write whose input changed. |
 | `ZarrWriteConflict` | A concurrent commit changed data this write also touches, or a commit gave up after its attempts. It carries `keys` (the conflicting store keys), `winner` (the `write_id` of the commit that got there first, when known) and `conflicts` (one dict per conflicting row: `kind`, `array`, `key`, `expected_write_id` and the live `write_id`, null when the row is gone). |
-| `ZarrStoreDrift` | A registered store's files no longer match what the manifest recorded. |
+| `ZarrStoreDrift` | A registered store's files no longer match what the manifest recorded, or the source of a pyramid changed a step the pyramid holds. |
 | `ZarrReadOnly` | The store or manifest cannot be written from here: a read-only registration, or a table that holds its own data where a registered store is needed. |
 | `ZarrGridMismatch` | A write's array shape, chunking, labels or tile grid do not fit the store's grid. |
 | `ZarrVersionUnavailable` | The requested version has been vacuumed, never existed, or is past the store's horizon; also a tag that does not exist. |
@@ -720,5 +1019,6 @@ their details, so one raised on a Spark worker reaches the driver intact. From a
   variable back as a new version, maps it as raster tiles, and tags the version for training.
 - [Zarr Reader](../readers/zarr) and [Zarr Writer](../writers/zarr) — the how-to guides.
 - [Zarr Stores](./zarr-stores) — the transactional model, with topic pages for each part of it.
+- [Zarr Pyramids and GeoZarr](./zarr-pyramids) and [Zarr Sampling at Assets](./zarr-sampling) — cubes on web maps, and the time series of assets.
 - [Virtual Tiles](./virtual-tiles) — the tiles a Zarr read returns.
 - [Error Handling](./error-handling) — how GeoBrix errors reach you.

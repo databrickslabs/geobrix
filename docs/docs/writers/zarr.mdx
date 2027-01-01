@@ -6,6 +6,7 @@ sidebar_label: Zarr
 import CodeFromTest from '@site/src/components/CodeFromTest';
 import ZarrNav from '@site/src/components/ZarrNav';
 import zarrWrite from '!!raw-loader!../../tests/python/writers/zarr_write_examples.py';
+import cubes from '!!raw-loader!../../tests/python/api/zarr_cubes_examples.py';
 
 # Zarr Writer
 
@@ -76,7 +77,7 @@ A new array is laid out by three arguments of `mode="create"`:
 
 | Argument | Values | Default |
 |---|---|---|
-| `chunks` | `"balanced"`, `"maps"`, `"series"` or a dict of dimension to size | `"balanced"` |
+| `chunks` | `"balanced"`, `"maps"`, `"series"`, `"web"` or a dict of dimension to size | `"balanced"` |
 | `shards` | `None` computes them, a dict sets some dimensions, `False` means no shards | `None` |
 | `codecs` | The inner chunk's codec chain, as Zarr v3 codec documents (dicts) or zarr codec objects, starting with a serializer such as `{"name": "bytes"}` | `bytes`, `zstd` (level 3), `crc32c` |
 
@@ -90,6 +91,7 @@ a round trip. The last two dimensions are the spatial ones; any before them are 
 | `"maps"` | One leading step, large spatial tiles | A map at a time |
 | `"series"` | 32 x 32 spatial tiles, a long run of leading steps | The time series of a point |
 | `"balanced"` | 24 leading steps, spatial tiles sized to fill the rest | Both |
+| `"web"` (since 0.6.2) | 256 x 256 cells, one step per chunk on every leading dimension | A store a web map reads: one chunk is one web map tile |
 
 Only the first leading dimension takes the preset's step; any other leading dimension has chunks of 1. A
 `chunks` dict sets the dimensions it names, as given (an append dimension may want chunks longer than
@@ -124,6 +126,8 @@ arguments. A `create` on a manifest you own that has no commit yet adopts it. Tw
 one root at the same moment cannot both win, and the loser never releases the marker the winner relies on.
 
 ### Creating from an xarray Dataset
+
+A 0-d variable or coordinate of a Dataset, such as a CF `spatial_ref` grid mapping, is written as a 0-d array (since 0.6.2).
 
 <CodeFromTest code={zarrWrite} language="python" functionName="create_from_xarray"
   source="docs/tests/python/writers/zarr_write_examples.py"
@@ -378,6 +382,26 @@ coordinates. Values keep the tile's type in a new store. In an existing array th
 type (floats to integers round half to even), and the tile's NoData becomes the array's `_FillValue`. A
 tile that does not fit is refused on the driver, before any file is written.
 
+### A forecast cube from tiles or cells
+
+A forecast has two time axes: the run (`forecast_reference_time`) and the lead (`forecast_period`). A column holds
+numbers or times, but cannot say what they mean. `attrs` (since 0.6.2) gives a `create` the CF attributes of the arrays it
+makes, so a `valid_time` read finds the run and the lead:
+
+<CodeFromTest code={cubes} language="python" functionName="write_a_forecast_from_cells"
+  source="docs/tests/python/api/zarr_cubes_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cubes_examples.py" />
+
+- `attrs` is `{array: {attribute: value}}`, where an array is a `dim_cols` dimension's coordinate or a variable. Values
+  must be JSON values. It applies to a `create` from tiles, a table of cells or a Dataset.
+- The lead here is a number of hours, so `attrs` gives its `units`. An append's `dim_cols` value for it is a number in those
+  units, as the create stored it.
+- The write keeps setting what it owns. `attrs` may not set `_FillValue`, `missing_value`, `scale_factor`, `add_offset`,
+  `grid_mapping` or `dtype`.
+- `attrs` may not set the `units` or `calendar` of an array that holds times or durations: the write encodes those.
+- Attributes named `gbx:` are GeoBrix's own and change how the store is read, so `attrs` refuses them too.
+- Any other `mode` refuses `attrs`: the store keeps the attributes of its arrays.
+
 ## When writers meet
 
 [Zarr transactions](../api/zarr-transactions#concurrent-writers) explains the rules row by row. In short:
@@ -490,6 +514,15 @@ nothing is shuffled.
 
 Plain stores and `gbx_zarr_export` copies carry consolidated metadata, kept current after an append, so `xarray.open_zarr(path)` opens them without a warning.
 
+**GeoZarr (since 0.6.2).** A plain write puts GeoZarr 1.0 `proj:` and `spatial:` attributes on each gridded array. GDAL
+3.13, QGIS and the GeoZarr web clients then read the grid without GeoBrix. An `append` writes them too, so it adds them to a store
+made before 0.6.2. `geozarr=None` (the default) writes them where they apply. `True` raises where they cannot apply, and
+`False` writes none. See [GeoZarr metadata](../api/zarr-pyramids#geozarr-metadata).
+
+:::info Changed in 0.6.2
+Plain Zarr writes now carry GeoZarr 1.0 `proj:` and `spatial:` attributes (Zarr v3 only). Pass `geozarr=False` for the previous output.
+:::
+
 **What it drops.** No manifest table, ownership ledger or marker file, and no Delta commit. So there are
 no versions or time travel, no retention or vacuum, and no overlay. A write is not all-or-nothing, and
 two writers at once are not guarded: use one writer at a time, or keep a managed store.
@@ -510,6 +543,10 @@ dimensions, and values that would be cut to fit the stored type (floats into int
 
 **Refusals.** `ValueError` with a `Fix:` for `mode="update"` or `"overwrite"`, a table name as `target`,
 and `file_mode`, `retain`, `write_id`, `optimize`, `root` or `access="direct"`.
+
+**A pyramid of a plain store trusts it.** A plain store has no history, so
+[`gbx_zarr_pyramid(mode="append")`](../api/zarr-pyramids#append-and-drift) from it cannot see a step that changed. It
+trusts the source. Build a pyramid from a managed or registered store for the drift check.
 
 **When to use it.** One writer, speed, and a store other tools read. A managed store pays for its
 manifest and commit; a plain write pays for neither. Choose a managed store for concurrent writers,

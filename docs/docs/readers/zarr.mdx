@@ -8,6 +8,7 @@ import Link from '@docusaurus/Link';
 import CodeFromTest from '@site/src/components/CodeFromTest';
 import ZarrNav from '@site/src/components/ZarrNav';
 import zarrRead from '!!raw-loader!../../tests/python/readers/zarr_read_examples.py';
+import cubes from '!!raw-loader!../../tests/python/api/zarr_cubes_examples.py';
 
 # Zarr Reader
 
@@ -94,6 +95,69 @@ that lack a selected dimension are read whole along the others.
   source="docs/tests/python/readers/zarr_read_examples.py"
   testFile="docs/tests/python/readers/test_zarr_read_examples.py"
   outputConstant="SELECT_output" />
+
+## Levels, areas and forecasts
+
+:::info Changed in 0.6.2
+- A CF `forecast_period` coordinate reads as `INTERVAL DAY TO SECOND` instead of its stored number.
+- A dimension labelled by text reads as a `STRING` column with its labels, and `sel` takes the labels.
+- A dimension's coordinate is found in the nearest ancestor group, not only the array's own group and the root.
+- A store with GeoZarr multiscales reads its finest level by default; pass `level=` or name the arrays by path for another.
+- New options `level`, `resolution`, `bbox`, `bboxCrs`, `gridCrs` and `validTime`; a tile-matrix pyramid level read as tiles adds `z`, `x` and `y` columns.
+- A `grid_crs` that names another CRS than the store's `grid_mapping` is refused for every output, blocks and tables included.
+:::
+
+**A level of a pyramid.** A store whose root carries the GeoZarr multiscales convention has several levels: a
+[GeoBrix pyramid](../api/zarr-pyramids), or another tool's. With neither `level` nor `resolution` a read takes the finest
+level, and `variables=None` takes that level's gridded variables. `level=3` (or `"3"`) reads that level, so
+`variables=["t2m"]` means `"3/t2m"` and its column is named `t2m`. `resolution=` picks the coarsest level whose cell is no
+larger than the value, in the CRS's units. A name with a `/` is read as the path it is, as before.
+
+**An area.** `bbox=(west, south, east, north)` cuts the two spatial dimensions, in `bbox_crs` (default `EPSG:4326`), whatever the
+grid's CRS. West above east is a box across the antimeridian. A box on a 0 to 360 longitude axis is read in that axis's
+convention. So this box across the 0 meridian takes longitudes 355 to 10:
+
+<CodeFromTest code={cubes} language="python" functionName="read_a_box"
+  source="docs/tests/python/api/zarr_cubes_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cubes_examples.py"
+  outputConstant="READ_A_BOX_output" />
+
+A box smaller than one cell, or outside the grid, reads no rows. A spatial dimension in both `bbox` and `sel` or `isel` is
+refused. A projection that cuts the seam through the grid, such as Web Mercator, refuses a box across it.
+
+**A grid with no CRS.** `grid_crs="EPSG:5070"` (or WKT) gives the CRS of a store that has no `grid_mapping`. Tiles are placed
+in it and a `bbox` is moved to it. It fills a gap only: a store whose `grid_mapping` names another CRS is refused.
+
+**Forecast leads.** A coordinate with a CF time unit and no `" since "` reads as a duration. It also needs `standard_name:
+forecast_period` or a stored `timedelta64` type. Its column is `INTERVAL DAY TO SECOND`, and `sel` takes ISO 8601 durations
+(`{"lead_time": "PT24H"}`) or a `datetime.timedelta`.
+
+**Valid time.** A cube with a run time (CF `forecast_reference_time`) and a lead (`forecast_period`) has a valid time for
+each pair. `valid_time=True` adds a `valid_time` `TIMESTAMP` column to a table read, after the run and lead columns.
+`sel={"valid_time": ...}` keeps the pairs whose valid time is the nearest to a time, or in an inclusive slice. A store with a
+dimension named `valid_time` uses that one instead. Blocks and tiles refuse both, since the pairs are not a box.
+
+<CodeFromTest code={cubes} language="python" functionName="read_by_valid_time"
+  source="docs/tests/python/api/zarr_cubes_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cubes_examples.py"
+  outputConstant="READ_BY_VALID_TIME_output" />
+
+**Text labels.** A 1-D coordinate of text (a Zarr v3 `string`, a v2 `<U` or object array, or an integer index with a
+`gbx:labels` attribute) reads as a `STRING` column. `sel={"scenario": "ssp245"}` selects by label. A number for such a
+dimension is refused as "not a text label": pass the label as a string. Data variables of text stay unsupported.
+
+**Coordinates in a parent group.** A dimension's coordinate is found in the array's own group, then in each parent group up to
+the root, nearest first. That is xarray's DataTree model of inherited coordinates. A store such as the public HRRR archive,
+which keeps its `x` and `y` coordinates two groups above the data, now reads at its root.
+
+**Pyramid tiles.** A level of a tile-matrix pyramid (`WebMercatorQuad` or `WorldCRS84Quad`) read as tiles gives one web map tile
+per 256 x 256 chunk. It adds `z`, `x` and `y` (`INT`) after `source` and `tile`. `gbx_tile_id(z, x, y)` keys them. Another
+`tile_size` is refused.
+
+<CodeFromTest code={cubes} language="python" functionName="read_a_level"
+  source="docs/tests/python/api/zarr_cubes_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cubes_examples.py"
+  outputConstant="READ_A_LEVEL_output" />
 
 ## Output: blocks
 
@@ -326,6 +390,12 @@ Register the `*_gbx` DataSources once per session. Options are strings, like the
 | `bandDim` | — | `output=tiles` only. One dimension to stack as the bands of each tile. |
 | `tileSize` | one inner chunk | `output=tiles` only. `w,h` (or one `n`) in cells. |
 | `access` | `auto` | `auto` or `fuse`: the store is read through its path. `direct` raises `ZarrAccessUnavailable`, because direct access needs credentials that Unity Catalog issues to a session, and this reader has none. |
+| `level` | — | Since 0.6.2. A level of a store with GeoZarr multiscales, as in `gbx_zarr_read`. Unset, a multiscale store reads its finest level. |
+| `resolution` | — | Since 0.6.2. A cell size in the CRS's units: the coarsest level whose cell is no larger. Not with `level`. |
+| `bbox` | — | Since 0.6.2. `w,s,e,n`: the area to read, in `bboxCrs`. |
+| `bboxCrs` | `EPSG:4326` | Since 0.6.2. The CRS of `bbox`. |
+| `gridCrs` | — | Since 0.6.2. The CRS of a grid whose store names none. |
+| `validTime` | `false` | Since 0.6.2. `true` adds the `valid_time` column to `output=table` of a forecast cube. |
 | `engine` | `auto` | `auto`, `zarr` or `tensorstore`: how a task opens the arrays of a `blocks` or `table` read. Not for tiles. `auto` is tensorstore. It is zarr-python where tensorstore is not installed or does not decode an array's codecs. Examples are a v2 filter, `lz4`, `lzma` and a `numcodecs.*` codec in Zarr v3. On Serverless, a fresh read task read one 16 MiB unit of 1 to 4096 chunks faster with tensorstore. In a reused task process the two were within noise at 1 to 64 chunks. |
 
 `fanout`, `dimIndex` and `bandDim` follow `netcdf_gbx`: give any of them and every other
@@ -333,7 +403,12 @@ non-spatial dimension that is not pinned, selected or stacked is read at index 0
 every selected position of every such dimension is expanded, which is what `gbx_zarr_read` does.
 An option that does not go with another (`dimIndex` and `sel` on one dimension, `fanout` on a
 non-tile read) raises `ValueError` with a `Fix:`. The reader defines no push-down filters, so
-prune with `sel`, `isel` and `variables`.
+prune with `sel`, `isel`, `bbox` and `variables`.
+
+<CodeFromTest code={cubes} language="python" functionName="read_a_box_with_the_datasource"
+  source="docs/tests/python/api/zarr_cubes_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cubes_examples.py"
+  outputConstant="READ_A_BOX_WITH_THE_DATASOURCE_output" />
 
 ## Sampling at points
 
@@ -347,6 +422,9 @@ selected position of those dimensions, so one point's time series is its rows.
   source="docs/tests/python/readers/zarr_read_examples.py"
   testFile="docs/tests/python/readers/test_zarr_read_examples.py"
   outputConstant="SAMPLE_output" />
+
+[Zarr Sampling at Assets](../api/zarr-sampling) covers bilinear points, moving points, lines and zones, and the SQL over
+the tables they make.
 
 - Points are moved to the store's CRS and read at the **nearest cell** (`method="nearest"`), or
   with `method="bilinear"` (since 0.6.2) blended from the four cell centres around them, as `DOUBLE`:

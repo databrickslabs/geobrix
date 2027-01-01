@@ -548,12 +548,26 @@ def test_unit_abbreviations_are_refused_on_read(spark, tmp_path):
 
 @pytest.mark.structure
 def test_every_snippet_the_page_shows_exists():
+    """Each snippet is looked up in the module its ``code={...}`` names: this page's examples, or the
+    data-cube examples (``cubes``, in ``api/``) that the page shares with the cube pages."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "zarr_cubes_examples", Path(__file__).resolve().parents[1] / "api" / "zarr_cubes_examples.py"
+    )
+    cubes = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cubes)
+    modules = {"zarrWrite": ex, "cubes": cubes}
     text = PAGE.read_text()
-    names = set(re.findall(r'functionName="([A-Za-z_0-9]+)"', text))
-    names |= set(re.findall(r'outputConstant="([A-Za-z_0-9]+)"', text))
-    assert names, "the page shows no code from the examples"
-    missing = sorted(n for n in names if not hasattr(ex, n))
-    assert not missing, f"not in zarr_write_examples.py: {missing}"
+    blocks = re.findall(r"<CodeFromTest\s+code=\{(\w+)\}(.*?)/>", text, re.S)
+    assert blocks, "the page shows no code from the examples"
+    missing = []
+    for name_of, attrs in blocks:
+        assert name_of in modules, f"code={{{name_of}}} is not a known examples module"
+        for name in re.findall(r'(?:functionName|outputConstant)="([A-Za-z_0-9]+)"', attrs):
+            if not hasattr(modules[name_of], name):
+                missing.append(f"{name_of}.{name}")
+    assert not missing, f"not in the examples module: {missing}"
 
 
 @pytest.mark.structure

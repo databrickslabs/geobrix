@@ -5,6 +5,7 @@ title: Multi-Layer Compositor
 
 import CodeFromTest from '@site/src/components/CodeFromTest';
 import vizxLayers from '!!raw-loader!../../tests/python/api/vizx_layers.py';
+import cubes from '!!raw-loader!../../tests/python/api/zarr_cubes_examples.py';
 
 # Multi-Layer Compositor
 
@@ -27,6 +28,7 @@ Each constructor returns a `Layer` object. Pass a list of them to `plot_static` 
 | `grid_layer(data, grid_system=)` | DataFrame of H3 / BNG / Quadbin cell ids | Requires `grid_system='h3'`, `'bng'`, `'quadbin'`, or `'custom'`. |
 | `pmtiles_layer(data, column=, cmap=, vmin=, vmax=)` | `.pmtiles` bytes, local path, or `https://` URL | URL mode streams from the remote server with zero embed cost. `column` colours a vector archive by a tile property; see [PMTiles Viewers](./vizx-pmtiles). |
 | `pmtiles_series_layer(root, steps=, max_steps=, column=)` | A tile series folder (`series.json` or `tilejson.json`) | One map with a time slider and a play button. The slider needs `plot_interactive`; a static render shows the newest step. See [PMTiles Viewers](./vizx-pmtiles#pmtiles_series_layer). |
+| `zarr_cube_layer(path, variable, ...)` | A Zarr pyramid, a plain store or a manifest table | One map with a slider for each dimension, a play button and the value under the cursor. See [`zarr_cube_layer`](#zarr_cube_layer). |
 | `point_cloud_layer(data)` | LAS/LAZ file path, GeoDataFrame of Points, or DataFrame with `x`/`y`/`z` | Decimated 2D scatter, colored by elevation (or a `column`). `plot_static` only. |
 
 ```python
@@ -156,6 +158,61 @@ plot_interactive([
     )
 ])
 ```
+
+## `zarr_cube_layer` {#zarr_cube_layer}
+
+_Since:_ **v0.6.2**
+
+```python
+from databricks.labs.gbx.vizx import zarr_cube_layer
+zarr_cube_layer(
+    path, variable, *, level=None, sel=None, dims=None, max_frames=None, cmap="viridis",
+    vmin=None, vmax=None, opacity=None, label=None, max_embed_mb=None, precision="uint16",
+    stride=1, spark=None
+)
+```
+
+Draw a Zarr cube on one notebook map. `path` is any store `gbx_zarr_read` reads: a [pyramid](./zarr-pyramids), a plain
+store or a manifest table. The frames are read on the driver, put on Web Mercator and embedded as values. The browser colours
+them, and hovering shows the value under the cursor. Pass the layer to `plot_interactive`.
+
+<CodeFromTest code={cubes} language="python" functionName="draw_the_cube"
+  source="docs/tests/python/api/zarr_cubes_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cubes_examples.py"
+  outputConstant="DRAW_THE_CUBE_output" />
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `path` | `str` | | The store: a path or a manifest table. |
+| `variable` | `str` | | The array to draw. |
+| `level` | `int`, `str` or `None` | `None` | A level of a pyramid. Unset: the finest level whose frames fit the embed budget. The audit line names it. |
+| `sel` | `dict` or `None` | `None` | Pins dimensions by label, as in `gbx_zarr_read`. A `sel` on the spatial dimensions cuts the region. |
+| `dims` | list or `None` | `None` | The dimensions with a slider. Default: every dimension left with more than one label. A dimension with several labels and no slider is refused. |
+| `max_frames` | `int` or `None` | `None` | A cap on the frames, the product of the slider lengths. Unset, as many frames play as fit the embed budget. A selection over a given cap is refused with a `Fix:`. |
+| `precision` | `str` | `"uint16"` | How the page holds the values. `"uint16"` embeds two bytes a cell, in 65,534 steps between the lowest and highest value. `"float32"` embeds the stored values, at twice the bytes. |
+| `stride` | `int` | `1` | Keeps every `stride`-th frame of the time axis. The other frames are not read. Refused for a cube with no time axis. |
+| `max_embed_mb` | `float` or `None` | `None` | The size the page may have. Unset: the budget a default `plot_interactive` uses, 6 MB. |
+| `cmap`, `vmin`, `vmax` | | `"viridis"` | The colour scale. `vmin` and `vmax` default to the 2nd and 98th percentiles over the frames. |
+| `opacity`, `label` | | `None` | The layer opacity and the legend title. |
+| `spark` | `SparkSession` or `None` | `None` | The session. Default: the active one. |
+
+**Values and precision.** With `"uint16"` the hover shows the value read back and its largest error, half a step, such as
+`100110 ±0.0015`. The colour scale is worked out on the stored values, the same in both modes. One outlier far outside the
+scale, such as an unmasked fill value, makes the step coarse. The `±` says by how much, and `precision="float32"` or a `sel`
+that leaves the outlier out keeps the values exact. An infinite value is drawn as no value, as NaN is.
+
+**The data box.** A pyramid's levels are whole tiles, wider than its data. So each level is first cut to the data box, with
+one cell of margin. The box is the `extent` in the pyramid's `gbx:cube`, so no frame is read to find it. A pyramid that
+records none is measured once at its coarsest level, and the audit line says so.
+
+**Frames and the budget.** The play button is on the time axis: the run of a forecast cube, else `time`. The lead of a
+forecast has a slider only. The fit is checked before any cell is read. When more than one frame cannot fit even at the
+coarsest level, the call raises `ValueError`. Its `Fix:` names a `stride` that fits, `sel=` or a higher `max_embed_mb`. A
+single frame is never refused: over the budget, `plot_interactive` and `plot_static` draw it as a static map.
+
+**Drawing.** Each change of frame repaints the map's image, one PNG encode per animation frame. It is quick at the embed
+size, and may feel slower when a slider is dragged over a level of about a million cells. The page embeds the data and
+fetches nothing, so it works in a notebook cell only, not on a SQL warehouse. It needs the `[zarr]` and `[vizx]` extras.
 
 ## The embed-size ladder
 

@@ -124,8 +124,9 @@ Details behind the table:
 
 - **Runtimes.** Databricks Runtime 19 and Serverless environment 6 (Python 3.12), at the Python level only.
   The JVM level reads Zarr data only as materialized GeoBrix tiles.
-- **Data types.** Numeric types and CF times. Strings and objects are not supported. An array GeoBrix
-  cannot decode is left out of reads and registered without being readable.
+- **Data types.** Numeric types, CF times and, since 0.6.2, CF durations. Text coordinates are supported
+  since 0.6.2: a dimension labelled by text reads as a `STRING` column. Text data variables and objects are
+  not supported. An array GeoBrix cannot decode is left out of reads and registered without being readable.
 - **Complex arrays.** A complex array can only be read as blocks. Tables have no complex column, and
   tiles do not hold complex numbers yet.
 - **Tiles.** `output="tiles"` needs the coordinates to form a regular grid. A tile of a registered store
@@ -176,6 +177,11 @@ Details behind the table:
     sends no credentials.
   - Direct access has been measured on AWS only. Azure and Google Cloud storage are not measured yet, and
     `access="fuse"` reads and writes through the Volume mount there.
+- **Pyramid appends.** One append runs at a time for each pyramid, through a lease in a Delta table at the
+  pyramid. On Databricks the pyramid must be on a Volume to append to it. Two appends at once were measured
+  from one driver; two drivers on two nodes rely on the same Delta commit but were not run.
+- **Zip snapshots.** The driver writes a snapshot as one stream, so its speed is that of one writer, not of the
+  cluster. See [Zip snapshots](./zarr-pyramids#zip-snapshots) for the measured times.
 - **Incomplete uploads.** A pack upload that is refused or fails part way can leave an incomplete
   multipart upload in the bucket. GeoBrix does not clean it up. Add a bucket lifecycle rule that aborts
   incomplete multipart uploads (`AbortIncompleteMultipartUpload`) to the bucket of the Volume.

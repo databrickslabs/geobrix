@@ -4,10 +4,14 @@ A Volume is a FUSE mount. A write at an offset can fail with ``EIO``, a file jus
 or a ``stat`` for a moment, and a copy can end short. So a file is always written whole:
 
 1. the source is a finished file on local disk (never a stream into the Volume);
-2. it is copied front to back, in one pass with no ``seek``, to a scratch folder beside its destination;
+2. it is copied front to back, in one pass with no ``seek``, to a scratch folder beside its destination; with
+   ``in_place=True`` (``publish_file``) it is copied to its final name instead, with no scratch folder and no rename;
 3. the copy is checked there (size, and a sha256 for a small file or a source that publishes one), then moved to its
-   final name and checked again with ``stat``;
+   final name (in place: it is already there) and checked again with ``stat``;
 4. a transient error repeats steps 2 and 3 after a backoff; when the tries run out, ``VolumeWriteError`` is raised.
+
+In place saves the folder and the rename, two slow Volume operations for each file, but a reader can see a part-written
+file during the copy. Use it only for files no one reads until the whole run has landed.
 
 ``RunManifest`` records path, size, sha256 and status for each file of a run, in a JSON file of its own (one per part)
 in a folder next to the files, so parts that run at once never overwrite each other and a

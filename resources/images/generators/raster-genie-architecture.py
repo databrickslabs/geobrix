@@ -251,7 +251,7 @@ SOURCES_NOW = [
 SOURCES_PLANNED = [
     ("USGS 3DEP", "elevation"),
     ("ESA WorldCover", "land cover"),
-    ("TX RRC", "wells"),
+    ("University Lands", "wells"),
 ]
 
 
@@ -533,7 +533,7 @@ def render() -> str:
     n_fn = len(rst)
     aria = (
         "The raster-genie example from sources to answers. Sources: Sentinel-2 L2A, WorldPop, NIFC fire perimeters and "
-        "TIGER counties in this example, with USGS 3DEP, ESA WorldCover and TX RRC wells planned. Land writes master COGs "
+        "TIGER counties in this example, with USGS 3DEP, ESA WorldCover and University Lands wells planned. Land writes master COGs "
         "with 512 pixel tiles, overviews, compression and a cloud mask at 10 m. The FILE table rasters holds metadata "
         f"columns and a FILE column, next to aois, s2_scene_assets and coverage. {n_fn} GeoBrix Unity Catalog functions "
         "are attached to the Genie Agent, which answers in two forms, live and precomputed."

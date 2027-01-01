@@ -96,7 +96,7 @@ _TEXT_DATA = """- rasters: one row per master COG. product is s2_l2a (Sentinel-2
 - aois: named areas with a GEOMETRY geom. kind is fire, focus, county or state. The focus areas are permian (Permian Basin, Midland and Odessa), high_plains (Texas High Plains, Lubbock and the cropland around it) and hill_country (Texas Hill Country, to the Austin edge). Every Texas county is a row with kind = 'county': match it by name.
 - coverage: what we hold per product, tier and area (best_resolution_m, first_date, last_date, assets, mean_valid_pct). Use it for what data exists, at what resolution and how recent. It holds imagery, elevation, land cover and population; it holds no wells.
 - s2_scene_assets: the Sentinel-2 scenes behind the fire imagery: tile, date, relative orbit, cloud cover. The relative orbit is the digits after _R in item_id.
-- wells: oil and gas well surface locations (a point geom) from the Railroad Commission of Texas WellSHL layer: api, operator, status, type, spud_date, county. It holds 28,835 wells, not every well in Texas, and the only focus area with wells in it is permian. Say so when you count wells.
+- wells: oil and gas well surface locations (a point geom) from the University Lands (University of Texas System) WellSHL layer: api, operator, status, type, spud_date, county. It holds 28,835 wells, not every well in Texas: only those on University Lands acreage in West Texas, and the only focus area with wells in it is permian. Say so when you count wells.
 - population_bg: the 2020 census population of each block group (geoid, population, geom) for the counties that meet a focus area. A focus area with no block groups held shows no people figure: that means not held, not zero.
 - index_summary: per Enhanced scene and focus area, the mean, p10 and p90 of ndvi, savi and nbr over the whole focus area (index, mean, p10, p90, valid_pct, focus_cover_pct, date). Use it for the trend of a whole focus area. A scene covers only part of a focus area (focus_cover_pct): weight a mean by it when you combine scenes. Read the rasters for any smaller area."""
 
@@ -145,7 +145,7 @@ _TEXT_SEVERITY_PRECOMPUTED = """BURN SEVERITY
 - The people inside an area come from the WorldPop raster (example "How many people live inside the Smokehouse Creek fire perimeter?"): the population pixel mean times its valid pixel count. They are counted on the whole area, burned or not. Say so. For a question about both land and people, run both statements."""
 
 _TEXT_ANSWERS = """ANSWERS
-- Give the numbers with units (acres, km2, hectares, degrees; people), name the source (Sentinel-2 L2A, WorldPop 2020, WorldCover 2021, USGS 3DEP elevation, RRC wells, 2020 census), the tier and the dates used, and keep it short.
+- Give the numbers with units (acres, km2, hectares, degrees; people), name the source (Sentinel-2 L2A, WorldPop 2020, WorldCover 2021, USGS 3DEP elevation, University Lands wells, 2020 census), the tier and the dates used, and keep it short.
 - Say what the data cannot show: WorldCover is one year, the wells layer is not every well, and imagery alone cannot tell built surface from bare soil.
 - For what data we hold, report product, tier, resolution in metres, first and last date, number of assets and valid percent from coverage, and confirm the pixel size with one live gbx_rst_fromfile read of one asset, as in the example for Carson County. Do not cite the pixel size of a coarse read as the resolution."""
 

@@ -194,7 +194,7 @@ def counties_meeting(counties_parquet, bboxes):
 
 
 def write_wells_parquet(geojson, dest):
-    """The wells of the RRC GeoJSON as a plain Parquet file `dest`: one row per well with a point (`sources.read_wells`)."""
+    """The wells of the University Lands GeoJSON as a plain Parquet file `dest`: one row per well with a point (`sources.read_wells`)."""
     import pyarrow as pa
     import pyarrow.parquet as pq
 

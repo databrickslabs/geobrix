@@ -1,4 +1,4 @@
-"""Loaders for the statewide land step: TIGER counties and block groups, the RRC wells, the WorldCover collection.
+"""Loaders for the statewide land step: TIGER counties and block groups, the University Lands wells, the WorldCover collection.
 
 Downloads go to `<out_dir>/_source/` (scratch file, size check, `os.replace`), so a re-run reads the file it
 already has. Nothing here needs Spark except `texas_wells`, which the library downloader drives. The
@@ -206,10 +206,10 @@ def block_groups(
 
 
 def texas_wells(out_dir: str, spark=None) -> str:
-    """Download the Railroad Commission's WellSHL layer for Texas to `<out_dir>/wells.geojson`; returns that path.
+    """Download the University Lands WellSHL layer for Texas to `<out_dir>/wells.geojson`; returns that path.
 
-    This is the RRC "WellSHL" feature layer (28,835 wells statewide when measured), not every Texas well
-    (about a million are on record). The library `WellsDownloader` pages the service and checks the paged
+    This is the University Lands (University of Texas System) "WellSHL" feature layer (28,835 wells when measured, all
+    on University Lands acreage in West Texas), not every Texas well (about a million are on record). The service states no licence. The library `WellsDownloader` pages the service and checks the paged
     total against the server's `returnCountOnly`, so a short download raises. An existing, non-trivial
     `wells.geojson` is kept: a re-run does not page the service again.
     """
@@ -232,7 +232,7 @@ def _epoch_ms_to_date(ms):
 
 
 def read_wells(path: str) -> List[dict]:
-    """The wells of the RRC WellSHL GeoJSON at `path` (see `texas_wells`) as dicts, one per well with a point.
+    """The wells of the University Lands WellSHL GeoJSON at `path` (see `texas_wells`) as dicts, one per well with a point.
 
     Keys: `api` (the 10-digit API number as text), `operator` (`CompanyName`), `status` (`ZoneStatus`), `type`
     (`HoleDirection`: V vertical, H horizontal), `spud_date` (a date, or None), `county`, `lon` and `lat`. A feature

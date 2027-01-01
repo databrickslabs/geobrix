@@ -68,7 +68,7 @@ All tables live in the bundle schema.
 | land | `rasters` | One row per master COG, with the FILE column `file` |
 | land | `s2_scene_assets` | The band files of the scenes chosen for the fire |
 | pipeline | `aois` | The fire, the focus areas, every Texas county and the Texas outline |
-| pipeline | `wells` | The RRC WellSHL layer: well locations |
+| pipeline | `wells` | The University Lands WellSHL layer: well locations |
 | pipeline | `population_bg` | Census block-group population for the counties that meet a focus area |
 | pipeline | `coverage` | Per product, tier and area: the best resolution, the dates and the number of files |
 | pipeline | `index_summary` | Per Enhanced scene, focus area and index: the mean and the 10th and 90th percentiles |

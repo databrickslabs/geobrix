@@ -80,7 +80,7 @@ def aois():
 @dp.materialized_view(
     name="wells",
     comment=(
-        "Texas oil and gas well surface locations from the Railroad Commission of Texas (RRC) WellSHL layer. "
+        "Texas oil and gas well surface locations from the University Lands (University of Texas System) WellSHL layer. "
         "One row per well record; the layer does not hold every well on record."
     ),
 )

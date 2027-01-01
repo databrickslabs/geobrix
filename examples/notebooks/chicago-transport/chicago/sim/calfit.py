@@ -219,9 +219,10 @@ def fit_pinned(stager, spark, *, inp_dir, out_dir, run_params, cal_means, cal_bg
                rise=calibrate.PIN_RISE):
     """The calibration as a whole: a coarse grid, a finer one when its least pair is on an edge, and a test of whether each share is pinned.
 
-    When the cordon share is not pinned, it is set from FAF5 (`faf_share()` returns the share and its table of assumptions) and the
-    load share is fitted along a line of three values at it. Returns the fit of `fit`, with `cordon_basis` (`TPIMS` or `FAF5`),
-    `pinned_m`, `pinned_b`, `surface` (every pair run) and `cost_dirs` (the folders of the runs, by grid).
+    When the cordon share is not pinned, FAF5 gives one (`faf_share()` returns the share and its table of assumptions). If it lies
+    among the shares TPIMS supports (least objective within `rise` of the best), it is the fit and the load share is fitted along a
+    line at it; if not, TPIMS rejects it and the best of the grids is kept. Returns the fit of `fit`, with `cordon_basis` (`TPIMS`,
+    `FAF5` or `TPIMS, bounded above`), `pinned_m`, `pinned_b`, `surface` (every pair run) and `cost_dirs` (the folders of the runs, by grid).
     """
     kw = dict(inp_dir=inp_dir, run_params=run_params, seed=seed, sites_r=sites_r, notebook=notebook, max_parallel=max_parallel)
     cal = fit(stager, spark, out_dir=out_dir, cal_means=cal_means, cal_bg=cal_bg, **kw)
@@ -240,10 +241,24 @@ def fit_pinned(stager, spark, *, inp_dir, out_dir, run_params, cal_means, cal_bg
     if not pins["m"]["pinned"]:
         m_faf, table = faf_share()
         m_faf = round(float(m_faf), 2)
-        print(f"... so the cordon share is set from FAF5 instead: {m_faf:.2f}, and the load share is fitted at it.")
+        prof = calibrate.best_over(surface, "m", "b")
+        print("... the least objective at each cordon share, the load share at its best (each gap a straight line in the load share):")
+        print(prof.round(5).to_string())
+        flat = prof.index[prof.to_numpy(float) <= float(prof.min()) + rise].to_numpy(float)
+        supported = (float(flat.min()), float(flat.max()))
+        print(f"... TPIMS supports the cordon shares from {supported[0]:.2f} to {supported[1]:.2f}: their least objective is within {rise} of the best.")
+        print(f"... FAF5 gives {m_faf:.2f}, from the distance a truck bound for the region has driven.")
         if len(table):
             print(f"... the FAF5 share at other speeds (mph) and miles driven inside the region; {FAF_SPEED_MPH:.0f} mph and {FAF_INSIDE_MI:.0f} miles are used:")
             print(table.pivot(index="speed_mph", columns="inside_mi", values="share").round(2).to_string())
+        cal.update(faf_share=m_faf, faf_table=table, supported_m=supported)
+        if not supported[0] <= m_faf <= supported[1]:
+            there = float(np.interp(m_faf, prof.index.to_numpy(float), prof.to_numpy(float)))
+            print(f"... TPIMS rejects the FAF5 share: the least objective there is about {there:.4f}, against {float(prof.min()):.5f} at the best.")
+            print(f"... so the fit keeps the best of the grids, {pins['m']['best']:.2f}. The objective is flat below it and rises above it.")
+            cal.update(cordon_basis="TPIMS, bounded above", pinned_m=False, pinned_b=bool(pins["b"]["pinned"]), surface=surface, cost_dirs=dirs, pins=pins)
+            return cal
+        print(f"... so the cordon share is set from FAF5: {m_faf:.2f}, and the load share is fitted at it.")
         cal, line, line_dirs = _faf_line(stager, spark, out_dir, m_faf, sorted({round(float(b), 2) for b in surface["b"]}), kw)
         dirs.update(line_dirs)
         line_pin = calibrate.axis_profiles(line.assign(m=m_faf), rise, axes=("b",))["b"]
@@ -253,7 +268,7 @@ def fit_pinned(stager, spark, *, inp_dir, out_dir, run_params, cal_means, cal_bg
               + ("Runs on both sides of it fit worse." if line_pin["pinned"] else "The line does not pin it."))
         pins["b"] = line_pin
         basis = "FAF5"
-        cal.update(faf_table=table, faf_line=line)
+        cal.update(faf_share=m_faf, faf_table=table, supported_m=supported, faf_line=line)
     cal.update(cordon_basis=basis, pinned_m=bool(pins["m"]["pinned"]), pinned_b=bool(pins["b"]["pinned"]), surface=surface, cost_dirs=dirs, pins=pins)
     return cal
 
@@ -302,7 +317,8 @@ def to_row(cal, *, inputs_version, inputs_digest, code_digest, fitted_at=None):
             "cal_runs": json.dumps(cal["cal_runs"]), "obs_morning": float(cal.get("obs_morning", np.nan)), "interior": bool(cal.get("interior", False)),
             "cal_bg": json.dumps(cal.get("cal_bg", [])), "run_params": json.dumps(cal.get("run_params", {}), sort_keys=True),
             "fit_window": _frame_json(cal.get("fit_window")), "held_window": _frame_json(cal.get("held_window")),
-            "cordon_basis": str(cal.get("cordon_basis", "TPIMS")), "pinned_m": bool(cal.get("pinned_m", False)), "pinned_b": bool(cal.get("pinned_b", False))}
+            "cordon_basis": str(cal.get("cordon_basis", "TPIMS")), "pinned_m": bool(cal.get("pinned_m", False)), "pinned_b": bool(cal.get("pinned_b", False)),
+            "faf_share": float(cal.get("faf_share", np.nan)), "supported_m": json.dumps([float(x) for x in cal.get("supported_m", ())])}
 
 
 def _frame_json(df):

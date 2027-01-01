@@ -1,5 +1,7 @@
 """A background that is not the site's own TPIMS series, whether a calibrated share is pinned, the cordon share of FAF5, and
 overflow that means no free place (synthetic data)."""
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -149,13 +151,14 @@ def test_a_finer_axis_goes_half_a_step_each_side_and_down_to_the_floor_past_a_lo
     assert calfit.refine((0.1, 0.2, 0.4, 0.6), 0.4, 0.01) == (0.3, 0.4, 0.5)
 
 
-def _fake_fit(levels):
-    """A stand-in for `calfit.fit`: the objective of each pair from `levels`, and the calls it got."""
+def _fake_fit(gaps):
+    """A stand-in for `calfit.fit`: the evening and morning gaps of each pair from `gaps`, and the calls it got."""
     calls = []
 
     def fit(stager, spark, *, out_dir, cal_means, cal_bg, say_interior=True, **kw):
         calls.append((out_dir, tuple(cal_means), tuple(cal_bg)))
-        t = pd.DataFrame([{"m": m, "b": b, "objective": levels(m, b), "gap_evening": 0.0, "gap_morning": 0.0} for m in cal_means for b in cal_bg])
+        t = pd.DataFrame([{"m": m, "b": b, "gap_evening": gaps(m, b)[0], "gap_morning": gaps(m, b)[1]} for m in cal_means for b in cal_bg])
+        t["objective"] = t["gap_evening"] ** 2 + t["gap_morning"] ** 2
         best = t.loc[t["objective"].idxmin()]
         inside = min(cal_means) < best["m"] < max(cal_means) and min(cal_bg) < best["b"] < max(cal_bg)
         return {"cordon_mean": float(best["m"]), "bg_share": float(best["b"]), "interior": bool(inside), "candidates": t,
@@ -164,7 +167,7 @@ def _fake_fit(levels):
 
 
 def test_a_cordon_share_the_objective_does_not_pin_is_replaced_by_the_faf5_share_and_the_load_is_fitted_along_it(monkeypatch):
-    fit, calls = _fake_fit(lambda m, b: 1e-6 * m + (b - 1.0) ** 2)
+    fit, calls = _fake_fit(lambda m, b: (b - 1.0, 1e-3 * m))
     monkeypatch.setattr(calfit, "fit", fit)
     cal = calfit.fit_pinned(None, None, out_dir="/o", cal_means=(0.1, 0.2, 0.4, 0.6), cal_bg=(0.75, 1.0, 1.25), cal_floor=0.01,
                             faf_share=lambda: (0.37, pd.DataFrame()), run_params={}, seed=1, sites_r=None, notebook="t", inp_dir="/i")
@@ -177,7 +180,7 @@ def test_a_cordon_share_the_objective_does_not_pin_is_replaced_by_the_faf5_share
 
 
 def test_a_load_share_at_an_end_of_the_faf5_line_sends_the_line_on_until_a_run_on_each_side_fits_worse(monkeypatch):
-    fit, calls = _fake_fit(lambda m, b: 1e-6 * m + (b - 1.6) ** 2)
+    fit, calls = _fake_fit(lambda m, b: (b - 1.6, 1e-3 * m))
     monkeypatch.setattr(calfit, "fit", fit)
     cal = calfit.fit_pinned(None, None, out_dir="/o", cal_means=(0.1, 0.2, 0.4, 0.6), cal_bg=(0.75, 1.0, 1.25), cal_floor=0.01,
                             faf_share=lambda: (0.37, pd.DataFrame()), run_params={}, seed=1, sites_r=None, notebook="t", inp_dir="/i")
@@ -187,7 +190,7 @@ def test_a_load_share_at_an_end_of_the_faf5_line_sends_the_line_on_until_a_run_o
 
 
 def test_the_faf5_line_stops_after_its_last_step_and_says_the_load_share_is_not_pinned(monkeypatch):
-    fit, calls = _fake_fit(lambda m, b: 1e-6 * m - b)
+    fit, calls = _fake_fit(lambda m, b: (0.00316 * (b - 10.0), 1e-3 * m))   # the best load share lies far above every line
     monkeypatch.setattr(calfit, "fit", fit)
     cal = calfit.fit_pinned(None, None, out_dir="/o", cal_means=(0.1, 0.2, 0.4, 0.6), cal_bg=(0.75, 1.0, 1.25), cal_floor=0.01,
                             faf_share=lambda: (0.37, pd.DataFrame()), run_params={}, seed=1, sites_r=None, notebook="t", inp_dir="/i")
@@ -195,7 +198,7 @@ def test_the_faf5_line_stops_after_its_last_step_and_says_the_load_share_is_not_
 
 
 def test_a_pinned_cordon_share_is_the_fit_and_faf5_is_not_read(monkeypatch):
-    fit, calls = _fake_fit(lambda m, b: (m - 0.2) ** 2 + (b - 1.0) ** 2)
+    fit, calls = _fake_fit(lambda m, b: (m - 0.2, b - 1.0))
     monkeypatch.setattr(calfit, "fit", fit)
     cal = calfit.fit_pinned(None, None, out_dir="/o", cal_means=(0.1, 0.2, 0.4, 0.6), cal_bg=(0.75, 1.0, 1.25), cal_floor=0.01,
                             faf_share=lambda: pytest.fail("FAF5 read"), run_params={}, seed=1, sites_r=None, notebook="t", inp_dir="/i")
@@ -206,8 +209,10 @@ def test_a_fit_row_keeps_how_its_cordon_share_was_found():
     cal = {"notebook": "t", "start_h": 0.0, "hours": 24.0, "cordon_mean": 0.37, "bg_share": 1.0, "attract_public_min": 30.0, "obs_level": 0.6,
            "fit_sites": 31, "held_out_sites": 19, "seed": 1, "cal_means": [0.37], "candidates": pd.DataFrame({"m": [0.37]}), "held_out": None,
            "cal_runs": [], "cordon_basis": "FAF5", "pinned_m": False, "pinned_b": True}
-    row = calfit.to_row(cal, inputs_version="v", inputs_digest="d", code_digest="c")
+    row = calfit.to_row({**cal, "faf_share": 0.38, "supported_m": (0.01, 0.1)}, inputs_version="v", inputs_digest="d", code_digest="c")
     assert row["cordon_basis"] == "FAF5" and row["pinned_m"] is False and row["pinned_b"] is True
+    assert row["faf_share"] == 0.38 and json.loads(row["supported_m"]) == [0.01, 0.1]
+    assert np.isnan(calfit.to_row(cal, inputs_version="v", inputs_digest="d", code_digest="c")["faf_share"])
 
 
 def test_a_trip_end_beyond_the_near_radius_is_placed_on_the_nearest_node_within_the_far_one_and_flagged():
@@ -247,3 +252,26 @@ def test_the_next_run_of_a_task_reads_the_inputs_again_when_the_demand_was_freed
     out = grid.apply_runs(pd.DataFrame(rows))
     assert (out["status"] == "ok").all() and len(out) == 2
     assert all(p.demand is None for p in grid._CACHE.values())
+
+
+def test_a_faf5_share_outside_the_cordon_shares_tpims_supports_is_not_used_and_the_tpims_best_is_kept(monkeypatch):
+    fit, calls = _fake_fit(lambda m, b: (b - 1.0, (0.05 * max(m - 0.1, 0.0) + 1e-5 * max(0.1 - m, 0.0)) ** 0.5))
+    monkeypatch.setattr(calfit, "fit", fit)
+    cal = calfit.fit_pinned(None, None, out_dir="/o", cal_means=(0.1, 0.2, 0.4, 0.6), cal_bg=(0.75, 1.0, 1.25), cal_floor=0.01,
+                            faf_share=lambda: (0.37, pd.DataFrame()), run_params={}, seed=1, sites_r=None, notebook="t", inp_dir="/i")
+    assert [c[0] for c in calls] == ["/o", "/o/fine"]              # no line at the FAF5 share: TPIMS rejects it
+    assert cal["cordon_basis"] == "TPIMS, bounded above" and cal["cordon_mean"] == 0.1 and not cal["pinned_m"]
+    assert cal["faf_share"] == 0.37 and cal["supported_m"] == (0.01, 0.1)
+
+
+def test_the_best_objective_at_each_cordon_share_comes_from_straight_lines_of_the_gaps_in_the_load_share():
+    rows = [(m, b) for m, bs in ((0.1, (0.75, 1.0, 1.25)), (0.2, (0.88, 1.0, 1.12)), (0.6, (0.75, 1.0)))
+            for b in bs]
+    t = pd.DataFrame([{"m": m, "b": b, "gap_evening": (b - 1.1) + m, "gap_morning": (b - 1.1) - m} for m, b in rows])
+    t["objective"] = t["gap_evening"] ** 2 + t["gap_morning"] ** 2
+    prof = calibrate.best_over(t, "m", "b")
+    # at b = 1.1 the gaps are +m and -m: 2 m^2, reached between each row's own runs
+    assert prof.round(6).to_dict() == {0.1: 0.02, 0.2: 0.08, 0.6: 0.72}
+    far = pd.DataFrame([{"m": 0.3, "b": b, "gap_evening": b + 5.0, "gap_morning": 0.0} for b in (0.5, 1.0)])
+    far["objective"] = far["gap_evening"] ** 2
+    assert calibrate.best_over(far, "m", "b").round(9).to_dict() == {0.3: 25.0}   # the best load share is kept at zero or above

@@ -150,3 +150,28 @@ def axis_profiles(table, rise=PIN_RISE, axes=("m", "b")):
         out[ax] = {"profile": prof, "best": float(x[i]), "rise_low": float(lo), "rise_high": float(hi), "curvature": curv,
                    "range": float(y.max() - y.min()), "pinned": bool(np.isfinite(lo) and np.isfinite(hi) and lo >= rise and hi >= rise)}
     return out
+
+
+def best_over(table, ax="m", other="b", steps=3, gaps=("gap_evening", "gap_morning")):
+    """The least objective at each value of `ax` with `other` at its best, from a straight line of each gap in `other`.
+
+    The load share scales the background, so each level gap of a row is close to a straight line in it. The best load share
+    of a row minimises the sum of the squared lines, kept at or above zero and within `steps` grid steps of the row's runs; the
+    coarse and the finer grid run different load shares, and the least of each row's own runs would favour the finer grid.
+    A row with one run keeps that run's objective.
+    """
+    out = {}
+    for v, g in table.groupby(ax):
+        g = g.sort_values(other)
+        x = g[other].to_numpy(float)
+        best = float(g["objective"].min())
+        if len(x) >= 2:
+            lines = [np.polyfit(x, g[c].to_numpy(float), 1) for c in gaps if g[c].notna().all()]
+            den = sum(k[0] ** 2 for k in lines)
+            if lines and den > 0:
+                step = float(np.min(np.diff(x)))
+                xb = -sum(k[0] * k[1] for k in lines) / den
+                xb = float(np.clip(xb, max(0.0, x.min() - steps * step), x.max() + steps * step))
+                best = min(best, float(sum((k[0] * xb + k[1]) ** 2 for k in lines)))
+        out[float(v)] = best
+    return pd.Series(out).sort_index()

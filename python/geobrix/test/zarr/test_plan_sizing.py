@@ -258,3 +258,48 @@ def test_the_time_slabs_cover_every_step_once(meta, monkeypatch):
     _, slabs = _sample._split_steps(cfg, 1, 1, _HUGE)
     cols = np.concatenate([np.arange(a, b) for a, b in slabs])
     assert cols.tolist() == list(range(30)) and len(slabs) == 3
+
+
+def _connect_session(confs, refuse=False):
+    """A stand-in Spark Connect session: its type's module names ``connect``, and its client
+    answers a Config call as the server would (``calls`` counts them)."""
+    calls = []
+
+    class Client:
+        def config(self, op):
+            calls.append(op)
+            if refuse:
+                raise RuntimeError("CONFIG_NOT_AVAILABLE")
+            pairs = [(p.key, confs.get(p.key)) for p in op.get_with_default.pairs]
+            return types.SimpleNamespace(pairs=pairs)
+
+    def get(key, default=None):
+        calls.append(key)
+        return confs.get(key, default)
+
+    Session = type("SparkSession", (), {"__module__": "pyspark.sql.connect.session"})
+    spark = Session()
+    spark.client, spark.conf = Client(), types.SimpleNamespace(get=get)
+    return spark, calls
+
+
+@pytest.mark.parametrize(
+    "conf, expected",
+    [
+        ({}, 1),
+        ({"spark.executor.cores": "4", "spark.executor.instances": "3"}, 12),
+        ({"spark.master": "local[6]"}, 6),
+    ],
+)
+def test_a_connect_session_gives_its_slot_confs_in_one_call(conf, expected):
+    pytest.importorskip("pyspark.sql.connect.proto")
+    spark, calls = _connect_session(conf)
+    assert _read._task_slots(spark) == expected
+    assert len(calls) == 1  # one round trip, not one a conf
+
+
+def test_a_connect_session_that_refuses_the_call_is_asked_conf_by_conf():
+    pytest.importorskip("pyspark.sql.connect.proto")
+    spark, calls = _connect_session({"spark.master": "local[3]"}, refuse=True)
+    assert _read._task_slots(spark) == 3
+    assert "spark.master" in calls

@@ -1433,3 +1433,88 @@ def test_arguments_are_checked_before_any_work(era5_v3_sharded, era5_v2):
         read(None, path, sel={"time": "2023-01-01"}, isel={"time": 0})
     with pytest.raises(ValueError, match="use_zarr_fill_value_as_mask"):
         read(None, path, use_zarr_fill_value_as_mask="no")
+
+
+# --- how many manifest queries a table read plans with ----------------------------------
+
+
+def _counted_source(monkeypatch, store):
+    """``registered_source`` over ``store`` (managed), and the list its ``read_rows`` calls land in."""
+    from databricks.labs.gbx.zarr import _manifest
+
+    src = H.registered_source(monkeypatch, store, origin="gbx")
+    real, calls = _manifest.read_rows, []
+
+    def counting(spark, snap, **kw):
+        calls.append(kw)
+        return real(spark, snap, **kw)
+
+    monkeypatch.setattr(_manifest, "read_rows", counting)
+    return src, calls
+
+
+@pytest.mark.parametrize("layout", ["era5_v3_sharded", "era5_v3_unsharded"])
+def test_rows_of_fetches_one_grid_in_one_query_and_each_array_its_own_rows(
+    monkeypatch, request, layout
+):
+    store = request.getfixturevalue(layout)
+    src, calls = _counted_source(monkeypatch, store)
+    names = ["t2m", "u10"]
+    metas = [src.arrays[n] for n in names]
+    keys = sorted({_read.unit_key(m, (0, 0, 0)) for m in metas})
+    got = src.rows_of([(m, keys) for m in metas])
+    assert len(calls) == 1 and sorted(calls[0]["arrays"]) == sorted(names)
+    for m in metas:  # exactly what a query of that array alone returns
+        alone = H.registered_source(monkeypatch, store, origin="gbx").rows(m, keys)
+        assert got[m.name] == alone and alone
+
+
+def test_rows_of_keeps_arrays_with_other_keys_in_their_own_query(
+    monkeypatch, era5_v3_unsharded
+):
+    src, calls = _counted_source(monkeypatch, era5_v3_unsharded)
+    t2m, u10 = src.arrays["t2m"], src.arrays["u10"]
+    a, b = _read.unit_key(t2m, (0, 0, 0)), _read.unit_key(u10, (1, 0, 0))
+    got = src.rows_of([(t2m, [a]), (u10, [b])])
+    assert len(calls) == 2
+    assert set(got["t2m"]) == {a} and set(got["u10"]) == {b}
+
+
+def test_coordinates_are_read_in_one_query_once_a_read(monkeypatch, era5_v3_sharded):
+    src, calls = _counted_source(monkeypatch, era5_v3_sharded)
+    first = _read._read_coordinates(src, {"time", "latitude", "longitude"})
+    assert len(calls) == 1 and sorted(calls[0]["arrays"]) == [
+        "latitude",
+        "longitude",
+        "time",
+    ]
+    again = _read._read_coordinates(src, {"time", "latitude"})
+    assert len(calls) == 1  # the pinned version's values, kept
+    assert np.array_equal(again["time"], first["time"])
+    again["time"][:] = 0  # a copy: the next caller still gets the stored labels
+    assert np.array_equal(_read._read_coordinates(src, {"time"})["time"], first["time"])
+    fresh = H.registered_source(monkeypatch, era5_v3_sharded, origin="gbx")
+    assert np.array_equal(
+        _read._read_coordinates(fresh, {"time"})["time"], first["time"]
+    )
+
+
+def test_rows_read_whole_serve_a_keyed_read_exactly(monkeypatch, era5_v3_sharded):
+    src, calls = _counted_source(monkeypatch, era5_v3_sharded)
+    t2m = src.arrays["t2m"]
+    keys = [_read.unit_key(t2m, (1, 0, 0))]
+    src.prefetch(["t2m"])
+    assert len(calls) == 1
+    cached = src.rows(t2m, keys)
+    assert len(calls) == 1 and cached
+    fresh = H.registered_source(monkeypatch, era5_v3_sharded, origin="gbx")
+    assert cached == fresh.rows(t2m, keys)
+
+
+def test_a_copy_of_a_source_reads_its_own_rows(monkeypatch, era5_v3_sharded):
+    import dataclasses
+
+    src, calls = _counted_source(monkeypatch, era5_v3_sharded)
+    src.prefetch(["time"])
+    copy = dataclasses.replace(src)
+    assert copy.whole_rows == {} and copy.coord_values == {}

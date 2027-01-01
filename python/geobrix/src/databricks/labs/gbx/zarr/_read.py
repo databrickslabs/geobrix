@@ -253,8 +253,46 @@ def slots_source(spark) -> str:
     return _slots_and_source(spark)[1]
 
 
+_SLOT_CONFS = (
+    "spark.default.parallelism",
+    "spark.executor.cores",
+    "spark.executor.instances",
+    "spark.master",
+    _CLUSTER_TAGS + "clusterWorkers",
+    _CLUSTER_TAGS + "clusterTargetWorkers",
+    _CLUSTER_TAGS + "clusterNodeType",
+    _CLUSTER_TAGS + "driverNodeType",
+)
+
+
+def _connect_confs(spark, keys) -> dict | None:
+    """``keys`` of a Spark Connect session in one Config call (a key that is not set is
+    ``None``), as ``spark.conf.get(key, None)`` gives each; ``None`` on any other session, or
+    when the session refuses the call. Each ``spark.conf.get`` is a round trip of its own.
+    """
+    try:
+        from databricks.labs.gbx.manager.capabilities import is_connect
+
+        if not is_connect(spark):
+            return None
+        from pyspark.sql.connect import proto
+
+        pairs = [proto.KeyValue(key=k) for k in keys]
+        op = proto.ConfigRequest.Operation(
+            get_with_default=proto.ConfigRequest.GetWithDefault(pairs=pairs)
+        )
+        got = dict(spark.client.config(op).pairs)
+    except Exception:  # noqa: BLE001 - then each conf is asked for on its own
+        return None
+    return {k: got.get(k) for k in keys}
+
+
 def _slots_and_source(spark) -> tuple[int, str]:
+    batch = _connect_confs(spark, _SLOT_CONFS)
+
     def conf(key: str):
+        if batch is not None and key in batch:
+            return batch[key]
         try:
             return spark.conf.get(key, None)
         except Exception:  # noqa: BLE001 - a conf the session refuses is just not there
@@ -435,35 +473,121 @@ class _Source:
     record: object = (
         None  # a plain store's _register.ReadRecord, when the caller keeps one
     )
+    # What this source has read of its pinned version, kept for the rest of the read: the
+    # rows of an array read whole, by array, and the stored values of a coordinate array.
+    # The version is pinned (snap.read_at), so they cannot change under the read. Not init
+    # fields: dataclasses.replace gives a copy its own, empty ones.
+    whole_rows: dict = dataclasses.field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+    coord_values: dict = dataclasses.field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+    # the version's manifest DataFrame, made once a read (read_rows(frames=...))
+    frames: dict = dataclasses.field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
     def rows(self, meta: ArrayMeta, keys: list[str] | None) -> dict[str, list[dict]]:
         """The shard and chunk rows of ``meta``'s array, grouped by ``unit_key``; only the
         groups in ``keys`` (all of them for ``None``). Empty for a plain store."""
-        if self.kind == "plain" or keys == []:
-            return {}
+        return self.rows_of([(meta, keys)])[meta.name]
+
+    def rows_of(self, wanted) -> dict[str, dict[str, list[dict]]]:
+        """``rows(meta, keys)`` of each ``(meta, keys)`` in ``wanted``, by array name, in as few
+        manifest queries as the key lists allow.
+
+        Every Spark action costs a round trip (about a second on Serverless, whatever it
+        reads), so the arrays asked for whole share one query, and so do the arrays asked
+        for the same keys on the same key column (the variables of one grid). Each array still
+        gets exactly the rows its own query would return. An array read whole once is served
+        from what was read, for the rest of the read.
+
+        RUST-REVISIT: NO CANDIDATE. The cost was round trips, not rows: tens of manifest rows
+        a read, grouped in Python in well under a millisecond.
+        """
+        out: dict[str, dict[str, list[dict]]] = {}
+        batches: dict[tuple, list[ArrayMeta]] = {}
+        for meta, keys in wanted:
+            if self.kind == "plain" or keys == []:
+                out[meta.name] = {}
+                continue
+            if meta.name in self.whole_rows:
+                out[meta.name] = _keyed(meta, self.whole_rows[meta.name], keys)
+                continue
+            column = None
+            if keys is not None:
+                column = "shard_keys" if meta.shard is not None else "keys"
+                keys = tuple(keys)
+            group = batches.setdefault((column, keys), [])
+            if all(m.name != meta.name for m in group):
+                group.append(meta)
+        if not batches:
+            return out
         from databricks.labs.gbx.zarr._manifest import read_rows
 
-        # always a pruned query: read_rows turns a long key list into a semi-join on the
-        # cluster, so the driver never fetches rows it did not ask for
-        kw = {}
-        if keys is not None:
-            kw["shard_keys" if meta.shard is not None else "keys"] = keys
-        with span("rows"):
-            table = read_rows(
-                self.spark, self.snap, kinds=list(_ROWS), arrays=[meta.name], **kw
-            )
-            wanted = None if keys is None else set(keys)
-            grouped: dict[str, list[dict]] = {}
-            for row in table.to_pylist():
-                key = row_unit_key(meta, row)
-                if wanted is None or key in wanted:
-                    grouped.setdefault(key, []).append(row)
-        return grouped
+        for (column, keys), metas in batches.items():
+            # always a pruned query: read_rows turns a long key list into a semi-join on the
+            # cluster, so the driver never fetches rows it did not ask for
+            kw = {} if column is None else {column: list(keys)}
+            if self.spark is not None:
+                kw["frames"] = self.frames
+            with span("rows"):
+                table = read_rows(
+                    self.spark,
+                    self.snap,
+                    kinds=list(_ROWS),
+                    arrays=[m.name for m in metas],
+                    **kw,
+                )
+                by_name = {m.name: m for m in metas}
+                wanted_keys = None if keys is None else set(keys)
+                found: dict[str, dict[str, list[dict]]] = {m.name: {} for m in metas}
+                for row in table.to_pylist():
+                    meta = by_name[row["array"]]
+                    key = row_unit_key(meta, row)
+                    if wanted_keys is None or key in wanted_keys:
+                        found[meta.name].setdefault(key, []).append(row)
+            for name, grouped in found.items():
+                if keys is None:
+                    self.whole_rows[name] = grouped
+                out[name] = grouped
+        return out
+
+    def prefetch(self, paths) -> None:
+        """Read the rows of the arrays ``paths`` whole, in one query, for the reads that follow
+        (a table's coordinate arrays, before the selection and the axes need them)."""
+        if self.kind != "table":
+            return
+        metas = [
+            self.arrays[p]
+            for p in sorted(set(paths))
+            if p in self.arrays and p not in self.whole_rows
+        ]
+        if metas:
+            self.rows_of([(m, None) for m in metas])
 
     def reader(self):
         from databricks.labs.gbx.zarr._access import FuseRangeReader
 
         return FuseRangeReader(self.root, base_root=self.base_root)
+
+
+def _keyed(meta: ArrayMeta, whole: dict[str, list[dict]], keys) -> dict:
+    """The rows a keyed query of ``meta``'s array returns (``_Source.rows_of``), taken from
+    its rows read whole: the key column (``shard_key`` of a sharded array, else ``key``) is
+    one of ``keys``, and so is the row's ``unit_key``."""
+    if keys is None:
+        return whole
+    wanted = set(keys)
+    column = "shard_key" if meta.shard is not None else "key"
+    out: dict[str, list[dict]] = {}
+    for key, rows in whole.items():
+        if key in wanted:
+            kept = [r for r in rows if r.get(column) in wanted]
+            if kept:
+                out[key] = kept
+    return out
 
 
 def store_version(src: "_Source") -> int | None:
@@ -510,21 +634,34 @@ def _open_source(
 
 def _open_table(spark, table, version_as_of, timestamp_as_of) -> _Source:
     from databricks.labs.gbx.zarr._filemode import FileLayout
-    from databricks.labs.gbx.zarr._manifest import read_props, read_rows, snapshot
+    from databricks.labs.gbx.zarr._manifest import (
+        missing_tag,
+        read_props,
+        read_rows,
+        snapshot,
+    )
 
     with span("props"):
         props = read_props(spark, table, need_file=True)
     with span("snapshot"):
+        # a tag is checked by the metadata query below: a tag holds the group and array
+        # rows of the version it copied, so a tag with none does not exist
         snap = snapshot(
             spark,
             table,
             version_as_of=version_as_of,
             timestamp_as_of=timestamp_as_of,
             files=FileLayout.of(props),
+            verify_tag=False,
         )
-    metas = {}
+    metas, frames = {}, {}
     with span("metadata"):
-        for row in read_rows(spark, snap, kinds=["group", "array"]).to_pylist():
+        documents = read_rows(
+            spark, snap, kinds=["group", "array"], frames=frames
+        ).to_pylist()
+        if snap.tag is not None and not documents:
+            raise missing_tag(table, snap.tag)
+        for row in documents:
             if row["meta"] is not None:
                 key = "/".join(p for p in (row["array"], row["key"]) if p)
                 metas[key] = row["meta"].encode()
@@ -535,7 +672,7 @@ def _open_table(spark, table, version_as_of, timestamp_as_of) -> _Source:
         root, base = props.overlay_root or props.root, props.root
     else:
         root, base = props.root, None
-    return _Source(
+    src = _Source(
         "table",
         root,
         base,
@@ -547,6 +684,8 @@ def _open_table(spark, table, version_as_of, timestamp_as_of) -> _Source:
         snap,
         version_as_of is not None or timestamp_as_of is not None,
     )
+    src.frames = frames
+    return src
 
 
 # --- variables, coordinates and selections -------------------------------------------
@@ -595,6 +734,18 @@ def _coordinate_of(dim, array, src: _Source) -> str | None:
         if meta is not None and len(meta.shape) == 1 and meta.dims == (dim,):
             return path
     return None
+
+
+def _dimension_coordinates(src: _Source, names) -> set[str]:
+    """The coordinate arrays that label the dimensions of the arrays ``names`` and can be
+    decoded as numbers: the ones ``_resolve_axes`` reads."""
+    found = set()
+    for name in names:
+        for dim in src.arrays[name].dims:
+            path = _coordinate_of(dim, name, src)
+            if path is not None and path not in src.unsupported:
+                found.add(path)
+    return found
 
 
 def _why(src: _Source, path: str) -> str:
@@ -860,22 +1011,31 @@ def _read_coordinates(src: _Source, paths) -> dict[str, np.ndarray]:
     else:
         from databricks.labs.gbx.zarr._store import ManifestStore
 
-        rows = []
-        for path in paths:
-            for group in src.rows(src.arrays[path], None).values():
-                rows += group
-        store = ManifestStore(
-            src.metas,
-            rows,
-            src.reader(),
-            {p: src.arrays[p] for p in paths},
-            unsupported=src.unsupported,
-        )
-        try:
-            for path in paths:
-                out[path] = read_box(open_manifest_array(store, path), (slice(None),))
-        finally:
-            store.close()
+        # the pinned version's values, read once a read: a valid-time selection and the
+        # axes both need the init and lead labels
+        todo = [p for p in paths if p not in src.coord_values]
+        if todo:
+            src.prefetch(todo)  # one manifest query for every coordinate still to read
+            rows = []
+            for path in todo:
+                for group in src.rows(src.arrays[path], None).values():
+                    rows += group
+            store = ManifestStore(
+                src.metas,
+                rows,
+                src.reader(),
+                {p: src.arrays[p] for p in todo},
+                unsupported=src.unsupported,
+            )
+            try:
+                for path in todo:
+                    src.coord_values[path] = read_box(
+                        open_manifest_array(store, path), (slice(None),)
+                    )
+            finally:
+                store.close()
+        for path in paths:  # a copy: a caller may change its array in place
+            out[path] = np.array(src.coord_values[path], copy=True)
     return out
 
 
@@ -1737,11 +1897,21 @@ def _plan(
     planned: list[Unit] = []
     with span("units"):
         if units and output == "blocks":
+            keys = {
+                v: sorted(
+                    {
+                        unit_key(arrays[v], c)
+                        for c in touched_chunks(axes[v], arrays[v].chunks)
+                    }
+                )
+                for v in variables
+            }
+            # one query for the variables that share their chunk keys (one grid)
+            rows_of = src.rows_of([(arrays[v], keys[v]) for v in variables])
             for v in variables:
-                meta = arrays[v]
-                touched = touched_chunks(axes[v], meta.chunks)
-                by_key = src.rows(meta, sorted({unit_key(meta, c) for c in touched}))
-                planned += plan_units(meta, axes[v], by_key, budget, slots=slots)
+                planned += plan_units(
+                    arrays[v], axes[v], rows_of[v], budget, slots=slots
+                )
         elif units:
             planned = _plan_table(src, variables, axes[variables[0]], budget, slots)
 
@@ -1787,15 +1957,22 @@ def _plan_table(src: _Source, variables, axes, budget, slots=1) -> list[Unit]:
     arrays = src.arrays
     ref = arrays[variables[0]]
     touched = touched_chunks(axes, ref.chunks)
-    ref_rows = src.rows(ref, sorted({unit_key(ref, c) for c in touched}))
-    units = plan_units(ref, axes, ref_rows, budget, slots=slots, weight=len(variables))
-    if len(variables) == 1 or src.kind == "plain":
+    ref_keys = sorted({unit_key(ref, c) for c in touched})
+    others = [] if src.kind == "plain" else variables[1:]
+    # the other variables' chunks under every touched chunk of the first: the ones under the
+    # units' chunks and no fewer (a unit's chunks are touched chunks), so one query can fetch
+    # them with the first's rows, and does when they share its grid
+    every_box = [b for c in touched for b in boxes_of(ref, axes, c)] if others else []
+    wanted = [(ref, ref_keys)] + [
+        (arrays[v], sorted(set(keys_of_boxes(arrays[v], every_box)))) for v in others
+    ]
+    rows_of = src.rows_of(wanted)
+    units = plan_units(
+        ref, axes, rows_of[ref.name], budget, slots=slots, weight=len(variables)
+    )
+    if not others:
         return units
     boxes = [[b for c in u.chunks for b in boxes_of(ref, axes, c)] for u in units]
-    rows_of = {}
-    for v in variables[1:]:
-        keys = {k for group in boxes for k in keys_of_boxes(arrays[v], group)}
-        rows_of[v] = src.rows(arrays[v], sorted(keys))
     return [
         Unit(
             u.array,
@@ -2334,6 +2511,10 @@ def gbx_zarr_read(
         src = _open_source(spark, source, kind, version_as_of, timestamp_as_of)
     chosen = resolve_level(src, level, resolution)
     names = _choose_variables(variables, src, level=chosen)
+    if src.kind == "table":
+        # the rows of every coordinate the read labels by, in one query, before the
+        # selection (valid time, bbox) and the axes read them
+        src.prefetch(_dimension_coordinates(src, names))
     sel, isel, valid = _cube_selection(
         src,
         names,

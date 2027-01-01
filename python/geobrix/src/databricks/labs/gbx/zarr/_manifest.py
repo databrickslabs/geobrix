@@ -769,6 +769,14 @@ _BAD_VERSION = (
 )
 
 
+def missing_tag(table: str, tag: str) -> ZarrVersionUnavailable:
+    """The error for a ``version_as_of="tag:<name>"`` whose tag ``table`` does not have."""
+    return ZarrVersionUnavailable(
+        f"tag {tag!r} does not exist in {table}",
+        fix="pick an existing tag, or create it with gbx_zarr_tag",
+    )
+
+
 def snapshot(
     spark,
     table: str,
@@ -776,6 +784,7 @@ def snapshot(
     version_as_of=None,
     timestamp_as_of=None,
     files: FileLayout | None = None,
+    verify_tag: bool = True,
 ) -> Snapshot:
     """Pin a version of the manifest.
 
@@ -799,6 +808,10 @@ def snapshot(
     The snapshot carries how the table keeps its files (``Snapshot.files``): pass ``files``
     (``FileLayout.of(read_props(...))``) when the properties were read already, else one
     ``SHOW TBLPROPERTIES`` finds it.
+
+    ``verify_tag=False`` skips the query that checks a tag exists, for a caller that reads the
+    tag's rows next and raises ``missing_tag`` itself when there are none (a read: its metadata
+    rows), which saves a round trip.
     """
     if version_as_of is not None and timestamp_as_of is not None:
         raise ValueError(
@@ -828,7 +841,7 @@ def snapshot(
         if files is None:
             files = file_layout(spark, table)
         latest = _latest_snapshot(spark, table, files=files, tag=tag)
-        if tag is None:
+        if tag is None or not verify_tag:
             return latest
         present = (
             spark.sql(f"SELECT tag FROM {_q(table)} VERSION AS OF {latest.read_at}")
@@ -837,10 +850,7 @@ def snapshot(
             .first()
         )
         if present is None:
-            raise ZarrVersionUnavailable(
-                f"tag {tag!r} does not exist in {table}",
-                fix="pick an existing tag, or create it with gbx_zarr_tag",
-            )
+            raise missing_tag(table, tag)
         return latest
 
     tp = _tblprops(spark, table)
@@ -952,7 +962,14 @@ def _pruned(spark, df, column: str, values: list[str]):
 
 
 def read_rows(
-    spark, snap: Snapshot, *, kinds=None, arrays=None, shard_keys=None, keys=None
+    spark,
+    snap: Snapshot,
+    *,
+    kinds=None,
+    arrays=None,
+    shard_keys=None,
+    keys=None,
+    frames: dict | None = None,
 ):
     """Manifest rows of a snapshot as an Arrow table.
 
@@ -961,6 +978,11 @@ def read_rows(
     prunes the chunk rows of an unsharded array, which have no shard key; an empty
     list matches nothing. A list of more than ``_IN_LIST_LIMIT`` values is applied as a
     semi-join, so a read of a huge selection still fetches only the rows it names.
+
+    ``frames`` is a dict the caller keeps for the calls of one read: the version's
+    DataFrame is made once in it and filtered by each call. On Spark Connect every
+    ``spark.sql`` is a round trip of its own. Keep it no longer than the read: a
+    classic DataFrame is bound to the table it was analysed against.
     """
     from pyspark.sql import functions as F
 
@@ -979,9 +1001,13 @@ def read_rows(
     cols = ", ".join(
         file_select(layout) if c == "file" else c for c in MANIFEST_COLUMNS
     )
-    df = spark.sql(
-        f"SELECT {cols} FROM {_q(snap.table)} VERSION AS OF {int(snap.read_at)}"
-    )
+    sql = f"SELECT {cols} FROM {_q(snap.table)} VERSION AS OF {int(snap.read_at)}"
+    if frames is None:
+        df = spark.sql(sql)
+    else:
+        df = frames.get(sql)
+        if df is None:
+            df = frames[sql] = spark.sql(sql)
     for column, values in (("array", arrays), ("shard_key", shard_keys), ("key", keys)):
         if values is None:
             continue

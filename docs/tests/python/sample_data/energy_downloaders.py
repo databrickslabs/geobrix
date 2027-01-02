@@ -29,6 +29,36 @@ print(ds["TMP"].dims, ds["TMP"].attrs["grid_mapping"])
 # ('time', 'y', 'x') spatial_ref
 """
 
+HRRR_FORECAST = """import datetime as dt
+
+from databricks.labs.gbx.sample import HrrrZarrDownloader
+
+# Lake-effect snow on the Indiana shore: the snow flag and the 1-hour precipitation at f01.
+# The analysis holds no precipitation type, so read f01 of the run an hour before each hour.
+snow = HrrrZarrDownloader(
+    variables=(("surface", "CSNOW"), ("surface", "APCP_1hr_acc_fcst")),
+    lead=1,  # forecast hour 1 to 18; None (the default) reads the analysis
+).download(
+    "/Volumes/main/geo/weather",
+    start=dt.datetime(2026, 1, 30, 12),  # valid times: 12Z comes from the 11Z run
+    end=dt.datetime(2026, 1, 31, 11),
+    bbox=(-87.53, 41.20, -86.93, 41.77),  # Lake and Porter County, Indiana
+    name="lake_effect_f01.zarr",
+    spark=spark,
+)
+"""
+
+HRRR_FORECAST_READ = """import xarray as xr
+
+# time is the valid time; the run and the lead are coordinates along it
+ds = xr.open_zarr("/Volumes/main/geo/weather/lake_effect_f01.zarr", consolidated=False)
+one = ds.sel(time="2026-01-31T01")
+print(str(one.forecast_reference_time.values)[:13], int(one.forecast_period))
+# 2026-01-31T00 1
+print(ds["CSNOW"].dims, ds.attrs["hrrr_lead_hours"])
+# ('time', 'y', 'x') 1
+"""
+
 EIA_PIPELINES = """from databricks.labs.gbx.sample import EiaPipelinesDownloader
 
 # The pipeline lines that cross the Permian Basin box, as two GeoJSON files

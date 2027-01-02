@@ -766,6 +766,259 @@ def test_a_missing_obstore_says_how_to_install_it(monkeypatch):
         )
 
 
+# --- forecast hours: lead=1 reads f01 of the run an hour before each valid hour ---------------------------------
+
+
+def _fcst(steps=18, first=1):
+    """A forecast store as the archive serves it: ``time`` steps with a ``forecast_period`` label each, and a value that
+    codes the run's hour and the step, ``100 * run hour + forecast period``, so a test sees which run and step it got.
+    """
+    import re
+
+    def open_(path, t):
+        m = re.search(r"/(\d{8})_(\d{2})z_fcst\.zarr/", path)
+        assert m, f"not a forecast store: {path}"
+        run_hour = int(m.group(2))
+        one = _hour(path, t)
+        var = path.rstrip("/").split("/")[-1]
+        fp = np.arange(first, first + steps, dtype="i8")
+        v = (100.0 * run_hour + fp)[:, None, None] * np.ones((1, NY, NX))
+        dims = ("time",) + one[var].dims
+        return xr.Dataset(
+            {var: (dims, v.astype("f4"), one[var].attrs)},
+            coords={
+                "projection_y_coordinate": one["projection_y_coordinate"],
+                "projection_x_coordinate": one["projection_x_coordinate"],
+                "forecast_period": (
+                    "time",
+                    fp,
+                    {"standard_name": "forecast_period", "units": "hours"},
+                ),
+            },
+        )
+
+    return open_
+
+
+def _spy(open_, seen):
+    def wrapped(path, t):
+        seen.append(path)
+        return open_(path, t)
+
+    return wrapped
+
+
+def test_hour_path_of_a_lead_is_the_forecast_store_of_the_run_before():
+    t = dt.datetime(2026, 1, 31, 0)
+    assert (
+        HrrrZarrDownloader.hour_path(t, lead=1)
+        == "s3://hrrrzarr/sfc/20260130/20260130_23z_fcst.zarr"
+    )
+    assert (
+        HrrrZarrDownloader.hour_path(t, lead=3)
+        == "s3://hrrrzarr/sfc/20260130/20260130_21z_fcst.zarr"
+    )
+    assert (
+        HrrrZarrDownloader.hour_path(t)
+        == "s3://hrrrzarr/sfc/20260131/20260131_00z_anl.zarr"
+    )
+
+
+def test_a_lead_reads_the_f01_of_the_run_before_each_valid_hour(tmp_path, spark):
+    seen = []
+    d = HrrrZarrDownloader(
+        variables=(("surface", "CSNOW"),), lead=1, _open=_spy(_fcst(), seen)
+    )
+    out = d.download(
+        str(tmp_path),
+        start=dt.datetime(2026, 1, 30, 23),
+        end=dt.datetime(2026, 1, 31, 1),
+        spark=spark,
+    )
+    assert {p.split("/sfc/")[1].split(".zarr")[0] for p in seen} == {
+        "20260130/20260130_22z_fcst",
+        "20260130/20260130_23z_fcst",
+        "20260131/20260131_00z_fcst",
+    }
+    assert not any("_anl.zarr" in p for p in seen)
+    cube = xr.open_zarr(out, consolidated=False)
+    assert [str(t)[:13] for t in cube.time.values] == [
+        "2026-01-30T23",
+        "2026-01-31T00",
+        "2026-01-31T01",
+    ]  # time is the valid time
+    # each hour is step f01 of the run an hour before it: 100 * run hour + 1
+    assert cube["CSNOW"].isel(y=2, x=2).values.tolist() == [2201.0, 2301.0, 1.0]
+    assert [str(t)[:13] for t in cube["forecast_reference_time"].values] == [
+        "2026-01-30T22",
+        "2026-01-30T23",
+        "2026-01-31T00",
+    ]
+    assert cube["forecast_period"].dims == ("time",)
+    assert [int(v) for v in zarr.open_group(out, mode="r")["forecast_period"][:]] == [
+        1,
+        1,
+        1,
+    ]
+    assert sorted(v for v in cube.data_vars if v != "spatial_ref") == ["CSNOW"]
+
+
+def test_a_forecast_cube_says_what_it_holds(tmp_path, spark):
+    out = HrrrZarrDownloader(
+        variables=(("surface", "CSNOW"),), lead=2, _open=_fcst()
+    ).download(
+        str(tmp_path),
+        start=dt.datetime(2026, 1, 31, 1),
+        end=dt.datetime(2026, 1, 31, 1),
+        spark=spark,
+    )
+    g = zarr.open_group(out, mode="r")
+    assert g.attrs["hrrr_lead_hours"] == 2 and g.attrs["hrrr_store"] == "fcst"
+    assert (
+        g["forecast_reference_time"].attrs["standard_name"] == "forecast_reference_time"
+    )
+    assert g["forecast_period"].attrs["standard_name"] == "forecast_period"
+    assert g["forecast_period"].attrs["units"] == "hours"
+    assert g["time"].attrs["standard_name"] == "time"
+    assert set(g["CSNOW"].attrs["coordinates"].split()) == {
+        "forecast_reference_time",
+        "forecast_period",
+    }
+    cube = xr.open_zarr(out, consolidated=False)
+    assert cube["CSNOW"].isel(y=0, x=0).values.tolist() == [2302.0]  # f02 of 23Z
+
+
+def test_the_step_is_picked_by_its_forecast_period_not_its_position(tmp_path, spark):
+    out = HrrrZarrDownloader(
+        variables=(("surface", "CSNOW"),), lead=2, _open=_fcst(first=0)
+    ).download(
+        str(tmp_path),
+        start=dt.datetime(2026, 1, 31, 5),
+        end=dt.datetime(2026, 1, 31, 5),
+        spark=spark,
+    )
+    assert xr.open_zarr(out, consolidated=False)["CSNOW"].isel(
+        y=0, x=0
+    ).values.tolist() == [302.0]
+
+
+def test_forecast_hours_append_with_their_coordinates(tmp_path, spark, monkeypatch):
+    monkeypatch.setattr(mod, "_BATCH_HOURS", 1)
+    d = HrrrZarrDownloader(variables=(("surface", "CSNOW"),), lead=1, _open=_fcst())
+    kw = dict(start=dt.datetime(2026, 1, 31, 0), spark=spark)
+    d.download(str(tmp_path), end=dt.datetime(2026, 1, 31, 1), **kw)
+    out = d.download(str(tmp_path), end=dt.datetime(2026, 1, 31, 3), **kw)
+    cube = xr.open_zarr(out, consolidated=False)
+    assert cube.sizes["time"] == 4
+    assert cube["CSNOW"].isel(y=1, x=1).values.tolist() == [2301.0, 1.0, 101.0, 201.0]
+    assert [str(t)[:13] for t in cube["forecast_reference_time"].values] == [
+        "2026-01-30T23",
+        "2026-01-31T00",
+        "2026-01-31T01",
+        "2026-01-31T02",
+    ]
+    assert [int(v) for v in zarr.open_group(out, mode="r")["forecast_period"][:]] == [
+        1
+    ] * 4
+
+
+def test_the_analysis_default_is_unchanged(tmp_path, spark):
+    seen = []
+    d = HrrrZarrDownloader(
+        variables=(("2m_above_ground", "TMP"),), _open=_spy(_hour, seen)
+    )
+    assert d.lead is None
+    out = d.download(
+        str(tmp_path),
+        start=dt.datetime(2021, 2, 13, 0),
+        end=dt.datetime(2021, 2, 13, 1),
+        spark=spark,
+    )
+    assert seen and all("_anl.zarr/" in p for p in seen)
+    g = zarr.open_group(out, mode="r")
+    assert sorted(k for k, _ in g.members()) == ["TMP", "spatial_ref", "time", "x", "y"]
+    assert "hrrr_lead_hours" not in g.attrs and "hrrr_store" not in g.attrs
+    assert "coordinates" not in g["TMP"].attrs
+    assert "standard_name" not in g["time"].attrs
+
+
+@pytest.mark.parametrize(
+    "lead, says",
+    [
+        (0, "f01.*lead=None"),
+        (19, "1 to 18"),
+        (48, "1 to 18"),
+        (-1, "1 to 18"),
+        (1.5, "whole number"),
+        (True, "whole number"),
+        ("1", "whole number"),
+    ],
+)
+def test_a_bad_lead_is_refused_with_a_fix(lead, says):
+    with pytest.raises(ValueError, match=f"lead.*{says}.*Fix:|lead.*Fix:.*{says}"):
+        HrrrZarrDownloader(lead=lead, _open=_fcst())
+
+
+def test_a_step_the_run_lacks_is_not_in_the_archive(tmp_path, spark):
+    d = HrrrZarrDownloader(
+        variables=(("surface", "CSNOW"),), lead=7, _open=_fcst(steps=6)
+    )
+    with pytest.raises(
+        ValueError,
+        match="CSNOW at 2026-01-31T01.*f07 of the 2026-01-30T18 run.*not in the archive.*Fix:",
+    ):
+        d.download(
+            str(tmp_path),
+            start=dt.datetime(2026, 1, 31, 1),
+            end=dt.datetime(2026, 1, 31, 1),
+            spark=spark,
+        )
+
+
+def test_a_cube_of_another_lead_is_refused(tmp_path, spark):
+    t = dt.datetime(2026, 1, 31, 1)
+    kw = dict(start=t, end=t, spark=spark)
+    HrrrZarrDownloader(variables=(("surface", "CSNOW"),), _open=_hour).download(
+        str(tmp_path), **kw
+    )
+    with pytest.raises(ValueError, match="analysis.*f01.*Fix:.*lead.*another name"):
+        HrrrZarrDownloader(
+            variables=(("surface", "CSNOW"),), lead=1, _open=_fcst()
+        ).download(str(tmp_path), **kw)
+    HrrrZarrDownloader(
+        variables=(("surface", "CSNOW"),), lead=1, _open=_fcst()
+    ).download(str(tmp_path), name="f01.zarr", **kw)
+    with pytest.raises(ValueError, match="f01.*f02.*Fix:"):
+        HrrrZarrDownloader(
+            variables=(("surface", "CSNOW"),), lead=2, _open=_fcst()
+        ).download(str(tmp_path), name="f01.zarr", **kw)
+    with pytest.raises(ValueError, match="f01.*analysis.*Fix:"):
+        HrrrZarrDownloader(variables=(("surface", "CSNOW"),), _open=_hour).download(
+            str(tmp_path), name="f01.zarr", **kw
+        )
+
+
+def test_zonal_stats_read_a_forecast_cube_as_any_cube(tmp_path, spark):
+    from databricks.labs.gbx.zarr import gbx_zarr_zonal_stats
+
+    out = HrrrZarrDownloader(
+        variables=(("surface", "CSNOW"),), lead=1, _open=_fcst()
+    ).download(
+        str(tmp_path),
+        start=dt.datetime(2026, 1, 31, 0),
+        end=dt.datetime(2026, 1, 31, 1),
+        spark=spark,
+    )
+    # a zone in the grid's own metres, inside the test grid
+    zone = "POLYGON((-2690000 1560000, -2670000 1560000, -2670000 1580000, -2690000 1580000, -2690000 1560000))"
+    zones = spark.createDataFrame([(1, zone)], "id INT, geom STRING")
+    rows = gbx_zarr_zonal_stats(
+        spark, zones, out, crs=HRRR_CRS, stats=("mean",)
+    ).collect()
+    assert [c for c in rows[0].asDict() if c.endswith("_mean")] == ["CSNOW_mean"]
+    assert sorted(r["CSNOW_mean"] for r in rows) == [1.0, 2301.0]
+
+
 # --- live: opt in with --with-integration -----------------------------------------------------------------------
 
 
@@ -787,3 +1040,20 @@ def test_live_one_hour_of_the_archive_opens_and_cuts(tmp_path, spark):
         and 240.0 < float(cube["TMP"].astype("f8").mean()) < 300.0
     )
     assert "Lambert" in zarr.open_group(out, mode="r")["TMP"].attrs["proj:wkt2"]
+
+
+# Lake and Porter County, Indiana: on 2026-01-31 01Z the f01 of the 00Z run shows snow along the shore.
+LAKE_PORTER = (-87.53, 41.20, -86.93, 41.77)
+
+
+@pytest.mark.integration
+def test_live_f01_holds_the_snow_the_analysis_lacks(tmp_path, spark):
+    t = dt.datetime(2026, 1, 31, 1)
+    out = HrrrZarrDownloader(variables=(("surface", "CSNOW"),), lead=1).download(
+        str(tmp_path), start=t, end=t, bbox=LAKE_PORTER, spark=spark
+    )
+    cube = xr.open_zarr(out, consolidated=False)
+    snow = cube["CSNOW"].isel(time=0).astype("f8")
+    assert float(snow.max()) == 1.0 and float(snow.mean()) > 0.3
+    assert str(cube["forecast_reference_time"].values[0])[:13] == "2026-01-31T00"
+    assert str(cube.time.values[0])[:13] == "2026-01-31T01"

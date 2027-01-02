@@ -31,6 +31,30 @@ def _fake_hour(path, t):
     )
 
 
+def _fake_run(path, t):
+    """One HRRR forecast store as the archive serves it: 18 steps labelled by forecast_period, and a value that
+    codes the run's hour and the step (100 * run hour + step), so the test sees which run and step the cube holds."""
+    import re
+
+    import xarray as xr
+
+    run_hour = int(re.search(r"_(\d{2})z_fcst\.zarr/", path).group(1))
+    var = path.rstrip("/").split("/")[-1]
+    y = 200_000.0 + 3000.0 * np.arange(150)  # the Indiana shore's part of the real grid
+    x = 700_000.0 + 3000.0 * np.arange(150)
+    fp = np.arange(1, 19, dtype="i8")
+    v = (100.0 * run_hour + fp)[:, None, None] * np.ones((1, 150, 150), "f4")
+    dims = ("time", "projection_y_coordinate", "projection_x_coordinate")
+    return xr.Dataset(
+        {var: (dims, v.astype("f4"), {"units": "1" if var == "CSNOW" else "kg m-2"})},
+        coords={
+            "projection_y_coordinate": y,
+            "projection_x_coordinate": x,
+            "forecast_period": ("time", fp, {"standard_name": "forecast_period", "units": "hours"}),
+        },
+    )
+
+
 def _pipelines(url, params):
     n = 31 if "Crude" in url else 1229
     if params.get("returnCountOnly"):
@@ -55,6 +79,18 @@ def test_the_hrrr_example_names_real_options():
         assert opt in params and f"{opt}=" in ex.HRRR_CUBE
     compile(ex.HRRR_CUBE, "hrrr", "exec")
     compile(ex.HRRR_READ, "hrrr_read", "exec")
+
+
+@pytest.mark.structure
+def test_the_hrrr_forecast_example_names_real_options():
+    from databricks.labs.gbx.sample import HrrrZarrDownloader
+
+    assert "lead" in inspect.signature(HrrrZarrDownloader).parameters and "lead=1" in ex.HRRR_FORECAST
+    params = set(inspect.signature(HrrrZarrDownloader.download).parameters)
+    for opt in ("start", "end", "bbox", "name"):
+        assert opt in params and f"{opt}=" in ex.HRRR_FORECAST
+    compile(ex.HRRR_FORECAST, "hrrr_forecast", "exec")
+    compile(ex.HRRR_FORECAST_READ, "hrrr_forecast_read", "exec")
 
 
 @pytest.mark.structure
@@ -96,6 +132,46 @@ def test_the_hrrr_example_runs(spark, tmp_path, monkeypatch):
     assert "Lambert" in ds["spatial_ref"].attrs["crs_wkt"]
     read = ex.HRRR_READ.replace("/Volumes/main/geo/energy", str(tmp_path))
     exec(read, {})
+
+
+def test_the_hrrr_forecast_example_runs(spark, tmp_path, monkeypatch, capsys):
+    import xarray as xr
+
+    import databricks.labs.gbx.sample as sample
+    from databricks.labs.gbx.sample.hrrr_zarr import HrrrZarrDownloader
+
+    opened = []
+
+    def seam(path, t):
+        opened.append(path)
+        return _fake_run(path, t)
+
+    class Offline(HrrrZarrDownloader):
+        def __init__(self, *a, **k):
+            super().__init__(*a, _open=seam, **k)
+
+    monkeypatch.setattr(sample, "HrrrZarrDownloader", Offline)
+    code = ex.HRRR_FORECAST.replace("/Volumes/main/geo/weather", str(tmp_path))
+    short = code.replace("dt.datetime(2026, 1, 30, 12)", "dt.datetime(2026, 1, 31, 0)").replace(
+        "dt.datetime(2026, 1, 31, 11)", "dt.datetime(2026, 1, 31, 2)"
+    )
+    assert short != code  # the test runs three hours, not 24
+    ns: dict = {"spark": spark}
+    exec(short, ns)
+    assert ns["snow"] == str(tmp_path / "lake_effect_f01.zarr")
+    assert opened and all("_fcst.zarr/surface/" in p for p in opened)  # never the analysis
+    ds = xr.open_zarr(ns["snow"], consolidated=False)
+    assert sorted(v for v in ds.data_vars if v != "spatial_ref") == ["APCP_1hr_acc_fcst", "CSNOW"]
+    assert [str(t)[:13] for t in ds.time.values] == ["2026-01-31T00", "2026-01-31T01", "2026-01-31T02"]
+    # each valid hour is step f01 of the run an hour before: 23Z, 00Z and 01Z
+    assert ds["CSNOW"].isel(y=0, x=0).values.tolist() == [2301.0, 1.0, 101.0]
+    capsys.readouterr()
+    read = ex.HRRR_FORECAST_READ.replace("/Volumes/main/geo/weather", str(tmp_path))
+    exec(read, {})
+    printed = capsys.readouterr().out.splitlines()
+    lines = ex.HRRR_FORECAST_READ.splitlines()
+    shown = [b[2:] for a, b in zip(lines, lines[1:]) if a.startswith("print(") and b.startswith("# ")]
+    assert printed == shown == ["2026-01-31T00 1", "('time', 'y', 'x') 1"]  # the page shows what the code prints
 
 
 def test_the_eia_example_runs(spark, tmp_path, monkeypatch):

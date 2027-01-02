@@ -1,4 +1,4 @@
-"""HrrrZarrDownloader: hourly NOAA HRRR analysis stores as one plain Zarr v3 cube on a Unity Catalog Volume.
+"""HrrrZarrDownloader: hourly NOAA HRRR analysis or forecast hours as one plain Zarr v3 cube on a Unity Catalog Volume.
 
 The public ``hrrrzarr`` archive (University of Utah, on the AWS open-data registry) keeps one Zarr v2 store per model
 run and hour, ``sfc/YYYYMMDD/YYYYMMDD_HHz_anl.zarr``. Each variable sits three groups deep
@@ -17,6 +17,12 @@ loss, and a float16 cube refuses float32 hours.
 Hours are read by a bounded thread pool, and a batch of hours is sized from the task memory budget, so a week is a few
 writes.
 
+The analysis (f00) carries no precipitation type or accumulation: CSNOW, CRAIN, CPOFP and PRATE are 0 there, and the
+accumulations are empty. ``lead`` reads a forecast hour instead, from the run store ``..._HHz_fcst.zarr``: each valid
+hour comes from the run ``lead`` hours before it, at the step whose ``forecast_period`` is ``lead``. A run store
+chunks its steps as one chunk (18 steps, 48 for the 00, 06, 12 and 18Z runs), so a forecast hour reads every step of
+each chunk the box touches: more bytes than the analysis, about the same time, since a read waits on the network.
+
 Since 0.6.2. Needs ``xarray``, ``zarr`` and ``obstore`` (the env6 wheel's ``zarr`` extra) and a Spark session
 (``gbx_zarr_write`` writes through one). ``obstore`` is imported only when the archive is opened, so the ``_open``
 test seam needs no network.
@@ -25,6 +31,7 @@ test seam needs no network.
 from __future__ import annotations
 
 import datetime as dt
+import numbers
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -54,6 +61,9 @@ DEFAULT_VARIABLES: Tuple[Tuple[str, str], ...] = (
     ("10m_above_ground", "VGRD"),
 )
 
+#: The last lead every hourly run holds (since 0.6.2). The 00, 06, 12 and 18Z runs go on to f48; the others stop here.
+MAX_LEAD = 18
+
 #: Hours in one write. ``None`` sizes a batch from the task memory budget; a number caps it (tests set 1).
 _BATCH_HOURS: Optional[int] = None
 #: A batch holds its hours twice (the per-hour arrays and the stack) and the writer copies it again: budget / this.
@@ -73,9 +83,17 @@ class HrrrZarrDownloader:
     """Stage a time range and box of the HRRR analysis as one plain Zarr v3 cube on a Volume (since 0.6.2).
 
     ``variables`` is a tuple of ``(level, variable)`` pairs, as the archive names them (``("2m_above_ground", "TMP")``).
-    The cube's variable is named by the second part, so two pairs may not share it. ``_open`` is the offline test
-    seam: ``_open(path, t)`` returns an ``xarray.Dataset`` holding the variable that ``path`` ends with, on the
-    ``projection_y_coordinate`` and ``projection_x_coordinate`` dimensions. It may be called from several threads.
+    The cube's variable is named by the second part, so two pairs may not share it.
+
+    ``lead`` is ``None`` (the analysis, the default) or a forecast hour from 1 to ``MAX_LEAD``: every variable is then
+    read from the forecast store of the run ``lead`` hours before each valid hour. One downloader reads one of the
+    two, so an analysis variable and a forecast variable go in two cubes. The forecast stores name their one-hour
+    totals ``APCP_1hr_acc_fcst``, ``ASNOW_1hr_acc_fcst`` and so on.
+
+    ``_open`` is the offline test seam: ``_open(path, t)`` returns an ``xarray.Dataset`` holding the variable that
+    ``path`` ends with, on the ``projection_y_coordinate`` and ``projection_x_coordinate`` dimensions (and, for a
+    forecast store, a step dimension labelled by a ``forecast_period`` coordinate in hours). ``t`` is the valid hour.
+    It may be called from several threads.
     """
 
     def __init__(
@@ -83,6 +101,7 @@ class HrrrZarrDownloader:
         bucket: str = BUCKET,
         *,
         variables: Sequence[Tuple[str, str]] = DEFAULT_VARIABLES,
+        lead: Optional[int] = None,
         _open: Optional[Callable] = None,
     ):
         variables = tuple((str(lev), str(var)) for lev, var in variables)
@@ -98,22 +117,44 @@ class HrrrZarrDownloader:
                 "Fix: take it from one level."
             )
         self.bucket, self.variables, self._open = bucket, variables, _open
+        self.lead = _check_lead(lead)
 
     @staticmethod
-    def hour_path(t: dt.datetime, bucket: str = BUCKET) -> str:
-        """The analysis store of the hour ``t`` (UTC; since 0.6.2), for example ``s3://hrrrzarr/sfc/20210213/20210213_06z_anl.zarr``."""
-        return f"s3://{bucket}/sfc/{t:%Y%m%d}/{t:%Y%m%d}_{t:%H}z_anl.zarr"
+    def hour_path(
+        t: dt.datetime, bucket: str = BUCKET, *, lead: Optional[int] = None
+    ) -> str:
+        """The store of the valid hour ``t`` (UTC; since 0.6.2).
+
+        With no ``lead``, the analysis store, for example ``s3://hrrrzarr/sfc/20210213/20210213_06z_anl.zarr``. With a
+        ``lead``, the forecast store of the run ``lead`` hours before ``t``: ``t`` = 2026-01-31 00Z and ``lead=1`` give
+        ``s3://hrrrzarr/sfc/20260130/20260130_23z_fcst.zarr``.
+        """
+        lead = _check_lead(lead)
+        if lead is None:
+            return f"s3://{bucket}/sfc/{t:%Y%m%d}/{t:%Y%m%d}_{t:%H}z_anl.zarr"
+        run = t - dt.timedelta(hours=lead)
+        return f"s3://{bucket}/sfc/{run:%Y%m%d}/{run:%Y%m%d}_{run:%H}z_fcst.zarr"
 
     # -- reading the archive -------------------------------------------------------------------------------------
 
     def _dataset(self, level: str, var: str, t: dt.datetime):
-        """The array of ``var`` in the hour ``t``, lazy, with its projection coordinates."""
-        path = f"{self.hour_path(t, self.bucket)}/{level}/{var}"
+        """The array of ``var`` at the valid hour ``t``, lazy, with its projection coordinates.
+
+        With a lead, the forecast store's step whose ``forecast_period`` is the lead (by label, not position).
+        """
+        path = f"{self.hour_path(t, self.bucket, lead=self.lead)}/{level}/{var}"
         try:
-            return self._open(path, t) if self._open is not None else _open_s3(path)
+            ds = self._open(path, t) if self._open is not None else _open_s3(path)
+            if self.lead is not None:
+                ds = _step(ds, self.lead)
+            return ds
         except (FileNotFoundError, KeyError) as exc:
+            where = f"{var} at {t:%Y-%m-%dT%H} (UTC)"
+            if self.lead is not None:
+                run = t - dt.timedelta(hours=self.lead)
+                where += f", f{self.lead:02d} of the {run:%Y-%m-%dT%H} run,"
             raise ValueError(
-                f"{var} at {t:%Y-%m-%dT%H} (UTC) is not in the archive ({type(exc).__name__}). "
+                f"{where} is not in the archive ({type(exc).__name__}). "
                 "Fix: pick hours the archive holds and rerun; the hours already written stay, and a rerun "
                 "starts after them."
             ) from exc
@@ -149,12 +190,15 @@ class HrrrZarrDownloader:
         """Write ``<out_dir>/<name>`` (a plain Zarr v3 cube) and return its path (since 0.6.2).
 
         ``start`` and ``end`` are whole UTC hours (a ``datetime``; one with a zone is converted to UTC), inclusive at
-        both ends. ``bbox`` is ``(west, south, east, north)`` in degrees; ``None`` takes the whole HRRR grid
+        both ends. They are valid times, with or without a ``lead``: with ``lead=1``, ``start=end=H`` is the f01 of the
+        run at H-1. ``bbox`` is ``(west, south, east, north)`` in degrees; ``None`` takes the whole HRRR grid
         (1059 x 1799 cells). The cube holds every source cell whose 3 km footprint touches the rectangle of grid
         coordinates around the box (the box is curved on the Lambert grid, so the rectangle reaches a little past it).
 
-        The cube is north-up (``y`` falls). A cube of the same name that this helper wrote, for the same box and
-        variables, is reused: the hours it holds are not read again and the new hours are appended after its last.
+        The cube is north-up (``y`` falls). With a ``lead``, ``time`` is the valid time, and ``forecast_reference_time``
+        (the run) and ``forecast_period`` (the lead, in hours) are CF coordinates along it. A cube of the same name that
+        this helper wrote, for the same box, variables and lead, is reused: the hours it holds are not read again and
+        the new hours are appended after its last.
         Hours before its first are refused, and so are float32 hours for a float16 cube. Any other folder of that
         name is refused and left alone. One writer per name at a time.
         """
@@ -286,6 +330,12 @@ class HrrrZarrDownloader:
                     f"{out} exists and is not a cube of HrrrZarrDownloader. "
                     "Fix: pass another name, or remove it yourself."
                 )
+            held_lead = cube.attrs.get("hrrr_lead_hours")
+            if held_lead != self.lead:
+                raise ValueError(
+                    f"{out} holds {_hours_of(held_lead)}, and this call asks for {_hours_of(self.lead)}. "
+                    "Fix: pass the same lead, or another name."
+                )
             if have != wanted:
                 raise ValueError(
                     f"{out} holds the variables {', '.join(have)}, and this call asks for {', '.join(wanted)}. "
@@ -413,16 +463,23 @@ class HrrrZarrDownloader:
         """One ``xarray.Dataset`` of ``time, y, x`` for the hours in ``batch``."""
         import xarray as xr
 
+        forecast = self.lead is not None
+        extra = (
+            {"coordinates": "forecast_reference_time forecast_period"}
+            if forecast
+            else {}
+        )
         data = {
             var: (
                 ("time", "y", "x"),
                 stacks[var],
-                {**_keep(attrs[var]), "grid_mapping": "spatial_ref"},
+                {**_keep(attrs[var]), "grid_mapping": "spatial_ref", **extra},
             )
             for _, var in self.variables
         }
+        valid = {"standard_name": "time", "long_name": "valid time"} if forecast else {}
         coords = {
-            "time": ("time", np.array([np.datetime64(t, "ns") for t in batch])),
+            "time": ("time", np.array([np.datetime64(t, "ns") for t in batch]), valid),
             "y": (
                 "y",
                 grid[0],
@@ -436,13 +493,31 @@ class HrrrZarrDownloader:
         }
         if with_ref:
             coords["spatial_ref"] = ((), np.int32(0), _grid_mapping())
+        if forecast:
+            lead = dt.timedelta(hours=self.lead)
+            coords["forecast_reference_time"] = (
+                "time",
+                np.array([np.datetime64(t - lead, "ns") for t in batch]),
+                {"standard_name": "forecast_reference_time", "long_name": "model run"},
+            )
+            # whole hours, as the archive stores them (the writer takes numbers, not time differences)
+            coords["forecast_period"] = (
+                "time",
+                np.full(len(batch), self.lead, dtype="int64"),
+                {"standard_name": "forecast_period", "units": "hours"},
+            )
         ds = xr.Dataset(data, coords=coords)
+        if forecast:
+            ds.attrs = {"hrrr_lead_hours": int(self.lead), "hrrr_store": "fcst"}
         # Hours, whole: a one-hour first batch would otherwise be stored in days, and no later hour would fit
-        ds["time"].encoding = {
+        hours = {
             "units": f"hours since {batch[0]:%Y-%m-%d %H:%M:%S}",
             "calendar": "proleptic_gregorian",
             "dtype": "int64",
         }
+        ds["time"].encoding = dict(hours)
+        if forecast:
+            ds["forecast_reference_time"].encoding = dict(hours)
         return ds
 
     def _add_grid_mapping(self, out: str, grid) -> None:
@@ -528,6 +603,54 @@ def _grid_mapping() -> dict:
         "crs_wkt": wkt,
         "spatial_ref": wkt,
     }
+
+
+def _check_lead(lead) -> Optional[int]:
+    """``lead`` as an ``int`` from 1 to ``MAX_LEAD``, or ``None`` (the analysis)."""
+    if lead is None:
+        return None
+    if isinstance(lead, bool) or not isinstance(lead, numbers.Integral):
+        raise ValueError(
+            f"lead {lead!r} is not a whole number of hours. "
+            f"Fix: pass an int from 1 to {MAX_LEAD}, or None for the analysis."
+        )
+    lead = int(lead)
+    if lead == 0:
+        raise ValueError(
+            "lead 0 asks for the analysis hour, and the forecast stores start at f01. "
+            f"Fix: for f01 to f{MAX_LEAD} pass a lead from 1 to {MAX_LEAD}; for the analysis pass lead=None."
+        )
+    if lead < 0:
+        raise ValueError(
+            f"lead {lead} is before the run. Fix: pass a lead from 1 to {MAX_LEAD}."
+        )
+    if lead > MAX_LEAD:
+        raise ValueError(
+            f"lead {lead} is past f{MAX_LEAD}, the last forecast hour every hourly run holds (only the 00, 06, 12 "
+            f"and 18Z runs go on to f48). Fix: pass a lead from 1 to {MAX_LEAD}."
+        )
+    return lead
+
+
+def _hours_of(lead: Optional[int]) -> str:
+    """How a message names what a cube holds: ``analysis hours`` or ``f01 hours (lead=1)``."""
+    return (
+        "analysis hours"
+        if lead is None
+        else f"f{int(lead):02d} hours (lead={int(lead)})"
+    )
+
+
+def _step(ds, lead: int):
+    """The step of a forecast store whose ``forecast_period`` is ``lead``; a ``KeyError`` when there is none.
+
+    RUST-REVISIT: NO CANDIDATE (no rows touched: one label compare a variable-hour; the read is network and C decode).
+    """
+    fp = ds["forecast_period"]  # a KeyError when the store has no step labels
+    hit = np.flatnonzero(np.asarray(fp.values).astype("int64") == lead)
+    if not hit.size:
+        raise KeyError(f"forecast_period {lead}")
+    return ds.isel({fp.dims[0]: int(hit[0])})
 
 
 def _whole_hour(t, label: str) -> dt.datetime:
@@ -635,7 +758,10 @@ def _window_of(bbox):
 
 
 def _open_s3(path: str):
-    """One array of the archive, lazy, with its projection coordinates: ``path`` is ``s3://bucket/<hour>/<lev>/<var>``."""
+    """One array of the archive, lazy, with its projection coordinates: ``path`` is ``s3://bucket/<hour>/<lev>/<var>``.
+
+    A forecast store's steps get their ``forecast_period`` labels (hours), which sit beside the projection coordinates.
+    """
     try:
         from obstore.store import S3Store
     except ImportError as exc:
@@ -659,9 +785,14 @@ def _open_s3(path: str):
             store(prefix), mode="r", zarr_format=2
         )  # the coordinates sit here
         y, x = group[_SRC_Y][:], group[_SRC_X][:]
+        # an analysis store holds a scalar forecast_period, a forecast store one label a step
+        fp = group["forecast_period"][...] if "forecast_period" in group else None
     except zarr.errors.GroupNotFoundError as exc:
         raise FileNotFoundError(path) from exc
     ds = xr.open_zarr(
         store(f"{prefix}/{level}"), consolidated=False, zarr_format=2, chunks=None
     )
-    return ds.assign_coords({_SRC_Y: y, _SRC_X: x})
+    ds = ds.assign_coords({_SRC_Y: y, _SRC_X: x})
+    if fp is not None and np.ndim(fp) == 1 and var in ds and ds[var].ndim == 3:
+        ds = ds.assign_coords(forecast_period=(ds[var].dims[0], np.asarray(fp)))
+    return ds

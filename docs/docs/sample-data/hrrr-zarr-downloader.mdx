@@ -8,7 +8,7 @@ import energyEx from '!!raw-loader!../../tests/python/sample_data/energy_downloa
 
 ## HRRR Downloader
 
-`HrrrZarrDownloader` stages a time range and area of the **NOAA HRRR** analysis as one Zarr cube on a Unity Catalog Volume. HRRR is NOAA's hourly, 3 km weather model over the contiguous United States. The source is the public `hrrrzarr` archive on AWS, run by the University of Utah.
+`HrrrZarrDownloader` stages a time range and area of the **NOAA HRRR** analysis, or of one forecast hour, as one Zarr cube on a Volume. HRRR is NOAA's hourly, 3 km weather model over the contiguous United States. The source is the public `hrrrzarr` archive on AWS, run by the University of Utah.
 
 `HrrrZarrDownloader` is new in GeoBrix 0.6.2.
 
@@ -37,12 +37,35 @@ Read the cube with [`zarr_gbx`](../readers/zarr), or with any Zarr reader.
 
 ---
 
+## Forecast hours
+
+The analysis holds no precipitation type and no precipitation total. `CSNOW`, `CRAIN`, `CPOFP` and `PRATE` are 0 there, and `APCP_acc_fcst` is empty. Pass `lead` to read a forecast hour instead. With `lead=1`, each hour comes from the run one hour earlier, at forecast hour 1 (f01).
+
+<CodeFromTest code={energyEx} language="python" functionName="HRRR_FORECAST"
+  source="docs/tests/python/sample_data/energy_downloaders.py"
+  testFile="docs/tests/python/sample_data/test_energy_downloaders.py" />
+
+`start` and `end` are valid times, with or without `lead`. To get the f01 valid at hour H, pass `start=H` and `end=H`. The cube's `time` is the valid time. Two more coordinates run along it: `forecast_reference_time` (the run) and `forecast_period` (the lead, in hours).
+
+<CodeFromTest code={energyEx} language="python" functionName="HRRR_FORECAST_READ"
+  source="docs/tests/python/sample_data/energy_downloaders.py"
+  testFile="docs/tests/python/sample_data/test_energy_downloaders.py" />
+
+Over that box at 2026-01-31 01Z, the f01 flags snow in 65% of the cells. The analysis flags none.
+
+- `lead` is 1 to 18. Every hourly run reaches f18. Only the 00, 06, 12 and 18Z runs go on to f48, so a longer lead is refused.
+- One cube holds one lead. For analysis variables next to forecast variables, write two cubes with two names. At f01 the forecast store also holds `TMP`, `UGRD`, `VGRD`, `GUST`, `SNOD` and `VIS`, so one f01 cube can carry them all.
+- Some variables exist only in the forecast stores. They include the 1-hour totals, such as `APCP_1hr_acc_fcst` (precipitation in kg/m², which equals mm) and `ASNOW_1hr_acc_fcst`. They also include hourly maxima such as `WIND_1hr_max_fcst`.
+- A forecast hour costs more bytes than an analysis hour, but about the same time. A run store keeps all its steps in one chunk, so a read fetches every step of each chunk the box touches. Over a county-sized box, a read fetches 18 to 48 times the bytes of the analysis. It takes 10 to 35% more time, because each read waits on the network.
+
+---
+
 ## API Reference
 
 ```python
 from databricks.labs.gbx.sample import HrrrZarrDownloader, HRRR_CRS
 
-HrrrZarrDownloader(bucket="hrrrzarr", *, variables=DEFAULT_VARIABLES).download(
+HrrrZarrDownloader(bucket="hrrrzarr", *, variables=DEFAULT_VARIABLES, lead=None).download(
     out_dir, *, start, end, bbox=None, name="hrrr_cube.zarr", spark=None
 ) -> str
 ```
@@ -50,28 +73,30 @@ HrrrZarrDownloader(bucket="hrrrzarr", *, variables=DEFAULT_VARIABLES).download(
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `variables` | `tuple` of `(level, variable)` | The arrays to take, as the archive names them. Default: 2 m temperature `TMP`, and the 10 m wind components `UGRD` and `VGRD`. Each cube variable takes the second name, so two pairs may not share it. |
+| `lead` | `int` or `None` | `None` (default) reads the analysis. A forecast hour from 1 to 18 reads that step of the run `lead` hours before each valid hour. `0`, a number past 18, or a value that is not a whole number raises with a `Fix:`. |
 | `out_dir` | `str` | The Volume folder that receives the cube. |
-| `start`, `end` | `datetime` | Whole UTC hours, both ends inclusive. A `datetime` with a zone is converted to UTC. `end` before `start` raises with a `Fix:`. |
+| `start`, `end` | `datetime` | Whole UTC valid hours, both ends inclusive. A `datetime` with a zone is converted to UTC. `end` before `start` raises with a `Fix:`. |
 | `bbox` | `tuple` or `None` | `(west, south, east, north)` in degrees. `None` takes the whole grid, 1059 by 1799 cells. A box with no cell on the grid raises with a `Fix:`. |
 | `name` | `str` | The cube folder name. Default `hrrr_cube.zarr`. |
 | `spark` | `SparkSession` or `None` | Default: the active session. Without one the call raises before it reads anything. |
 
 Returns the path `<out_dir>/<name>`.
 
-`HrrrZarrDownloader.hour_path(t)` gives the source store of an hour, such as `s3://hrrrzarr/sfc/20210213/20210213_06z_anl.zarr`. `HRRR_CRS` is the grid's Lambert conformal CRS as PROJ text.
+`HrrrZarrDownloader.hour_path(t)` gives the source store of an hour, such as `s3://hrrrzarr/sfc/20210213/20210213_06z_anl.zarr`. `hour_path(t, lead=1)` gives the forecast store of the run an hour before `t`, such as `s3://hrrrzarr/sfc/20210213/20210213_05z_fcst.zarr`. `HRRR_CRS` is the grid's Lambert conformal CRS as PROJ text.
 
 ---
 
 ## How It Works
 
 - The cube holds each variable as `time, y, x`. The `y` and `x` labels are the grid's own projection coordinates in metres.
+- With a `lead`, the helper picks the step whose `forecast_period` equals the lead. Each variable's CF `coordinates` attribute names `forecast_reference_time` and `forecast_period`, so readers and `gbx_zarr_zonal_stats` treat them as coordinates. The root attribute `hrrr_lead_hours` holds the lead.
 - The cube is north-up: `y` falls from north to south, and the GeoZarr transform says so, so viewers and QGIS draw it upright. The archive lists `y` from south to north, and the helper flips it. A cube from an earlier version keeps its own order, and appends follow it.
 - The CRS is the HRRR Lambert conformal projection on a sphere of radius 6371229 m. The cube carries it in a CF `spatial_ref` variable, and each array's `grid_mapping` names it. GeoZarr `proj:` and `spatial:` attributes are written too.
 - The box is in longitude and latitude. The helper projects its edges to the grid and takes the rectangle around them. It keeps every cell whose 3 km footprint touches that rectangle, so the cube reaches a little past the box.
 - The helper reads the hours on a pool of 8 threads, because each read waits on the network. It writes a batch of hours at a time, sized from the task memory budget. A week over a county-sized box is one write.
 - The first batch creates the cube, with its `spatial_ref` and CRS attributes. Later batches append. The helper prints a progress line for each 24 hours read.
 - A rerun reads no hour that the cube holds. Ask for a longer range and it appends the new hours after the last one. Hours before the cube's first hour are refused.
-- A cube is reused only for the same box and variables. A different box or variable set raises with a `Fix:`. Any other folder of that name is refused and left alone.
+- A cube is reused only for the same box, variables and lead. A different box, variable set or lead raises with a `Fix:`. Any other folder of that name is refused and left alone.
 - An hour the archive lacks stops the run with the hour named. The hours already written stay, and a rerun starts after them.
 - The archive stores float16 until 2024-06-01 and float32 after. A range that spans the change is stored as float32, which loses nothing, and the helper prints one line to say so. It reads the type at each end of the range. It takes the end's type from the last hour the archive holds. So a gap at the end does not stop the run before it writes.
 - A float16 cube refuses float32 hours, with a `Fix:`. A cube cannot change type in place, so pass another name.

@@ -181,7 +181,7 @@ Each notebook says what it needs from the one before. `config_nb` holds the shar
 
 - **What it does.** Three shocks edit a copy of the inputs of the simulation, and the engine of Part 9 runs the day again on it.
 - **The shocks.** The bridge is the National Bridge Inventory structure with the highest traffic on the Borman Expressway or over the Calumet River. It closes all day. The storm is HRRR's snow and low visibility on the simulated day. It slows the roads they cover by the Federal Highway Administration's published ranges. The burst multiplies the truck trips on the I-80/94 corridor. It is a scenario.
-- **The comparison.** Each shock runs against the same arm with no shock, on the same seed. The plain day runs on at least three seeds, and an effect counts only beyond their spread. The truck side stays a range constrained by TPIMS.
+- **The comparison.** Each shock runs against the same arm with no shock, on the same seed. The plain day runs on at least three seeds. An effect just beyond their spread is a lead for more replicates, not a finding; only one many times the spread is clear. The truck side stays a range constrained by TPIMS.
 - **The size.** `SHOCK_ARMS`, `SHOCK_REPS` and `BURST_FACTOR` in `config_nb` set the grid. The default runs two arms with one replicate of each shock; `SHOCK_SIZE = "full"` runs every arm with `SIM_REPS`.
 - **Tables.** It adds its rows to the six `sim_*` tables of Part 9, so run Part 9 first. It writes `shock_edges` and `tt_cell_site_shock` too.
 - **The claims.** The notebook's RESULT cell states each claim once, with its figures, and its last section says how to read them. This page does not restate them.

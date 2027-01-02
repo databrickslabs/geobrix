@@ -35,6 +35,10 @@ go wrong with that, and this module answers both for ``gbx_zarr_pyramid(mode="ap
   coordinate array of the pyramid's own layout; a journal that does not is refused whole (``ZarrError``) and nothing
   is written or removed.
 
+While a journal is not committed, GeoBrix's reader takes its documents over the files (``pending_documents``), so a
+read during an append, or after a killed one and before the next append restores, sees the pyramid as it was, not a
+longer one whose new steps read as fill.
+
 The journal is restored documents first (the root's last), then the coordinate chunks, then it is removed; every step
 is a whole-file replacement and can be done again, so a restore that is itself killed is redone by the next append.
 Objects the stopped append wrote past the pyramid's shape stay (nothing reads them: the shape says where the
@@ -66,6 +70,7 @@ __all__ = [
     "acquire",
     "clear",
     "commit",
+    "pending_documents",
     "recover",
     "restore",
     "rollback",
@@ -300,23 +305,28 @@ def save(root: str, documents, coordinate_dirs, write_id: str) -> None:
     _atomic_write(os.path.join(root, JOURNAL), [json.dumps(doc).encode()], write_id)
 
 
-def _refuse(root: str, why: str) -> ZarrError:
+def _refuse(root: str, why: str, read: bool = False) -> ZarrError:
     path = os.path.join(root, JOURNAL)
+    done = (
+        "so the pyramid was not read: it is not known what it held before the append that left the journal"
+        if read
+        else "so nothing was restored from it"
+    )
     return ZarrError(
-        f"the append journal {path} cannot be trusted ({why}), so nothing was restored from it",
+        f"the append journal {path} cannot be trusted ({why}), {done}",
         fix=f"inspect {path}; restore the pyramid from a copy, or remove {path} once you have checked that the "
         "pyramid's documents and coordinates are consistent",
     )
 
 
-def _load(root: str):
+def _load(root: str, read: bool = False):
     try:
         with open(os.path.join(root, JOURNAL)) as f:
             return json.load(f)
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as e:
-        raise _refuse(root, f"it cannot be read: {e}") from e
+        raise _refuse(root, f"it cannot be read: {e}", read) from e
 
 
 def _journal_id(root: str) -> str | None:
@@ -330,7 +340,7 @@ def _journal_id(root: str) -> str | None:
     return doc.get("write_id") if isinstance(doc, dict) else None
 
 
-def _layout(root: str):
+def _layout(root: str, read: bool = False):
     """``(documents, coordinate dirs)`` the pyramid at ``root`` has by its own root document: the paths (relative, with
     ``/``) a journal may name. The root's ``multiscales`` layout gives the levels, ``gbx:cube`` the variables and the
     non-spatial dimensions; each level holds an array of each variable and a coordinate of each dimension, ``y``, ``x``
@@ -346,7 +356,7 @@ def _layout(root: str):
         coords = [str(d["name"]) for d in cube.get("dimensions") or []]
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise _refuse(
-            root, f"the pyramid's root document does not give a layout: {e!r}"
+            root, f"the pyramid's root document does not give a layout: {e!r}", read
         ) from e
     coords = [*coords, "y", "x", _GRID_MAPPING]
     docs = {"zarr.json", *(f"{lv}/zarr.json" for lv in levels)}
@@ -371,7 +381,7 @@ def _inside(root: str, rel) -> bool:
     return target == real_root or target.startswith(real_root + os.sep)
 
 
-def _checked(root: str, doc) -> tuple[str, dict, list, list]:
+def _checked(root: str, doc, read: bool = False) -> tuple[str, dict, list, list]:
     """``(write_id, files, documents, coordinate dirs)`` of a journal, every one checked before anything is done: the
     write id is a 32-hex id, every path is relative and resolves inside the pyramid, the documents are ones the pyramid's
     own layout has, the coordinate dirs are its coordinate arrays, and every other file lies in one of those.
@@ -379,34 +389,36 @@ def _checked(root: str, doc) -> tuple[str, dict, list, list]:
     from databricks.labs.gbx.zarr._manifest import _WRITE_ID_RE
 
     if not isinstance(doc, dict):
-        raise _refuse(root, "it is not a journal")
+        raise _refuse(root, "it is not a journal", read)
     write_id, raw = doc.get("write_id"), doc.get("files")
     documents, dirs = doc.get("documents"), doc.get("coordinate_dirs")
     if not isinstance(write_id, str) or not _WRITE_ID_RE.fullmatch(write_id):
-        raise _refuse(root, "its write id is not 32 hex digits")
+        raise _refuse(root, "its write id is not 32 hex digits", read)
     if (
         not isinstance(raw, dict)
         or not isinstance(documents, list)
         or not isinstance(dirs, list)
     ):
-        raise _refuse(root, "it lacks files, documents or coordinate_dirs")
-    allowed_docs, allowed_dirs = _layout(root)
+        raise _refuse(root, "it lacks files, documents or coordinate_dirs", read)
+    allowed_docs, allowed_dirs = _layout(root, read)
     for rel in [*raw, *documents, *dirs]:
         if not _inside(root, rel):
-            raise _refuse(root, f"{rel!r} is not a path inside the pyramid")
+            raise _refuse(root, f"{rel!r} is not a path inside the pyramid", read)
     if not set(documents) <= allowed_docs:
-        raise _refuse(root, f"{sorted(set(documents) - allowed_docs)[0]!r} is not a document of the pyramid's layout")  # fmt: skip
+        raise _refuse(root, f"{sorted(set(documents) - allowed_docs)[0]!r} is not a document of the pyramid's layout", read)  # fmt: skip
     if not set(dirs) <= allowed_dirs:
-        raise _refuse(root, f"{sorted(set(dirs) - allowed_dirs)[0]!r} is not a coordinate array of the pyramid's layout")  # fmt: skip
+        raise _refuse(root, f"{sorted(set(dirs) - allowed_dirs)[0]!r} is not a coordinate array of the pyramid's layout", read)  # fmt: skip
     if not set(documents) <= set(raw):
-        raise _refuse(root, "a document it lists has no saved content")
+        raise _refuse(root, "a document it lists has no saved content", read)
     for rel in set(raw) - set(documents):
         if not any(rel.startswith(d + "/") for d in dirs):
-            raise _refuse(root, f"{rel!r} is outside the coordinate arrays it lists")
+            raise _refuse(
+                root, f"{rel!r} is outside the coordinate arrays it lists", read
+            )
     try:
         files = {k: base64.b64decode(v, validate=True) for k, v in raw.items()}
     except (ValueError, TypeError) as e:
-        raise _refuse(root, f"a saved file is not base64: {e}") from e
+        raise _refuse(root, f"a saved file is not base64: {e}", read) from e
     return write_id, files, list(documents), list(dirs)
 
 
@@ -416,6 +428,24 @@ def restore(root: str) -> bool:
     the pyramid's own layout is refused with a ``ZarrError`` and nothing is touched."""
     doc = _load(root)
     return False if doc is None else _apply(root, doc)
+
+
+def pending_documents(root: str) -> dict[str, bytes]:
+    """The documents of the pyramid at ``root`` as they were before an append that has not finished, by path relative
+    to ``root``: those of an uncommitted journal (since 0.6.2). ``{}`` when there is no journal, or when the commit mark
+    names it (the append finished: its root document is down, and the pyramid is the longer one).
+
+    A reader takes these over the files. An append writes the longer array documents before its levels and the
+    root's last, so until it finishes, or after a driver that was killed part way, the files describe a pyramid
+    longer than its data, whose new steps read as fill; the journal holds the pyramid as it was, whole. The chunks
+    it has rewritten hold the older cells in the same places, so the old documents read the old data. A journal that
+    cannot be trusted (``_checked``) raises ``ZarrError``: it is not known what the pyramid held before that append.
+    """
+    doc = _load(root, read=True)
+    if doc is None or _committed(root, doc):
+        return {}
+    _, files, documents, _ = _checked(root, doc, read=True)
+    return {rel: files[rel] for rel in documents}
 
 
 def _apply(root: str, doc) -> bool:

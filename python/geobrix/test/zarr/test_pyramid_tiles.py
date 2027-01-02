@@ -87,9 +87,20 @@ def test_a_pyramid_with_an_append_claim_reads_unchanged(spark_delta, pyramid):
         .select("z", "x", "y")
         .collect()
     )
+    import uuid
+
+    from databricks.labs.gbx.zarr import _append_guard as G
+
     os.makedirs(f"{pyramid}/.gbx-append/_delta_log")
     open(f"{pyramid}/.gbx-append/_delta_log/00000000000000000000.json", "w").write("{}")
-    open(f"{pyramid}/.gbx-append.journal", "w").write("{}")
+    # a journal as an append saves it, of the documents the pyramid has now: a reader takes them, the same ones
+    docs, dirs = G._layout(pyramid)
+    G.save(
+        pyramid,
+        sorted(d for d in docs if os.path.isfile(f"{pyramid}/{d}")),
+        sorted(d for d in dirs if os.path.isdir(f"{pyramid}/{d}")),
+        uuid.uuid4().hex,
+    )
     after = (
         gbx_zarr_read(spark_delta, pyramid, level=3, output="tiles")
         .select("z", "x", "y")

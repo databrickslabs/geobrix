@@ -3131,8 +3131,10 @@ def _append_held(
     # The restore point comes first. What a reader sees while the append runs: the root's documents (the consolidated
     # metadata of every array) are the old ones until the very last write, so a reader of them sees the pyramid as it
     # was, whole, through every other write: the time coordinate's chunks are written first and hold the old steps in
-    # the same places, and a shard it rewrites is replaced whole with the older cells in it. A reader that opens the
-    # arrays one by one sees, once their documents are written, the longer extent, whose new steps read as fill until
+    # the same places, and a shard it rewrites is replaced whole with the older cells in it. GeoBrix's reader takes
+    # the journal's documents while it is not committed (``_append_guard.pending_documents``), so it reads the pyramid
+    # as it was too, also after a kill. Another reader that opens the arrays one by one sees, once their documents are
+    # written, the longer extent, whose new steps read as fill until
     # their objects land (a finer level before a coarser one).
     guard.save(root, documents, list(growing), write_id)
     try:
@@ -3289,8 +3291,11 @@ def gbx_zarr_pyramid(
       saves the pyramid's documents and time coordinate in ``.gbx-append.journal``; an append that fails puts them
       back, and one that finds a journal (the driver was killed, and its lease is removed as the refusal says) puts
       them back first. A reader of the root's consolidated metadata sees the pyramid as it was until the last write,
-      the root's; one that opens the arrays one by one sees, from the second write on, the longer extent, whose new
-      steps read as fill until their objects are down.
+      the root's. GeoBrix's own reads (``gbx_zarr_read``, ``zarr_gbx``, the sample and zonal functions) take the
+      journal's documents while it is not committed (since 0.6.2), so they too see the pyramid as it was, during an
+      append and after a killed one, until the next append has restored it. Another reader that opens the arrays one
+      by one (xarray with ``consolidated=False``, GDAL) sees, from the second write on, the longer extent, whose new
+      steps read as fill until their objects are down, and after a killed append until the next one.
     - ``variables``: the variables to build, all on one grid (default: every gridded variable).
     - ``sel``, ``time``, ``retain``: pick cells of the non-spatial dimensions by label, the time steps through the
       time rules of the tile series (``time``), and the latest steps to keep (``retain``, since 0.6.2: the window

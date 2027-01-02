@@ -856,6 +856,93 @@ def test_the_restore_point_is_the_pyramid_before_a_killed_retry_too(
     _assert_is(out, point)
 
 
+def _gbx_view(spark, out):
+    """What GeoBrix's reader makes of the pyramid at ``out``: the steps of each level's ``v_average`` by its documents,
+    and the finest level read as a table, sorted."""
+    from databricks.labs.gbx.zarr import _read, gbx_zarr_read
+
+    src = _read._open_source(None, out, "path", None, None)
+    steps = {p: a.shape[0] for p, a in src.arrays.items() if p.endswith("/v_average")}
+    df = gbx_zarr_read(spark, out, level=0, output="table", variables=["v_average"])
+    rows = sorted(tuple(r) for r in df.select("time", "y", "x", "v_average").collect())
+    return steps, rows
+
+
+@pytest.mark.parametrize("when", ["before the levels", "after the levels"])
+def test_a_killed_append_reads_as_the_pyramid_before_it(
+    spark_delta, tmp_path, monkeypatch, when
+):
+    """Killed after the longer array documents are down and before the root is: GeoBrix's reader takes the documents
+    the journal saved, the pyramid before the append, not a longer one whose new steps are fill. Once the next append
+    has restored and appended, it reads the longer one."""
+    import os
+
+    from databricks.labs.gbx.zarr import _append_guard as G
+    from databricks.labs.gbx.zarr import _pyramid as P
+
+    src, out, kw = _grow(spark_delta, tmp_path)
+    before = _gbx_view(spark_delta, out)
+    assert set(before[0].values()) == {3}
+    H.extend_plain_hours(src, 2, clouds=True)
+    real = P._run_levels
+
+    def dies(*a, **k):
+        if when == "after the levels":
+            real(*a, **k)
+        raise RuntimeError("the driver is gone")
+
+    with monkeypatch.context() as m:
+        _hold_back(m)
+        m.setattr(P, "_run_levels", dies)
+        with pytest.raises(RuntimeError, match="the driver is gone"):
+            gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
+    assert os.path.exists(f"{out}/{G.JOURNAL}")
+    assert (
+        zarr.open_array(f"{out}/0/v_average", mode="r").shape[0] == 5
+    )  # the file on disk is the longer one
+    steps, rows = _gbx_view(spark_delta, out)
+    assert steps == before[0] and len(rows) == len(before[1])
+    assert sorted({r[0] for r in rows}) == sorted({r[0] for r in before[1]})
+    np.testing.assert_array_equal(
+        np.array([r[3] for r in rows]), np.array([r[3] for r in before[1]])
+    )
+    shutil.rmtree(f"{out}/{G.LEDGER}")
+    assert gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")["steps_written"] == 2  # fmt: skip
+    steps, rows = _gbx_view(spark_delta, out)
+    assert set(steps.values()) == {5} and len(rows) == len(before[1]) * 5 // 3
+
+
+def test_a_committed_journal_reads_as_the_longer_pyramid(
+    spark_delta, tmp_path, monkeypatch
+):
+    """Killed after the root is written and before the journal is removed: the append is whole, and GeoBrix reads the
+    longer pyramid, not the journal's."""
+    from databricks.labs.gbx.zarr import _append_guard as G
+
+    src, out, kw = _grow(spark_delta, tmp_path)
+    H.extend_plain_hours(src, 2, clouds=True)
+    with monkeypatch.context() as m:
+        m.setattr(G, "clear", lambda root, write_id=None: True)
+        gbx_zarr_pyramid(spark_delta, str(src), out, mode="append")
+    assert __import__("os").path.exists(f"{out}/{G.JOURNAL}")
+    steps, _ = _gbx_view(spark_delta, out)
+    assert set(steps.values()) == {5}
+
+
+def test_a_journal_that_cannot_be_trusted_is_refused_by_the_reader(
+    spark_delta, tmp_path
+):
+    from databricks.labs.gbx.zarr import _read
+    from databricks.labs.gbx.zarr._append_guard import JOURNAL
+    from databricks.labs.gbx.zarr.errors import ZarrError
+
+    _, out, _ = _grow(spark_delta, tmp_path)
+    with open(f"{out}/{JOURNAL}", "w") as f:
+        json.dump({"write_id": "0" * 32, "files": {"../x": ""}, "documents": [], "coordinate_dirs": []}, f)  # fmt: skip
+    with pytest.raises(ZarrError, match=r"append journal .*cannot be trusted.*Fix:"):
+        _read._open_source(None, out, "path", None, None)
+
+
 def test_two_appends_at_once_the_second_sees_the_lease(spark_delta, tmp_path):
     """While one append runs, another is refused with the lease file's name; when the first is done, the lease is gone
     and the other may go."""

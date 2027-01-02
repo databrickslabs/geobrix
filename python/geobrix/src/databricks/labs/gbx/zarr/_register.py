@@ -1329,12 +1329,16 @@ class _Reader:
         hinted=(),
         complete: bool = False,
         record: ReadRecord | None = None,
+        held: dict[str, bytes] | None = None,
     ):
         self.root = root
         self.named = set(named)
         self.hinted = set(hinted)
         self.complete = complete
         self.record = record  # every read and listing goes in it, when given
+        # documents read in place of the files (``_append_guard.pending_documents``): a pyramid's documents as they
+        # were before an append that has not finished. The file is still read, so it is recorded as it is.
+        self.held = held or {}
         # a listing already taken (the root's, by ``_root_info``): ``dirs`` uses it instead of listing again
         self.listed: dict[str, tuple[list[str], list[str]]] = {}
 
@@ -1349,10 +1353,11 @@ class _Reader:
         def attempt() -> bytes | None:
             try:
                 if record is None:
-                    return _read_file(path)  # a miss raises and is retried
-                raw, seen = _read_file_seen(path)
-                record.document(key, seen)
-                return raw
+                    raw = _read_file(path)  # a miss raises and is retried
+                else:
+                    raw, seen = _read_file_seen(path)
+                    record.document(key, seen)
+                return self.held.get(key, raw)
             except (IsADirectoryError, NotADirectoryError):
                 if record is not None:
                     record.document(key, None)
@@ -1695,6 +1700,23 @@ def _disagreements_v3(metas, root_doc) -> list[str]:
     return out
 
 
+def _held_documents(root: str, fmt: int, found) -> dict[str, bytes]:
+    """The documents of a GeoBrix pyramid (a Zarr v3 root with ``gbx:cube``) as they were before an append to it that
+    has not finished (``_append_guard.pending_documents``), else ``{}``. Only a pyramid's root is asked for a journal,
+    so no other store pays the extra read."""
+    if fmt != 3 or found.get("zarr.json") is None:
+        return {}
+    try:
+        attrs = _json(found["zarr.json"], "zarr.json").get("attributes") or {}
+    except ZarrUnsupported:
+        return {}
+    if not isinstance(attrs, dict) or "gbx:cube" not in attrs:
+        return {}
+    from databricks.labs.gbx.zarr._append_guard import pending_documents
+
+    return pending_documents(root)
+
+
 def read_base_metadata(
     path: str,
     *,
@@ -1741,6 +1763,9 @@ def read_base_metadata(
     fmt, found = _root_info(root, record, listed)
     if record is not None:
         record.fmt = fmt
+    held = _held_documents(root, fmt, found)
+    if "zarr.json" in held:
+        found["zarr.json"] = held["zarr.json"]
     named: set[str] = set()
     hinted: set[str] = set()
     inner, problem = None, None
@@ -1752,7 +1777,12 @@ def read_base_metadata(
         inner, problem = _consolidated_v2(found[_ZMETADATA])
         hinted = set(inner or ())
     reader = _Reader(
-        root, named, hinted, complete=fmt == 3 and listing is not None, record=record
+        root,
+        named,
+        hinted,
+        complete=fmt == 3 and listing is not None,
+        record=record,
+        held=held,
     )
     reader.listed.update(listed)
 

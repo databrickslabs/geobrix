@@ -240,8 +240,8 @@ def test_uc_a_range_the_plan_did_not_fetch_is_refused_not_zeros():
 
 
 def test_the_private_routines_import_only_the_dependencies_they_declare(tmp_path):
-    """The two routines run in a UC sandbox, which installs their declared list and nothing else: no pyspark, pandas
-    or pyarrow, no GDAL bindings (``osgeo``) and no optional dependency they do not declare. A clip, a read at an
+    """The test holds the two routines to their declared list as a contract, stricter than the real sandbox, which also
+    carries PySpark, pandas and pyarrow: no pyspark, pandas or pyarrow, no GDAL bindings (``osgeo``) and no optional dependency they do not declare. A clip, a read at an
     overview and a window over the cap all run in a process where those cannot be imported. gbx_rst_fromfile is a SQL
     function, so the handler contract (test_contracts) does not reach the Python it calls.
     """

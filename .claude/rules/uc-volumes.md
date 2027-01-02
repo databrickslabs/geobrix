@@ -44,8 +44,8 @@ from databricks.labs.gbx.ds._listing import list_files, to_local_path, to_spark_
   suitable for `pathlib` / `os`.
 - `to_spark_uri(path)` — converts a bare Volume path to the `dbfs:` URI Spark readers expect.
 
-`to_local_path` is defined in `core/_paths.py` and re-exported by `ds/_listing`. Code that must run
-without PySpark (the GDAL policy, the UC handlers and the light core they call) imports it from
+`to_local_path` is defined in `core/_paths.py` and re-exported by `ds/_listing`. The light core and the UC handler
+paths (the GDAL policy, the UC handlers and the code they call) must import without PySpark, so they stay import-light and run in any Python environment; they import it from
 `databricks.labs.gbx.core._paths`: importing anything under `ds` runs `ds/__init__`, which requires
 PySpark. The same holds for `StageTooLargeError` (`pyrx/core/budget.py`) and the window helpers
 (`pyrx/core/_window.py`), which `ds.file_gbx` and `ds._window` re-export.

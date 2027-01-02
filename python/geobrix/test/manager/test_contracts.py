@@ -1342,7 +1342,8 @@ def test_uc_handlers_import_only_the_dependencies_they_declare(deps, names, osge
     """The `deps="per-function"` install (and the cleanest check of what each handler needs): every oracle row of a UC
     function runs in a process where pyspark, pandas and every optional dependency its
     manifest block does not declare (h3, quadbin, rasterio, pyproj, scipy, numexpr, scikit-image, morecantile) cannot be imported:
-    the sandbox installs the declared list and nothing else.
+    the test holds the handlers to their declared list as a contract, stricter than the real sandbox, which also
+    carries PySpark, pandas and pyarrow.
 
     Each group runs twice: with GDAL's Python bindings as this process has them, and with ``osgeo`` and
     ``osgeo_utils`` unimportable. Without them the GDAL policy runs in its partial mode, which takes other code paths

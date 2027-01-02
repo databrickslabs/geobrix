@@ -276,7 +276,7 @@ class StageTooLargeError(Exception):
     Callers (grouped-exec, scalar UDF paths) catch ``Exception`` and degrade
     gracefully (return None / fall back to header), so this is intentionally a
     plain ``Exception`` subclass. Defined here, in the light core, so a Unity Catalog handler can raise and catch it
-    where PySpark is not installed; ``ds.file_gbx`` re-exports it.
+    without importing PySpark, and stay importable in any Python environment; ``ds.file_gbx`` re-exports it.
     """
 
 

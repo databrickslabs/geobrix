@@ -1,7 +1,7 @@
 """The bare local path a native open takes, from the scheme-qualified form a column stores.
 
-Light by design: no PySpark, rasterio or DataSource registration, so the GDAL policy and the Unity Catalog handlers,
-which run where PySpark is not installed, can share it. ``ds._listing`` re-exports ``to_local_path`` for the callers
+Light by design: no PySpark, rasterio or DataSource registration, so the GDAL policy and the Unity Catalog handlers
+can share it and import it in any Python environment. ``ds._listing`` re-exports ``to_local_path`` for the callers
 that already import it from there.
 """
 

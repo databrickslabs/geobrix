@@ -213,9 +213,15 @@ class GefsDownloader:
         )
         paths = [os.path.join(out_dir, self.file_name(*j)) for j in jobs]
 
+        # set by the first file that fails: each file not yet started checks it, so the workers stop at once and
+        # do not depend on the main thread cancelling the pending files after it sees the error
+        stop = threading.Event()
+
         def one(i: int) -> str:
             run, mb, ld = jobs[i]
             dest = paths[i]
+            if stop.is_set():
+                return dest  # not started: a file has failed, and that error is the one raised
             if _kept(dest, messages, self.bucket):
                 return dest
             where = f"GEFS {run:%Y-%m-%d %Hz} {mb} f{ld:03d}"
@@ -224,13 +230,18 @@ class GefsDownloader:
             except (
                 ValueError
             ) as exc:  # an index that lacks a message, a range off the file
+                stop.set()
                 raise ValueError(f"{where}: {redact_urls(exc)}") from exc
             except OSError as exc:
+                stop.set()
                 raise OSError(
                     f"{where}: {redact_urls(exc)}. Fix: check that the run is on the "
                     f"bucket ({self._host}), then run download again into the same folder: each file that was written "
                     "whole, with its stamp, is kept, and only the others are fetched."
                 ) from exc
+            except BaseException:
+                stop.set()
+                raise
             return dest
 
         if jobs:

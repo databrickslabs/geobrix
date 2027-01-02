@@ -395,22 +395,39 @@ def test_an_error_about_a_message_names_the_file(tmp_path):
         )
 
 
-def test_a_failure_stops_the_rest_of_the_files(tmp_path):
+def test_a_failure_stops_the_rest_of_the_files(tmp_path, monkeypatch):
+    import concurrent.futures as cf
+    import time
+
     calls = []
 
     def get(url, headers=None):
         calls.append(url)
         raise OSError("boom")
 
-    with pytest.raises(OSError, match="boom"):
+    # Make the main thread slow to hear of the failure, as on a loaded CI runner: it sleeps before it reads a
+    # result, so the workers see every file before it can cancel the pending ones. Without a stop signal in the
+    # downloader itself, all 40 files are fetched.
+    result = cf.Future.result
+
+    def slow_result(self, timeout=None):
+        time.sleep(0.2)
+        return result(self, timeout)
+
+    monkeypatch.setattr(cf.Future, "result", slow_result)
+    workers = 2
+    with pytest.raises(OSError, match=r"boom.*Fix:"):
         GefsDownloader(_get=get).download(
             str(tmp_path),
             runs=[dt.datetime(2024, 9, 24)],
             members=["gec00"],
             leads=range(0, 120, 3),
-            workers=2,
+            workers=workers,
         )
-    assert len(calls) < 10  # of 40 files, only those already under way
+    # of 40 files, only those already under way: the first failure sets a stop that each file checks before it
+    # fetches, so at most one fetch per worker is in flight when it is set (no dependence on how fast the main
+    # thread cancels the pending futures)
+    assert len(calls) <= workers
 
 
 def _grib2(total=None, body=b"x" * 20):

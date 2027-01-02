@@ -56,6 +56,8 @@ from pyspark.sql.types import (
     TimestampType,
 )
 
+from databricks.labs.gbx.zarr.errors import ZarrError
+
 __all__ = [
     "CATALOG_DDL",
     "CATALOG_SCHEMA",
@@ -214,28 +216,56 @@ def _refuse_other_schema(table: str, found) -> None:
     )
 
 
+_TABLE_FIX = (
+    "check catalog_table: a name Spark can parse (catalog.schema.table, with backticks around a part that needs them) "
+    "in a catalog and schema that exist, and your privileges on them (USE CATALOG and USE SCHEMA; SELECT and MODIFY "
+    "on the table; CREATE TABLE on the schema for the first build), then run it again"
+)
+
+
+def _table_failed(table: str, doing: str, exc: Exception) -> ZarrError:
+    """The error of a Spark call on the catalog ``table`` that failed: a ``ZarrError`` naming the table and what was
+    being done, with a ``Fix:``, in place of Spark's own error (which is chained)."""
+    return ZarrError(
+        f"could not {doing} the pyramid catalog {table} ({type(exc).__name__}: {exc}).",
+        fix=_TABLE_FIX,
+    )
+
+
+def _exists(spark, table: str, doing: str) -> bool:
+    try:
+        return bool(spark.catalog.tableExists(table))
+    except Exception as exc:  # noqa: BLE001
+        raise _table_failed(table, doing, exc) from exc
+
+
 def check_table(spark, table: str) -> bool:
     """Whether ``table`` exists; ``ValueError`` (with a ``Fix:``) when it does with another schema. Names and types
-    are compared, nullability is not (a table made by hand may not say NOT NULL). Nothing is created.
+    are compared, nullability is not (a table made by hand may not say NOT NULL). Nothing is created. A Spark error
+    (a name it cannot parse, no privilege) is a ``ZarrError`` with a ``Fix:`` (since 0.6.2).
     """
-    if not spark.catalog.tableExists(table):
+    if not _exists(spark, table, "look up"):
         return False
-    found = spark.table(table).schema.fields
+    try:
+        found = spark.table(table).schema.fields
+    except Exception as exc:  # noqa: BLE001
+        raise _table_failed(table, "read the schema of", exc) from exc
     if [(f.name, f.dataType.simpleString()) for f in found] != _SHAPE:
         _refuse_other_schema(table, found)
     return True
 
 
 def ensure_table(spark, table: str) -> None:
-    """Check ``table`` and create it when it is absent (``CATALOG_DDL``)."""
+    """Check ``table`` and create it when it is absent (``CATALOG_DDL``). A create that fails, with no table made by
+    another build in the meantime, is a ``ZarrError`` with a ``Fix:``."""
     if not check_table(spark, table):
         try:
             spark.sql(CATALOG_DDL.format(table=table))
-        except Exception:
+        except Exception as exc:  # noqa: BLE001
             # two first builds can race on the create: the one that lost finds the winner's table. Anything else
-            # leaves the table absent, and is raised as it was.
-            if not spark.catalog.tableExists(table):
-                raise
+            # leaves the table absent.
+            if not _exists(spark, table, "create"):
+                raise _table_failed(table, "create", exc) from exc
         check_table(spark, table)  # whatever the session made, it is the catalog's
 
 
@@ -272,21 +302,27 @@ def append_row(spark, table: str, row: dict) -> dict:
 
 def _latest(spark, table: str, where) -> dict | None:
     """The first row of ``table`` where ``where`` (a column expression) holds, in the order of ``CURRENT_BUILD_SQL``,
-    or ``None`` when the table is absent or shows none."""
+    or ``None`` when the table is absent or shows none. A Spark error is a ``ZarrError`` with a ``Fix:``.
+    """
     from pyspark.sql import functions as F
 
-    if not spark.catalog.tableExists(table):
+    if not _exists(spark, table, "look up"):
         return None
-    rows = (
-        spark.table(table)
-        .where(where)
-        .orderBy(
-            F.col("built_at").desc(), F.col("time_steps").desc(), F.col("path").desc()
+    try:
+        rows = (
+            spark.table(table)
+            .where(where)
+            .orderBy(
+                F.col("built_at").desc(),
+                F.col("time_steps").desc(),
+                F.col("path").desc(),
+            )
+            .limit(1)
+            .select("built_at", "time_steps", "name", "labels", "build_id")
+            .collect()
         )
-        .limit(1)
-        .select("built_at", "time_steps", "name", "labels", "build_id")
-        .collect()
-    )
+    except Exception as exc:  # noqa: BLE001
+        raise _table_failed(table, "read", exc) from exc
     if not rows:
         return None
     r = rows[0]

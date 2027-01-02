@@ -474,8 +474,13 @@ def test_a_lost_create_race_is_not_an_error(spark_delta, cat):
 
 
 def test_a_create_that_fails_for_another_reason_is_raised(spark_delta, cat):
-    with pytest.raises(RuntimeError, match="already exists"):
+    # with no table made by another build, the failed create is raised, as a ZarrError with a Fix and Spark's error
+    # chained
+    with pytest.raises(
+        ZarrError, match=r"could not create .*already exists.*Fix:"
+    ) as e:
         _catalog.ensure_table(_RacyCreate(spark_delta, make=False), cat)
+    assert isinstance(e.value.__cause__, RuntimeError)
 
 
 def _stub(src_crs, transform, shape, tms):
@@ -1113,3 +1118,21 @@ def test_a_native_pyramid_of_a_near_match_crs_keeps_it_in_its_levels_and_row(
                 assert near(attrs[key]), (doc, key)
                 seen += 1
     assert seen >= 2  # a level's arrays and its grid mapping
+
+
+def test_spark_errors_of_the_catalog_table_end_in_a_fix(spark_delta, tmp_path):
+    """A name Spark cannot parse, or a schema that is not there: the check, the create and the latest-row read raise a
+    ``ZarrError`` naming the table, with a ``Fix:``, not Spark's own error."""
+    bad = "default.`unclosed"
+    with pytest.raises(ZarrError, match=r"(?s)unclosed.*Fix: .*catalog\.schema\.table"):
+        _catalog.check_table(spark_delta, bad)
+    with pytest.raises(ZarrError, match=r"(?s)unclosed.*Fix:"):
+        _catalog.latest_at_path(spark_delta, bad, "/p")
+    gone = "no_such_schema_gbx_zarr.pyramids"
+    with pytest.raises(
+        ZarrError,
+        match=r"(?s)could not create .*no_such_schema_gbx_zarr\.pyramids.*Fix:",
+    ):
+        _catalog.ensure_table(spark_delta, gone)
+    with pytest.raises(ZarrError, match=r"(?s)no_such_schema_gbx_zarr.*Fix:"):
+        gbx_zarr_pyramid(spark_delta, _src(tmp_path), str(tmp_path / "p.zarr"), catalog_table=gone, tms="native")  # fmt: skip

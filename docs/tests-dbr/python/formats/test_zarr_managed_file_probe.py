@@ -4,16 +4,16 @@ What: a synthetic cube is zipped on a Volume with ``gbx_zarr_export(method="zip"
 ``FILE MANAGED`` column with ``create_file`` (G1), read back by GDAL ``/vsizip/`` and ``zarr.storage.ZipStore`` through the
 FILE's own path (G2), then the row is deleted and the table vacuumed to see whether the bytes leave the FileSpace Volume
 (G3). G4 (browser range reads) and G5 (a SQL warehouse reads the row) are run from the host, against the schema this
-test keeps (``GBX_T23_KEEP``).
+test keeps (``GBX_ZARR_PROBE_KEEP``).
 
 Run it on a DBR 19 dedicated cluster with ``spark.databricks.fileReferenceCreationMode=MANAGED`` in the cluster config
 (``gbx:test:python-dbr --new-cluster --spark-conf ...``) and ``spark.databricks.delta.retentionDurationCheck.enabled=false``.
 Each gate records one JSON line to the results file, so a failing gate does not hide the others:
-``<GBX_T23_RESULTS_DIR>/<runtime tag>-zarr_managed_probe.json``. A gate that fails is data, not a failed test.
+``<GBX_ZARR_PROBE_RESULTS_DIR>/<runtime tag>-zarr_managed_probe.json``. A gate that fails is data, not a failed test.
 When the workspace has no FILE type, G1 to G3 record ``PRECONDITION MISSING`` and the zip timing still runs.
 
-Environment: ``GBX_T23_SIZES_MB`` (default ``50``: a pyramid; every other size is a plain store of random float32),
-``GBX_T23_GATES`` (default ``G0,Z,G1,G2,G3``; ``S`` is the read and write split of the zip export), ``GBX_T23_KEEP`` (a schema named ``gbx_zarr_t23_...`` that is kept, so a
+Environment: ``GBX_ZARR_PROBE_SIZES_MB`` (default ``50``: a pyramid; every other size is a plain store of random float32),
+``GBX_ZARR_PROBE_GATES`` (default ``G0,Z,G1,G2,G3``; ``S`` is the read and write split of the zip export), ``GBX_ZARR_PROBE_KEEP`` (a schema named ``gbx_zarr_probe_...`` that is kept, so a
 SQL warehouse can read it; without it the schema, its tables and its Volume are dropped).
 """
 
@@ -34,12 +34,13 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from databricks.labs.gbx.ds._scratch import new_scratch_dir, remove_scratch_dir  # noqa: E402
 from _helpers import copy_tree  # noqa: E402
 from _records import Recorder, runtime_tag  # noqa: E402
 
 CATALOG = os.environ.get("GBX_GPQ_TEST_CATALOG", "geospatial_docs")
-RESULTS_DIR = os.environ.get("GBX_T23_RESULTS_DIR", "/Volumes/geospatial_docs/geobrix/sample-data/zarr-cubes-t23/results")
-KEEP_PREFIX = "gbx_zarr_t23_"
+RESULTS_DIR = os.environ.get("GBX_ZARR_PROBE_RESULTS_DIR", "/Volumes/geospatial_docs/geobrix/sample-data/zarr-cubes-t23/results")
+KEEP_PREFIX = "gbx_zarr_probe_"
 SUITE = "zarr_managed_probe"
 VAR = "t2m"
 NY = NX = 1024
@@ -52,11 +53,11 @@ MAX_BINARY = 2**31 - 1  # a BINARY column, and the binaryFile reader, hold at mo
 
 
 def sizes_mb():
-    return [int(x) for x in os.environ.get("GBX_T23_SIZES_MB", "50").split(",") if x.strip()]
+    return [int(x) for x in os.environ.get("GBX_ZARR_PROBE_SIZES_MB", "50").split(",") if x.strip()]
 
 
 def wanted(gate: str) -> bool:
-    return gate in os.environ.get("GBX_T23_GATES", "G0,Z,G1,G2,G3").split(",")
+    return gate in os.environ.get("GBX_ZARR_PROBE_GATES", "G0,Z,G1,G2,G3").split(",")
 
 
 def label(mb: int) -> str:
@@ -69,7 +70,7 @@ def keep_schema(name):
         return None
     if not re.fullmatch(KEEP_PREFIX + r"[a-z0-9_]+", name):
         raise ValueError(
-            f"GBX_T23_KEEP={name!r} is not a schema this probe may drop: its name must start with {KEEP_PREFIX!r} "
+            f"GBX_ZARR_PROBE_KEEP={name!r} is not a schema this probe may drop: its name must start with {KEEP_PREFIX!r} "
             f"and hold only lower-case letters, digits and underscores. Fix: pass a name such as {KEEP_PREFIX}keep1."
         )
     return name
@@ -233,7 +234,7 @@ def finest_level(names) -> "str | None":
 @pytest.fixture(scope="module")
 def probe(request, spark_with_geobrix):
     spark = spark_with_geobrix
-    keep = keep_schema(os.environ.get("GBX_T23_KEEP"))  # refused before any SQL runs
+    keep = keep_schema(os.environ.get("GBX_ZARR_PROBE_KEEP"))  # refused before any SQL runs
     schema = keep or KEEP_PREFIX + uuid.uuid4().hex[:8]
     where = f"{CATALOG}.{schema}"
     reporter = request.config.pluginmanager.get_plugin("terminalreporter")
@@ -266,7 +267,7 @@ def probe(request, spark_with_geobrix):
         except Exception as e:  # noqa: BLE001 - a record that cannot be taken is reported, never fatal
             end["volume_storage_location"] = "error: " + short(e, 200)
         if keep:
-            emit(f"T23-KEPT schema={where} volume={volume}")
+            emit(f"ZARR-PROBE-KEPT schema={where} volume={volume}")
         else:
             spark.sql(f"DROP SCHEMA IF EXISTS {where} CASCADE")  # the tables, and the Volume with its folders
             end["volume_path_exists_after_drop"] = os.path.exists(volume)
@@ -276,7 +277,7 @@ def probe(request, spark_with_geobrix):
 
 def skip_unless(probe, gate: str):
     if not wanted(gate):
-        pytest.skip(f"{gate} is not in GBX_T23_GATES")
+        pytest.skip(f"{gate} is not in GBX_ZARR_PROBE_GATES")
 
 
 def need_file(probe, gate: str):
@@ -323,7 +324,7 @@ def test_g0_file_managed_is_usable(probe):
             pass
 
 
-# --- Z: the zip export on a Volume (the Task 22 measurement); runs with or without FILE ------------------------------
+# --- Z: the zip export on a Volume (the zip export timing); runs with or without FILE ------------------------------
 
 
 def test_zip_export_on_a_volume_timed(probe):
@@ -337,7 +338,8 @@ def test_zip_export_on_a_volume_timed(probe):
         lab = label(size)
         kind = "pyramid" if size == 50 else "plain"
         zip_path = f"{probe.work}/ida_{lab}.zip"
-        local = tempfile.mkdtemp(prefix="gbx_t23_", dir=scratch_root)
+        local = new_scratch_dir(scratch_root)
+        os.makedirs(local, exist_ok=True)
         try:
             t0 = time.perf_counter()
             if kind == "pyramid":
@@ -362,7 +364,7 @@ def test_zip_export_on_a_volume_timed(probe):
             probe.rec(f"Z.{lab}", None, ok=False, suite=SUITE, error=short(e))
             break  # a size that cannot be zipped stops the larger ones
         finally:
-            shutil.rmtree(local, ignore_errors=True)
+            remove_scratch_dir(local)
 
 
 # --- G1: ingest ------------------------------------------------------------------------------------------------
@@ -382,7 +384,7 @@ def test_g1_ingest_zip_snapshots_into_a_file_managed_column(probe):
         return
     for lab, zip_path in probe.zips.items():
         n = os.path.getsize(zip_path)
-        view = f"t23_zip_{lab}"
+        view = f"zarr_probe_zip_{lab}"
         row = {"zip_bytes": n, "fs_before": tree_bytes(probe.fs)}
         first_stage = last_stage_id(spark)
         if n > MAX_BINARY:
@@ -569,7 +571,8 @@ def test_s_zip_read_and_write_split(probe):
     from databricks.labs.gbx.zarr import gbx_zarr_export, gbx_zarr_pyramid
 
     spark = probe.spark
-    scratch = tempfile.mkdtemp(prefix="gbx_t23_s_", dir="/local_disk0" if os.path.isdir("/local_disk0") else tempfile.gettempdir())
+    scratch = new_scratch_dir("/local_disk0" if os.path.isdir("/local_disk0") else tempfile.gettempdir())
+    os.makedirs(scratch, exist_ok=True)
     try:
         t0 = time.perf_counter()
         src = f"{probe.work}/split_src.zarr"
@@ -627,4 +630,4 @@ def test_s_zip_read_and_write_split(probe):
             _zip.write_zip.__kwdefaults__.update(defaults)
             _zip.READ_THREADS = listing
     finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+        remove_scratch_dir(scratch)

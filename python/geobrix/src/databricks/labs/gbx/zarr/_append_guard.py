@@ -426,11 +426,15 @@ def _checked(root: str, doc, read: bool = False) -> tuple[str, dict, list, list]
 
 
 def restore(root: str) -> bool:
-    """Restore the pyramid at ``root`` from its journal and remove the journal; ``False`` when there is none. The
-    journal is checked whole before any file is written or removed (``_checked``): a journal that names a path outside
-    the pyramid's own layout is refused with a ``ZarrError`` and nothing is touched."""
+    """Restore the pyramid at ``root`` from its journal and remove the journal; ``False`` when there is none, or when it
+    is the journal of an append that finished (the commit mark names it): a restore would undo that append, so the
+    journal and its mark are left for ``recover``. The journal is checked whole before any file is written or removed
+    (``_checked``): a journal that names a path outside the pyramid's own layout is refused with a ``ZarrError`` and
+    nothing is touched."""
     doc = _load(root)
-    return False if doc is None else _apply(root, doc)
+    if doc is None or _committed(root, doc):
+        return False
+    return _apply(root, doc)
 
 
 def pending_documents(root: str) -> dict[str, bytes]:

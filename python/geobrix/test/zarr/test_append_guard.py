@@ -607,7 +607,9 @@ def test_a_restore_that_is_killed_leaves_no_mark_for_recover_to_trust(
     with monkeypatch.context() as m:
         m.setattr(_sync, "_atomic_write", killed_after_one_write)
         with pytest.raises(KeyboardInterrupt):
-            G.restore(root)
+            # the restore itself, under the mark: ``restore`` and ``rollback`` leave a committed journal alone, so the
+            # order inside ``_apply`` (the mark goes before the first write) is checked on it directly
+            G._apply(root, G._load(root))
     assert not os.path.exists(
         f"{root}/{G.COMMITTED}"
     )  # half restored, and no longer "committed"
@@ -754,6 +756,18 @@ def test_a_restore_with_no_mark_is_not_stopped_by_the_missing_file(tmp_path):
 
 
 # --- restore() and the texts of the lease refusals -------------------------------------------------
+
+
+def test_restore_never_undoes_a_committed_append(tmp_path):
+    """``restore`` is a restore of an append that did not finish: a journal the commit mark names is left, and the
+    longer pyramid stays."""
+    root = _pyramid(tmp_path)
+    _finished_append(root)
+    assert G.restore(root) is False
+    assert open(f"{root}/0/time/zarr.json", "rb").read() == b'{"shape": [5]}'
+    assert os.path.exists(f"{root}/{G.JOURNAL}") and os.path.exists(
+        f"{root}/{G.COMMITTED}"
+    )
 
 
 def test_the_stale_lease_fix_says_a_finished_append_is_kept(spark_delta, tmp_path):

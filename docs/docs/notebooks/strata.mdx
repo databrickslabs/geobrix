@@ -280,7 +280,7 @@ One area answered on each engine: a full report on the warehouse, lookups on Lak
 The same map served by the Volume archive, the SQL warehouse, Lakehouse//RT (Public Preview) or Lakebase, switched from the footer.
 
 </StepCard>
-<StepCard label="Screening" clip="screening">
+<StepCard label="Screening">
 
 Every lease-sized square of the basin's counties, scored on each class of asset in one statement on the warehouse. The best ten are the same whichever engine serves the map. Pick Lakehouse//RT (Public Preview) or Lakebase in the footer, then fly to any of the ten.
 
@@ -300,11 +300,11 @@ Tiles and lookups by key run on Lakehouse//RT (Public Preview), reports on a SQL
 </TabItem>
 <TabItem value="agent" label="Agent">
 
-In Strata, the Genie Agent is part of the map: it waits minimized at the bottom of every map step and opens on this topic. A Genie space answers plain-language questions about the whole basin. The Agent turns on the layers a question needs. The box opens on a question that draws a 2 km circle round a stream gauge. It turns on the gauges, slope and new ground, and fits the map to the circle. The map shows the places each answer names, as a focus on a layer it draws or as a layer of their own. It works because the columns are typed and Unity Catalog describes them.
+In Strata, the Genie Agent is part of the map: it waits minimized at the bottom of every map step and opens on this topic. A Genie space answers plain-language questions about the whole basin. The Agent turns on the layers a question needs. The box opens on a question that draws a circle round a stream gauge. It turns on the gauges, slope and new ground, and fits the map to the circle. The map shows the places each answer names, as a focus on a layer it draws or as a layer of their own. It works because the columns are typed and Unity Catalog describes them.
 
 <LoopVideo clip="agent-answer" />
 
-Genie answers pixel questions with the Unity Catalog function `gbx_rst_fromfile`. On Databricks SQL 2026.49 and later, a Unity Catalog function cannot read the contents of a FILE. The space therefore needs a SQL warehouse pinned to Databricks SQL 2026.48: see [Pin a warehouse to Databricks SQL 2026.48](../release-notes/0-6-1/changes.mdx#pin-warehouse). The space has <Fact of="breadth.genieFunctions" /> functions of the app attached, and a question about terrain or imagery runs in SQL on that warehouse. In all, <Fact of="breadth.ucFunctions" /> GeoBrix functions install as [Unity Catalog functions](../api/uc-functions), <Fact of="breadth.ucRaster" /> of them raster, and any agent or tool can call them.
+Genie answers pixel questions with the Unity Catalog function `gbx_rst_fromfile`. On Databricks SQL `2026.49` and later, a Unity Catalog function cannot read the contents of a FILE. The space therefore needs a SQL warehouse pinned to Databricks SQL `2026.48`: see [Pin a warehouse to Databricks SQL `2026.48`](../release-notes/0-6-1/changes.mdx#pin-warehouse). The space has <Fact of="breadth.genieFunctions" /> functions of the app attached, and a question about terrain or imagery runs in SQL on that warehouse. In all, <Fact of="breadth.ucFunctions" /> GeoBrix functions install as [Unity Catalog functions](../api/uc-functions), <Fact of="breadth.ucRaster" /> of them raster, and any agent or tool can call them.
 
 <Diagram name="agent-wiring" />
 

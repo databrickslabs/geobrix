@@ -99,9 +99,9 @@ async function teaserChecks(browser) {
   }
   {
     const { page } = await open(browser, `${TEASER}?topic=engines`);
-    check((await page.locator(`${PANEL} > [data-strata-clip="engine-compare"]`).count()) === 1, 'the Engines tab opens on the engine-compare clip');
-    check((await page.locator(`${PANEL} [data-strata-card="Engine compare"] img`).count()) === 1 && (await page.locator(`${PANEL} [data-strata-card="Engine compare"] [data-strata-clip]`).count()) === 0, 'the Engine compare card shows its still, as its clip leads the tab');
-    check((await page.locator(`${PANEL} [data-strata-card="Screening"] [data-strata-clip="screening"]`).count()) === 1, 'the Screening card holds its clip');
+    check((await page.locator(`${PANEL} > [data-strata-clip="screening"]`).count()) === 1, 'the Engines tab opens on the screening clip, the swap-the-engine one');
+    check((await page.locator(`${PANEL} [data-strata-card="Screening"] img`).count()) === 1 && (await page.locator(`${PANEL} [data-strata-card="Screening"] [data-strata-clip]`).count()) === 0, 'the Screening card shows its still, as its clip leads the tab');
+    check((await page.locator(`${PANEL} [data-strata-card="Engine compare"] [data-strata-clip="engine-compare"]`).count()) === 1, 'the Engine compare card holds its clip');
     await page.close();
   }
   {
@@ -120,7 +120,7 @@ async function teaserChecks(browser) {
   }
   {
     // Every tab leads with a clip, the lead of the topic; each clip is on its tab once, as the lead or as a card.
-    const lead = { architecture: 'overview-build', registration: 'basin-to-pad', raster: 'change', telemetry: 'replay', engines: 'engine-compare', agent: 'agent-answer' };
+    const lead = { architecture: 'overview-build', registration: 'basin-to-pad', raster: 'change', telemetry: 'replay', engines: 'screening', agent: 'agent-answer' };
     for (const t of facts.topics) {
       const { page } = await open(browser, `${TEASER}?topic=${t.slug}`);
       const first = await page.locator(`${PANEL} > [data-strata-clip]`).first().getAttribute('data-strata-clip').catch(() => '');

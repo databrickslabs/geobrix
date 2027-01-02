@@ -11,7 +11,8 @@ import re
 import time  # noqa: F401  # tests patch ``_listing.time.sleep``
 from typing import Callable, Iterator, List, Optional
 
-# the retry guard lives in the light core; callers keep importing it from here
+# the path form and the retry guard live in the light core; callers keep importing them from here
+from databricks.labs.gbx.core._paths import to_local_path  # noqa: F401
 from databricks.labs.gbx.core._retry import _retry_transient
 
 # Schemes Hadoop already understands; leave their qualified form untouched.
@@ -59,39 +60,6 @@ def to_spark_uri(path: str) -> str:
         return path
     # Bare local absolute paths and relative paths are left as-is so local
     # dev/test reads (and their joins) are never mangled.
-    return path
-
-
-def to_local_path(path: str) -> str:
-    """Strip a Spark/Hadoop scheme back to the bare FUSE path for a native open.
-
-    Inverse of :func:`to_spark_uri`. Columns store the ``dbfs:``-qualified form
-    (so light ``source`` columns join against binaryFile / heavy ``gdal``); but
-    rasterio / pyogrio / ``os`` / GDAL open a *filesystem* path, and on Databricks
-    a UC Volume is FUSE-mounted at ``/Volumes/...`` (no ``dbfs:`` scheme). So every
-    light path-CONSUMPTION site strips the scheme right before the native open.
-
-    ``to_local_path(to_spark_uri(p)) == p`` holds exactly for the ``/Volumes``
-    case (the operational one). For ``/dbfs`` the round trip lands on the
-    equivalent FUSE location but not the identical string, because ``dbfs:/x`` and
-    ``/dbfs/x`` denote the same DBFS path (``dbfs:/x`` is FUSE-mounted at
-    ``/dbfs/x``). Object-store / remote schemes are GDAL/rasterio-native and are
-    left untouched — stripping them would break the open.
-
-        dbfs:/Volumes/...   -> /Volumes/...   (UC Volumes FUSE; the xView case)
-        dbfs:/foo           -> /foo           (DBFS FUSE)
-        file:/tmp/x         -> /tmp/x         (local filesystem)
-        <scheme>://...      -> unchanged      (s3, s3a, abfss, gs, wasbs, http(s), ...)
-        /vsi.../...         -> unchanged      (GDAL virtual filesystem, incl. /vsimem/)
-        /<other local abs>  -> unchanged      (local dev/test paths not mangled)
-        relative/no-slash   -> unchanged
-    """
-    if path.startswith("dbfs:/"):
-        return path[len("dbfs:") :]
-    if path.startswith("file:/"):
-        return path[len("file:") :]
-    # Object-store / remote schemes (s3, abfss, gs, wasbs, http(s), ...) and GDAL
-    # /vsi... virtual paths are read natively by GDAL/rasterio — leave them as-is.
     return path
 
 

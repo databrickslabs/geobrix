@@ -1893,7 +1893,7 @@ def _local_name(name: str) -> Optional[str]:
     """The local (or FUSE) path ``name`` is, not checked on disk; None for a /vsi name or a URL."""
     if name.lower().startswith("/vsi") or "://" in name:
         return None
-    from databricks.labs.gbx.ds._listing import to_local_path
+    from databricks.labs.gbx.core._paths import to_local_path
 
     return to_local_path(name)
 

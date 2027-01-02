@@ -1331,15 +1331,24 @@ def _uc_handler_groups():
 
 
 @pytest.mark.parametrize(
+    "osgeo", ["osgeo", "no-osgeo"], ids=lambda v: v
+)  # "no-osgeo": the GDAL policy's partial mode, whatever this process installs
+@pytest.mark.parametrize(
     "deps,names",
     _uc_handler_groups(),
     ids=lambda v: "+".join(v) if isinstance(v, tuple) else None,
 )
-def test_uc_handlers_import_only_the_dependencies_they_declare(deps, names):
+def test_uc_handlers_import_only_the_dependencies_they_declare(deps, names, osgeo):
     """The `deps="per-function"` install (and the cleanest check of what each handler needs): every oracle row of a UC
     function runs in a process where pyspark, pandas and every optional dependency its
     manifest block does not declare (h3, quadbin, rasterio, pyproj, scipy, numexpr, scikit-image, morecantile) cannot be imported:
-    the sandbox installs the declared list and nothing else."""
+    the sandbox installs the declared list and nothing else.
+
+    Each group runs twice: with GDAL's Python bindings as this process has them, and with ``osgeo`` and
+    ``osgeo_utils`` unimportable. Without them the GDAL policy runs in its partial mode, which takes other code paths
+    (it reads a file's first bytes itself where the full mode asks GDAL which driver reads it), so a process that
+    carries the native payload, as CI does, still runs the handlers down those paths. A row of the GDAL spec engine
+    needs ``osgeo`` and skips in the second run, as it does on a host with none."""
     import os
     import subprocess
     import sys
@@ -1361,8 +1370,21 @@ def test_uc_handlers_import_only_the_dependencies_they_declare(deps, names):
         }
         - {declared.get(d, d) for d in deps}
     )
+    block_osgeo = (
+        # before anything imports: the policy takes its mode once per process
+        "sys.modules.update(osgeo=None, osgeo_utils=None)\n"
+        if osgeo == "no-osgeo"
+        else ""
+    )
+    held_partial = (
+        "from databricks.labs.gbx import _gdal_policy\n"
+        "assert _gdal_policy.state_now_mode() != 'full', _gdal_policy.state_now_mode()\n"
+        if osgeo == "no-osgeo"
+        else ""
+    )
     code = (
         "import sys\n"
+        f"{block_osgeo}"
         "from databricks.labs.gbx import manifest\n"
         "from databricks.labs.gbx.bench import oracles\n"
         f"names = {list(names)!r}\n"
@@ -1378,6 +1400,7 @@ def test_uc_handlers_import_only_the_dependencies_they_declare(deps, names):
         "ran += oracles.run_handlers_rows(cases, tmpdir=tempfile.mkdtemp())\n"
         "bad = [m for _, m in ran if m]\n"
         "assert ran and not bad, bad\n"
+        f"{held_partial}"
         "print(len(ran))\n"
     )
     src = Path(manifest.__file__).resolve().parents[4]

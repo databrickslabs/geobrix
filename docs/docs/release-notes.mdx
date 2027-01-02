@@ -26,16 +26,18 @@ To migrate from 0.5.x, see the [migration guide](./migration-0-6.mdx). For the 0
 
 ### Changes {#v062-changes}
 
-- **[Zarr cube reads](./release-notes/0-6-2/changes.mdx#zarr-cubes).** A forecast lead reads as `INTERVAL DAY TO SECOND`, text labels as `STRING`, and a multiscale store reads its finest level by default. Plain Zarr writes carry GeoZarr attributes.
-- **[Time of a tile table](./release-notes/0-6-2/changes.mdx#tile-tables).** A `datetime` with no zone, passed as `time=` on a TIMESTAMP table, is read as UTC. Before, it was read in the session time zone.
-- **[Vector tile times](./release-notes/0-6-2/changes.mdx#vector).** `gbx_st_asmvt` and `gbx_st_asmvt_pyramid` write DATE and TIMESTAMP properties as epoch milliseconds. A new `attrs_json` argument makes a TIMESTAMP exact in any session time zone.
-- **[Zarr store on Spark Connect 4.0.0](./release-notes/0-6-2/changes.mdx#zarr-connect).** The Zarr store functions hand Spark one Arrow record batch, so a PySpark 4.0.0 Spark Connect session keeps every row.
+- **[Zarr cube reads](./release-notes/0-6-2/changes.mdx#zarr-cubes).** A forecast lead reads as `INTERVAL DAY TO SECOND`, text labels as `STRING`, and a multiscale store reads its finest level by default. `zarr_gbx` now reads with tensorstore by default, in fewer tasks. Plain Zarr writes carry GeoZarr attributes, and the Zarr store functions keep every row on a PySpark 4.0.0 Spark Connect session.
+- **[CRS names](./release-notes/0-6-2/changes.mdx#crs-names).** A CRS that only resembles an EPSG code is given as WKT, not by that code. A tile `crs`, `rst_crs` and a written CRS follow the rule.
+- **[Times in tiles](./release-notes/0-6-2/changes.mdx#tile-tables).** A `datetime` with no zone, passed as `time=` on a TIMESTAMP tile table, is read as UTC. `gbx_st_asmvt` and `gbx_st_asmvt_pyramid` write DATE and TIMESTAMP properties as epoch milliseconds, and an `attrs_json` argument makes a TIMESTAMP exact in any session time zone.
 - **[`sum` resampling in a VRT mosaic](./release-notes/0-6-2/changes.mdx#vrt-mosaic).** `mint_vrt` warns when `resampling="sum"` warps a member to another CRS, where GDAL 3.13 and earlier can undercount cells.
 - **[LAZ files with damaged GPS-time data](./release-notes/0-6-2/changes.mdx#lidar).** `lidar_gbx` needs `lazrs` 0.9.0, which raises a decoder error where 0.8.2 killed the worker. The reader keeps the chunks that decode.
 
 ### Breaking {#v062-breaking}
 
 - **[Vector tile times are numbers](./release-notes/0-6-2/breaking.mdx#epoch-millis).** A client that filtered on the old text of a time property must filter on epoch milliseconds.
+- **[A forecast lead is an interval](./release-notes/0-6-2/breaking.mdx#forecast-lead).** A filter on the lead as a number must compare with an `INTERVAL DAY TO SECOND`.
+- **[A multiscale store reads its finest level](./release-notes/0-6-2/breaking.mdx#multiscale-default).** Pass `level=` or name the arrays by path to read another level.
+- **[CRS strings](./release-notes/0-6-2/breaking.mdx#crs-strings-wkt).** A query that compares a CRS with `'EPSG:<code>'` no longer matches a CRS that only resembles that code.
 
 ---
 

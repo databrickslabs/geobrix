@@ -1,7 +1,7 @@
 ---
 title: New in 0.6.2
 sidebar_label: New
-description: What GeoBrix 0.6.2 adds — Zarr data cubes with pyramids and asset sampling, time series of tiles, overviews built from child tiles, the XYZ folder writer, GeoJSON tiles and a time column for cubes.
+description: What GeoBrix 0.6.2 adds — Zarr data cubes with pyramids and asset sampling, time series of tiles, overviews built from child tiles, the XYZ folder writer, GeoJSON tiles, a time column for cubes, time step tokens in SQL, vector tile attributes and the ERA5, HRRR, EIA pipelines, AIS and GEFS downloaders.
 ---
 
 # New in 0.6.2
@@ -22,7 +22,7 @@ GeoBrix 0.6.2 turns a Zarr cube into a map-shaped copy for web maps and into the
 - **Plain Zarr writes and export copies carry GeoZarr 1.0 `proj:` and `spatial:` attributes.** GDAL 3.13, QGIS and the GeoZarr web clients read the grid without GeoBrix. `geozarr=False` turns them off. See [GeoZarr metadata](../../api/zarr-pyramids.mdx#geozarr-metadata).
 - **`chunks="web"`** lays out an array in 256 x 256 cells and one step per chunk, so one chunk is one web map tile.
 - **`gbx_zarr_export(method="zip")` writes a store or a pyramid as one `.zip` snapshot.** `zarr.storage.ZipStore` and GDAL's `/vsizip/` open it, and zarrita reads it through HTTP range requests. See [Zip snapshots](../../api/zarr-pyramids.mdx#zip-snapshots).
-- **Reads choose a level, an area and a valid time.** `gbx_zarr_read` and `zarr_gbx` take `level`, `resolution`, `bbox`, `bbox_crs`, `grid_crs` and `valid_time`. A pyramid level read as tiles adds `z`, `x` and `y` columns. See [Levels, areas and forecasts](../../readers/zarr.mdx#levels-areas-and-forecasts).
+- **Reads choose a level, an area and a valid time.** `gbx_zarr_read` takes `level`, `resolution`, `bbox`, `bbox_crs`, `grid_crs` and `valid_time`. `zarr_gbx` takes the options `level`, `resolution`, `bbox`, `bboxCrs`, `gridCrs` and `validTime`. `grid_crs` gives the CRS of a store that has none, and a store's own CRS is never overridden. A pyramid level read as tiles adds `z`, `x` and `y` columns. See [Levels, areas and forecasts](../../readers/zarr.mdx#levels-areas-and-forecasts).
 - **Sampling reaches every kind of asset.** See [Zarr Sampling at Assets](../../api/zarr-sampling.mdx).
   - `gbx_zarr_sample(method="bilinear")` blends the four cells around a point.
   - `at_cols` reads each row at its own time, for ship tracks and station observations, with `at_method` and `at_tolerance`.

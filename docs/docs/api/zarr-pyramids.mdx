@@ -101,11 +101,11 @@ Every non-spatial dimension is kept, in source order, ahead of `y` and `x`. Each
 | `"sum"` | The sum | Levels are float32 |
 | `"bilinear"` | The finest level only; coarser levels average | Levels are float32 |
 
-A dict gives one method per variable. A variable with CF `flag_values` (categories) takes `mode` or `nearest` only.
+A dict gives one method per variable. A variable with CF `flag_values` (categories) refuses `average`, `bilinear` and `sum`. Use `mode` or `nearest`.
 
-`sum` is the exact total of each level cell for a source in longitude and latitude. A projected source goes through GDAL's warp. There, a level cell whose edge lies exactly on a source cell edge can come out short ([GDAL issue 15847](https://github.com/OSGeo/gdal/issues/15847)).
+`sum` is the exact total of each level cell for a source in longitude and latitude. A projected source goes through GDAL's warp. There, a level cell whose edge lies exactly on a source cell edge can come out short. That is a GDAL defect ([GDAL issue 15413](https://github.com/OSGeo/gdal/issues/15413)). GDAL 3.14 fixes it only for pixels that map to exact rectangles ([GDAL issue 15847](https://github.com/OSGeo/gdal/issues/15847)).
 
-The same call gives the same bytes on any cluster and any memory budget. The warp runs one chunk of the level at a time, with its scale fixed by the level. So `sum` and `bilinear` can differ from one whole-raster `gdalwarp` at cells that lie exactly on an edge. The shard layout, and so the files, can differ with the budget; the values do not.
+The same call gives the same bytes on any cluster and any memory budget. The warp runs one chunk of the level at a time, with its scale fixed by the level. So `bilinear` and `average` edge values, and `sum` at cells that lie exactly on an edge, can differ from one whole-raster `gdalwarp`. The per-chunk warp causes this. It is not an error. The shard layout, and so the files, can differ with the budget; the values do not.
 
 ### What a pyramid holds
 
@@ -158,7 +158,7 @@ The new steps hold the values a create over all the steps would give. A shard th
 
 A plain path has no history, so an append from a path trusts the source. Build from a managed or registered store to get the drift check.
 
-**One append at a time.** An append holds a lease for its whole run: a claim row in the small Delta table `.gbx-append` at the pyramid. A Delta commit is atomic across nodes and clusters, so two drivers cannot both hold it. A second append is refused and names the directory.
+**One append at a time.** An append holds a lease for its whole run: a claim row in the small Delta table `.gbx-append` at the pyramid. A Delta commit is atomic across nodes and clusters, so two drivers cannot both hold it. Two drivers on two nodes were not run. A second append is refused and names the directory.
 
 - On Databricks, keep a pyramid on a Volume to append to it. A `/mnt` path or a driver path is refused, with a `Fix:` that points to a Volume. Spark resolves such a path through DBFS, so the claim would not be the pyramid's own, and would guard nothing.
 - A killed driver leaves its lease. No age rule breaks it. When no append is running, delete `<pyramid>/.gbx-append`, as the refusal says.
@@ -246,7 +246,8 @@ To serve a snapshot to a browser, put it behind a proxy that does four things:
 - answers `HEAD` with `Content-Length`, which `ZipFileStore` asks for first;
 - allows the `Range` request header in CORS, and lists `Content-Range`, `Accept-Ranges` and `Content-Length` in `Access-Control-Expose-Headers`;
 - checks the caller's credentials.
-- A `FILE MANAGED` column is not recommended for snapshots. In the preview, deleting a row does not free its file's storage.
+
+A `FILE MANAGED` column is not recommended for snapshots. In the preview, deleting a row does not free its file's storage.
 
 ## Next Steps
 

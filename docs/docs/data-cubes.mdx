@@ -166,7 +166,7 @@ A read of one level gives one tile for each chunk, with the columns `z`, `x` and
 
 The output carries GeoZarr metadata, so other tools read it without GeoBrix. GDAL 3.13, QGIS, OpenLayers, zarr-layer and deck.gl-raster read GeoZarr. A pyramid grows with its source: an append adds the new steps to every level.
 
-The `sum` resampling is exact for a source in longitude and latitude. A projected source goes through GDAL's warp, which has a known defect at cell edges ([GDAL issue 15847](https://github.com/OSGeo/gdal/issues/15847)). See [Resampling](./api/zarr-pyramids#resampling).
+The `sum` resampling is exact for a source in longitude and latitude. A projected source goes through GDAL's warp, which has a known defect at cell edges ([GDAL issue 15413](https://github.com/OSGeo/gdal/issues/15413)). GDAL 3.14 fixes it only in part ([GDAL issue 15847](https://github.com/OSGeo/gdal/issues/15847)). See [Resampling](./api/zarr-pyramids#resampling).
 
 GeoBrix writes the files and does not serve them. [`zarr_cube_layer`](./api/vizx-layers#zarr_cube_layer) draws a pyramid on a notebook map, with a slider for each dimension. [Zarr Pyramids and GeoZarr](./api/zarr-pyramids) covers the layout, append, drift and the catalog.
 

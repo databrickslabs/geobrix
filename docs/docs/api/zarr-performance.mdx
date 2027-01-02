@@ -48,6 +48,10 @@ To time reads and writes on your own data and compute, run the [Zarr at scale no
   hours.
 - **A box over many hours** reads only the chunks the box touches, in a few large reads. The GeoTIFFs
   need one file per hour.
+- **A store of many small arrays** shares read tasks, up to 16 arrays in a task. On Serverless, counting the 540
+  blocks of a store of 270 small arrays took 8.7 to 9.4 s in 17 tasks, once warm. The first read in that session took
+  33 s. In an earlier session, one array to a task took 108 s in 270 tasks, and shared tasks took 12 s. Reading up to
+  64 arrays' metadata at once took about 4 s off planning.
 
 ### Writes
 

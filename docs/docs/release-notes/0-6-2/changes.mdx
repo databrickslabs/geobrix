@@ -1,7 +1,7 @@
 ---
 title: Changes in 0.6.2
 sidebar_label: Changes
-description: Behavior in GeoBrix 0.6.2 that differs from 0.6.1 — the time coordinate of the NetCDF reader, the time label of Zarr tiles, Zarr leads, text labels, levels and the Zarr read engine, GeoZarr attributes on plain Zarr writes, Zarr sampling at the seam, the sample downloaders' retries, the time of a tile table, the time properties of vector tiles, the name of a CRS, the first call of a Python function, the Zarr store on a PySpark 4.0.0 Spark Connect session, sum resampling in a VRT mosaic and LAZ files with damaged GPS-time data.
+description: Behavior in GeoBrix 0.6.2 that differs from 0.6.1 — the time coordinate of the NetCDF reader, the time label of Zarr tiles, Zarr leads, text labels, levels and the Zarr read engine, the read of a store with many small arrays, GeoZarr attributes on plain Zarr writes, Zarr sampling at the seam, the sample downloaders' retries and Volume copies, the national CSB download, the time of a tile table, the time properties of vector tiles, the name of a CRS, the first call of a Python function, the Zarr store on a PySpark 4.0.0 Spark Connect session, sum resampling in a VRT mosaic and LAZ files with damaged GPS-time data.
 ---
 
 # Changes in 0.6.2
@@ -34,17 +34,15 @@ This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0
   - Up to 16 small arrays share a task and are read eight at a time. A store of large arrays keeps one task for each unit.
   - A `blocks` task checks only its own arrays, their coordinates and the group for changes since the plan.
   - Read tasks use the plan the driver made, and do not read the store's metadata again.
-  - Planning reads the metadata of up to 64 arrays at once, which took about 4 s off planning a 270-array store.
-  - On Serverless, two warm counts of the 540 blocks of a 270-array store took 8.7 and 9.4 s. In an earlier session, one array to a task took 108 s, and shared tasks 12 s.
+  - Planning reads the metadata of up to 64 arrays at once. [Performance and limits](../../api/zarr-performance.mdx#reads) has the measured times.
 
 ## Zarr cubes: reads {#zarr-cubes}
 
-- **A CF `forecast_period` coordinate reads as `INTERVAL DAY TO SECOND` instead of its stored number.** `sel` takes an ISO 8601 duration such as `"PT24H"`, or a `datetime.timedelta`. A duration coordinate with neither `standard_name: forecast_period` nor a `timedelta64` type reads as before.
+- **A CF `forecast_period` coordinate reads as `INTERVAL DAY TO SECOND` instead of its stored number.** [Breaking](./breaking.mdx#forecast-lead) says what to do. A duration coordinate with neither `standard_name: forecast_period` nor a `timedelta64` type reads as before.
 - **A dimension labelled by text reads as a `STRING` column with its labels, and `sel` takes the labels.** Before, such a dimension had no readable labels. A number for it is now refused as "not a text label": pass the label as a string.
 - **A dimension's coordinate is found in the nearest ancestor group, not only the array's own group and the root.** It differs only for a store with a 1-D array of the same name in a group between. The public HRRR archive now reads at its root.
-- **A store with GeoZarr multiscales reads its finest level by default; pass `level=` or name the arrays by path for another.** Before, a default read returned each level's arrays as separate variables, and a default sample was refused.
+- **A store with GeoZarr multiscales reads its finest level by default.** [Breaking](./breaking.mdx#multiscale-default) says what to do.
 - **New options `level`, `resolution`, `bbox`, `bboxCrs`, `gridCrs` and `validTime` on `zarr_gbx`, and the same parameters on `gbx_zarr_read` and the sampling functions.** A tile-matrix pyramid level read as tiles adds `z`, `x` and `y` columns. Other reads keep their columns. See [Levels, areas and forecasts](../../readers/zarr.mdx#levels-areas-and-forecasts).
-- **A `grid_crs` that names another CRS than the store's `grid_mapping` is refused for every output, blocks and tables included.** `grid_crs` gives the CRS of a store that has none; it never overrides one.
 - **A `sel` slice across the seam of a descending global longitude wraps, as it does on an ascending one.** On an axis from 359.5 down to 0.5, `slice(10, -10)` is the 20 labels across the seam. Before, it read one side only. `slice(-10, 10)` is now the long way round, 340 labels, where before it read nothing.
 
 ## Zarr cubes: writes and sampling {#zarr-cubes-writes}
@@ -55,7 +53,7 @@ This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0
 - **`gbx_zarr_sample` takes `method="bilinear"`, `key_col`, `at_cols`, `at_method`, `at_tolerance` and `version_col`.** `method="nearest"` is the default and reads as before.
 - **A nearest tie goes to the label stored first, for `sel` and for sampling alike.** On an ascending global longitude, a point exactly between the last cell and the first now reads the first cell, index 0. Before, it read the last.
 - **A single `at_method="previous"` on a mix of time and text dimensions is refused.** Text has no order. Give a dict with `"previous"` for the time and `"exact"` or `"nearest"` for the text.
-- **Pyramid values are fixed per chunk.** A pyramid's coarse levels come from a warp of one chunk at a time, at the level's own scale. So `bilinear` and `average` edge values, and `sum` at cells that lie on an edge, can differ from one whole-raster GDAL warp. The values are the same on any cluster and memory budget.
+- **Pyramid values are fixed per chunk.** A pyramid's coarse levels come from a warp of one chunk at a time, at the level's own scale. So `bilinear` and `average` edge values, and `sum` at cells that lie exactly on an edge, can differ from one whole-raster `gdalwarp`. The per-chunk warp causes this. It is not an error. The values are the same on any cluster and memory budget. The `sum` difference on a projected source is a GDAL defect ([GDAL issue 15413](https://github.com/OSGeo/gdal/issues/15413), partly fixed in GDAL 3.14 by [GDAL issue 15847](https://github.com/OSGeo/gdal/issues/15847)).
 
 ## Sample downloaders {#sample-downloaders}
 
@@ -70,8 +68,7 @@ This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0
 ## CRS names {#crs-names}
 
 - **A CRS that only resembles an EPSG code is named as itself, not by that code.**
-  - Before, a CRS close to a registry CRS got the code of the CRS it resembles. Dutch RD with a null datum shift got `EPSG:28992`, which places points about 180 m away.
-  - Now a code is named only where that code is the same CRS. Otherwise the CRS is given as WKT.
+  - Now a code is named only where that code is the same CRS. Otherwise the CRS is given as WKT. [Breaking](./breaking.mdx#crs-strings) says what to do.
   - This covers a tile `crs`, `rst_crs`, `rst_setcrs`, and the CRS of a raster or file written.
   - A CRS that is a code under another spelling keeps the code. Examples are `+proj=longlat +datum=WGS84 +no_defs` and an ESRI WKT of `EPSG:3035`.
 
@@ -119,3 +116,6 @@ This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0
   - The last chunk is lost whole too, also when the header declares more points than the file holds. In point formats 0 to 5, another header count, such as the points-by-return sum, may state the real count. The chunk is then read if it decodes to exactly that count, and a record says the header declared more.
   - LAZ has no checksum. Damage to an attribute in point formats 6 to 10, used by every COPC file, can decode to wrong values. No error or record follows. The header-bounds check covers only `x`, `y` and `z`.
   - Files that `lazrs` 0.8.2 decodes give the same values with 0.9.0. We compared 30 LAZ files and round trips of every dimension.
+
+{/* PLACEHOLDER (remove this comment with the section): notes on the product-code fixes go here, as one
+    `## <Area> {#anchor}` section for each area, in the layout of the sections above. */}

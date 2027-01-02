@@ -74,9 +74,8 @@ On a wide store, one with hundreds of arrays, small arrays share a read task. A 
 eight at a time. A store of large arrays keeps one task for each unit. Each read task checks that the store has not
 changed since the read was planned. A `blocks` task checks its own arrays, their coordinates and the group, not
 the other variables. A `table` or `tiles` task checks every array the plan looked at, so name the variables you
-read. Planning reads the metadata of up to 64 arrays at once. On Serverless, counting the 540 blocks of a store of
-270 small arrays took 8.7 to 9.4 s in 17 tasks, once warm. The first read in that session took 33 s. In an earlier
-session, one array to a task, as before 0.6.2, took 108 s in 270 tasks, and shared tasks took 12 s.
+read. Planning reads the metadata of up to 64 arrays at once. [Performance and limits](../api/zarr-performance.mdx#reads)
+gives the times measured for a store of 270 small arrays.
 
 `sel` selects by **label** and `isel` by **position**. Each is a dict of dimension to a value:
 
@@ -426,9 +425,9 @@ selected position of those dimensions, so one point's time series is its rows.
 [Zarr Sampling at Assets](../api/zarr-sampling) covers bilinear points, moving points, lines and zones, and the SQL over
 the tables they make.
 
-- Points are moved to the store's CRS and read at the **nearest cell** (`method="nearest"`), or
-  with `method="bilinear"` (since 0.6.2) blended from the four cell centres around them, as `DOUBLE`:
-  a neighbour with no data drops out and the rest are renormalised. `crs` is the CRS of points that carry no
+- Points are moved to the store's CRS and read at the **nearest cell** (`method="nearest"`).
+  With `method="bilinear"` (since 0.6.2) a point is blended from the four cell centres around it, as `DOUBLE`.
+  A neighbour with no data drops out and the rest are renormalised. `crs` is the CRS of points that carry no
   SRID of their own. An EWKB or EWKT SRID wins, and a point with neither is taken to be in the
   store's CRS.
 - A point outside the grid (more than half a cell beyond its first or last cell) gives `NULL`. A missing or empty

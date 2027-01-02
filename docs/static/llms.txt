@@ -33,6 +33,9 @@ To find a function, read the function index. To use a function, read its package
 - [VizX](https://databrickslabs.github.io/geobrix/docs/api/vizx): Notebook visualization. Python only, no SQL.
 - [GeoParquet Function Reference](https://databrickslabs.github.io/geobrix/docs/api/geoparquet-functions)
 - [Zarr Function Reference](https://databrickslabs.github.io/geobrix/docs/api/zarr-functions)
+- [Data Cubes](https://databrickslabs.github.io/geobrix/docs/data-cubes): Zarr as a governed data cube: read, write, version, query, sample and publish as GeoZarr pyramids.
+- [Zarr Pyramids and GeoZarr](https://databrickslabs.github.io/geobrix/docs/api/zarr-pyramids)
+- [Zarr Sampling at Assets](https://databrickslabs.github.io/geobrix/docs/api/zarr-sampling)
 - [STAC Client](https://databrickslabs.github.io/geobrix/docs/api/stac)
 - [Genie Helpers](https://databrickslabs.github.io/geobrix/docs/api/genie)
 - [Raster in Genie and SQL warehouses](https://databrickslabs.github.io/geobrix/docs/api/raster-in-genie)

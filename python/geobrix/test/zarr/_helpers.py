@@ -669,6 +669,14 @@ def multiscale_store(path, with_multiscales=True, coarse_first=False):
     return path
 
 
+# Dutch RD with a null datum shift: PROJ's 70% match names it EPSG:28992, another CRS about 177 m away (the CRS
+# identity sweep's fixture, test/ds/test_crs_identity.py)
+RD_NEAR = (
+    "+proj=sterea +lat_0=52.15616055555555 +lon_0=5.38763888888889 +k=0.9999079 +x_0=155000 +y_0=463000 "
+    "+ellps=bessel +towgs84=0,0,0,0,0,0,0 +units=m +no_defs"
+)
+
+
 def projected_store(path, mapping=None, nan_cols=None):
     """t over (y, x) in metres, EPSG:5070-like numbers, with a grid_mapping only when ``mapping`` is given.
     The value of cell (r, c) is ``4 r + c``; the columns in ``nan_cols`` hold NaN."""

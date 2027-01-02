@@ -327,7 +327,7 @@ def tile_levels(
     """Tile-aligned levels covering the source, finest first; the finest is never finer than the data."""
     import morecantile
 
-    from databricks.labs.gbx.core.crs import crs_to_canonical, resolve_crs
+    from databricks.labs.gbx.core.crs import crs_to_exact_canonical, resolve_crs
 
     t = tms_of(tms)
     zmax = source_zoom(tms, src_crs, transform, shape)
@@ -348,7 +348,7 @@ def tile_levels(
             f"min_zoom={min_zoom} is below {t.minzoom}. Fix: pass min_zoom >= {t.minzoom}."
         )
     w, s, e, n = _lonlat_bounds(tms, src_crs, transform, shape)
-    crs = crs_to_canonical(
+    crs = crs_to_exact_canonical(
         resolve_crs("EPSG:3857" if tms == "WebMercatorQuad" else "OGC:CRS84")
     )
     out = []
@@ -380,8 +380,11 @@ def tile_levels(
 
 
 def native_levels(src_crs: str, transform, shape, *, levels: int | None = None):
-    """Levels in the source CRS, each half the one before, until one chunk covers it (or ``levels`` of them)."""
-    from databricks.labs.gbx.core.crs import crs_to_canonical, resolve_crs
+    """Levels in the source CRS, each half the one before, until one chunk covers it (or ``levels`` of them). Each
+    level names the source CRS itself (``crs_to_exact_canonical``): an authority code only where it is that CRS, so a
+    near match such as Dutch RD with a null datum shift keeps its WKT and is not moved onto EPSG:28992.
+    """
+    from databricks.labs.gbx.core.crs import crs_to_exact_canonical, resolve_crs
 
     _check_grid(transform, shape)
     if levels is not None and levels < 1:
@@ -390,7 +393,7 @@ def native_levels(src_crs: str, transform, shape, *, levels: int | None = None):
         )
     a, _, c, _, e, f = transform
     ny, nx = shape
-    crs = crs_to_canonical(resolve_crs(src_crs))
+    crs = crs_to_exact_canonical(resolve_crs(src_crs))
     out = []
     i = 0
     while True:

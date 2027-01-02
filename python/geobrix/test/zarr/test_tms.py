@@ -5,6 +5,8 @@ import pytest
 
 morecantile = pytest.importorskip("morecantile")
 
+from test.zarr import _helpers as H  # noqa: E402
+
 from databricks.labs.gbx.zarr import _tms  # noqa: E402
 from databricks.labs.gbx.zarr.errors import ZarrUnsupported  # noqa: E402
 
@@ -209,6 +211,19 @@ def test_single_cell_source_gives_one_tile_per_level():
     assert all(lv.shape == (256, 256) for lv in levels) and levels[-1].name == "0"
     native = _tms.native_levels("EPSG:4326", ERA5, (1, 1))
     assert [lv.shape for lv in native] == [(1, 1)]
+
+
+def test_native_levels_keep_a_near_match_source_crs():
+    from databricks.labs.gbx.core.crs import crs_equal
+
+    rd = (10.0, 0.0, 155000.0, 0.0, -10.0, 463000.0)
+    for lv in _tms.native_levels(H.RD_NEAR, rd, (600, 600)):
+        assert crs_equal(lv.crs, H.RD_NEAR) and not crs_equal(lv.crs, "EPSG:28992")
+        assert not str(lv.crs).startswith("EPSG:")
+    # a CRS an EPSG code names exactly keeps its code
+    assert {lv.crs for lv in _tms.native_levels("EPSG:4326", ERA5, (80, 100))} == {
+        "EPSG:4326"
+    }
 
 
 def test_native_levels_odd_shapes_round_up():

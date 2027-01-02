@@ -487,7 +487,7 @@ def catalog_row(
     (its root ``gbx:cube`` ``extent``): ``bounds`` is the union of it and the plan's box, as the descriptor's
     extent is, so a row never says less than the pyramid holds. ``source_kind`` and ``built_by`` are asked of the session by the caller
     (:func:`source_kind`, :func:`current_user`); the row itself needs no Spark."""
-    from databricks.labs.gbx.core.crs import crs_to_canonical, resolve_crs
+    from databricks.labs.gbx.core.crs import crs_to_exact_canonical, resolve_crs
 
     check_name(name)
     check_labels(labels)
@@ -507,7 +507,7 @@ def catalog_row(
         "source_version": src.get("version"),
         "source_tag": src.get("tag"),
         "tms": plan.tms,
-        "crs": crs_to_canonical(resolve_crs(plan.levels[0].crs)),
+        "crs": crs_to_exact_canonical(resolve_crs(plan.levels[0].crs)),
         "min_zoom": min(zooms) if zooms else None,
         "max_zoom": max(zooms) if zooms else None,
         "levels": len(plan.levels),

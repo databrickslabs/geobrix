@@ -1082,3 +1082,34 @@ def test_an_append_row_bounds_are_the_union_like_the_extent(spark_delta, cat, tm
         spark_delta, str(src), out, mode="append", catalog_table=cat, labels={"k": "v"}
     )
     assert _rows(spark_delta, cat)[2]["bounds"] == pytest.approx(second, abs=1e-6)
+
+
+def test_a_native_pyramid_of_a_near_match_crs_keeps_it_in_its_levels_and_row(
+    spark_delta, cat, tmp_path
+):
+    """Dutch RD with a null datum shift is not EPSG:28992 (about 177 m away): the levels' GeoZarr attributes, their
+    grid mapping and the catalog row's ``crs`` name the source CRS itself."""
+    import glob
+
+    from databricks.labs.gbx.core.crs import crs_equal, resolve_crs
+
+    src = H.projected_store(
+        tmp_path / "rd.zarr", mapping=resolve_crs(H.RD_NEAR).to_wkt()
+    )
+    out = str(tmp_path / "p.zarr")
+    gbx_zarr_pyramid(spark_delta, str(src), out, catalog_table=cat, tms="native")
+
+    def near(text):
+        return crs_equal(text, H.RD_NEAR) and not crs_equal(text, "EPSG:28992")
+
+    row = spark_delta.table(cat).collect()[0]
+    assert near(row["crs"]) and not row["crs"].startswith("EPSG:")
+    seen = 0
+    for doc in glob.glob(f"{out}/*/**/zarr.json", recursive=True):
+        attrs = json.load(open(doc)).get("attributes") or {}
+        assert attrs.get("proj:code") in (None,), doc
+        for key in ("proj:wkt2", "crs_wkt"):
+            if key in attrs:
+                assert near(attrs[key]), (doc, key)
+                seen += 1
+    assert seen >= 2  # a level's arrays and its grid mapping

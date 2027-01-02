@@ -117,7 +117,7 @@ series:
     other_industries: [energy-utilities]
     products: [Unity Catalog, Lakebase, Model Serving, SQL warehouses]
     run:
-      - Import the whole folder into a Databricks workspace; the notebooks import the `chicago/` and `shocks/` packages beside them.
+      - Import the whole folder into a Databricks workspace; the notebooks import the `chicago/`, `lidar_lots/` and `shocks/` packages beside them.
       - Set `catalog_name` and `schema_name` in `config_nb`, and check that the Volume `data` exists.
       - Run the notebooks in numeric order. Each starts with `%run ./config_nb`.
       - Label the audit pairs of notebook 02 with the labeller, or go on with the silver labels.

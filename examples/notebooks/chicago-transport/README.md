@@ -2,7 +2,7 @@
 
 A notebook series on where trucks park and electric vehicles charge in Chicago and a 250-mile ring around it. It uses [GeoBrix](https://databrickslabs.github.io/geobrix/) and the Databricks built-in H3, ST, vector search and Lakebase features.
 
-The series builds one inventory of truck stops, truck parking, rest areas, charging sites, fuel and warehouses from public sources that you fetch yourself. It resolves the same site seen by several providers into one, first by brute force and then with the search engines Databricks ships, and measures each engine against the exact search. It then gives every charging site the facts the Department of Energy lists for it, looks at 50 DC fast-charging sites in aerial imagery, and puts measured numbers on four inputs of a simulation: how full truck parking is by hour of the week, how long a car waits at a charger, how many trucks and cars set out from where, and what a winter storm does hour by hour. Another notebook builds the road network the simulation drives on. It adds the turns, the travel time from each origin cell to its sites, and pgRouting in Lakebase.
+The series builds one inventory of truck stops, truck parking, rest areas, charging sites, fuel and warehouses from public sources that you fetch yourself. It resolves the same site seen by several providers into one, first by brute force and then with the search engines Databricks ships, and measures each engine against the exact search. It measures the lot and the canopies of each truck and charging site from USGS LiDAR, and writes a crop of each site. It then gives every charging site the facts the Department of Energy lists for it, looks at 50 DC fast-charging sites in aerial imagery, and puts measured numbers on four inputs of a simulation: how full truck parking is by hour of the week, how long a car waits at a charger, how many trucks and cars set out from where, and what a winter storm does hour by hour. Another notebook builds the road network the simulation drives on. It adds the turns, the travel time from each origin cell to its sites, and pgRouting in Lakebase.
 
 ![Overview: config_nb, notebooks 01 to 03 resolve the sites, notebooks 06 and 07 read them, and notebook 08 builds the road network.](https://raw.githubusercontent.com/databrickslabs/geobrix/main/resources/images/diagrams/chicago-transport/chicago-transport-overview.png)
 
@@ -21,6 +21,8 @@ The series builds one inventory of truck stops, truck parking, rest areas, charg
 > - **CMAP**, the Chicago Metropolitan Agency for Planning, publishes its travel demand model. You download the 3.2 GB archive yourself and credit CMAP. Its truck and visitor tables derive from data that CMAP bought, so the series never republishes them.
 > - **FAF5**, **LODES**, the **American Community Survey** and **HPMS** are federal data. See each provider's terms.
 > - **NAIP** imagery is public domain, with credit to the USDA Farm Service Agency.
+> - **USGS 3DEP** LiDAR, through the public `usgs-lidar-public` bucket and the 3DEP index, is public domain, with credit to the U.S. Geological Survey, 3D Elevation Program.
+> - **Census Bureau** state boundaries (the 2023 cartographic boundary file) are public domain.
 > - **HRRR** weather is NOAA open data, with credit to NOAA.
 > - **Esri World Gray Canvas** is the basemap of the static maps. Each map prints the credit that the tile provider supplies, "Tiles (C) Esri -- Esri, DeLorme, NAVTEQ".
 >
@@ -33,25 +35,26 @@ The series builds one inventory of truck stops, truck parking, rest areas, charg
 
 ### Capabilities
 
+- [Raster tiles, large rasters, virtual tiles and raster I/O helpers](https://databrickslabs.github.io/geobrix/docs/api/tile-structure): 6 functions, 1 Python helper.
+- [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 6 functions.
 - [Maps in notebooks with VizX: rasters, vectors, grids, PMTiles and point clouds](https://databrickslabs.github.io/geobrix/docs/api/vizx): 5 Python helpers.
-- [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](https://databrickslabs.github.io/geobrix/docs/api/stac): 3 Python helpers.
-- [Raster tiles, large rasters, virtual tiles and raster I/O helpers](https://databrickslabs.github.io/geobrix/docs/api/tile-structure): 3 functions.
-- [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers): 1 format.
-- [Process rasters in SQL and Python: clip, resample, reproject, filter and combine](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 1 function.
+- [Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders](https://databrickslabs.github.io/geobrix/docs/api/stac): 4 Python helpers.
+- [Spectral indices and terrain analysis from rasters (NDVI, slope, hillshade, viewshed)](https://databrickslabs.github.io/geobrix/docs/api/raster-functions): 3 functions.
+- [Read and write raster file formats: GeoTIFF, COG, NetCDF, EXIF and LiDAR](https://databrickslabs.github.io/geobrix/docs/readers): 2 formats.
 - [Rasters onto grids: H3, BNG, Quadbin and custom grid cells](https://databrickslabs.github.io/geobrix/docs/api/grid-raster-tessellation): 1 function.
 - [Read and write vector file formats: Shapefile, GeoPackage, File GDB and GeoJSON](https://databrickslabs.github.io/geobrix/docs/readers/vector): 1 format.
 
 ### Functions called
 
-5 functions, by SQL name. The Python API drops the `gbx_` prefix.
+16 functions, by SQL name. The Python API drops the `gbx_` prefix.
 
-`gbx_rst_clip`, `gbx_rst_fromfile`, `gbx_rst_h3_rastertogridavg`, `gbx_rst_height`, `gbx_rst_width`
+`gbx_rst_align_to`, `gbx_rst_asformat`, `gbx_rst_band`, `gbx_rst_chm`, `gbx_rst_clip`, `gbx_rst_cog_convert`, `gbx_rst_fillnodata`, `gbx_rst_frombands`, `gbx_rst_fromcontent`, `gbx_rst_fromfile`, `gbx_rst_h3_rastertogridavg`, `gbx_rst_height`, `gbx_rst_hillshade`, `gbx_rst_ndvi`, `gbx_rst_pixelwidth`, `gbx_rst_width`
 
-Python helpers: `sample.ArcGisFeatureDownloader`, `sample.NaipDownloader`, `sample.OvertureClient`, `vizx.cells_as_gdf`, `vizx.grid_layer`, `vizx.plot_interactive`, `vizx.plot_tile`, `vizx.vector_layer`.
+Python helpers: `rasterx.helpers.bin_points_tiled`, `sample.ArcGisFeatureDownloader`, `sample.NaipDownloader`, `sample.OvertureClient`, `sample.lidar.LidarDownloader`, `vizx.cells_as_gdf`, `vizx.grid_layer`, `vizx.plot_interactive`, `vizx.plot_tile`, `vizx.vector_layer`.
 
 ### Formats
 
-[`raster_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/raster), [`shapefile_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/shapefile)
+[`lidar_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/lidar), [`raster_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/raster), [`shapefile_gbx`](https://databrickslabs.github.io/geobrix/docs/readers/shapefile)
 
 ### Compute and products
 
@@ -60,7 +63,7 @@ Python helpers: `sample.ArcGisFeatureDownloader`, `sample.NaipDownloader`, `samp
 
 ### How to run
 
-1. Import the whole folder into a Databricks workspace; the notebooks import the `chicago/` and `shocks/` packages beside them.
+1. Import the whole folder into a Databricks workspace; the notebooks import the `chicago/`, `lidar_lots/` and `shocks/` packages beside them.
 2. Set `catalog_name` and `schema_name` in `config_nb`, and check that the Volume `data` exists.
 3. Run the notebooks in numeric order. Each starts with `%run ./config_nb`.
 4. Label the audit pairs of notebook 02 with the labeller, or go on with the silver labels.
@@ -125,6 +128,19 @@ Each notebook says what it needs from the one before. `config_nb` holds the shar
 - **Sites.** `sites_resolved` has 39,721 sites for 45,067 records, and 8,222 of them have a lot polygon. 2,929 sites hold records of two or more providers.
 - **The point.** It is the anchor's for 31,499 sites, the members' centroid for 8,134 and the centre of a lot cell for 88.
 - **Capacity.** `site_capacity_l0` holds the capacity the providers state (10,875 rows). `site_footprint_prior` holds the count a lot of that area would hold, for 6,142 sites.
+
+### 04 — LiDAR lots, canopies and the site crops
+
+- **What it does.** For each site it reads the USGS 3DEP LiDAR points in a window around it. It turns them into a surface, a terrain and a height grid at 0.5 m. From those it measures the lot, its usable area and the canopies over pumps and chargers.
+- **The sites.** Every truck site with a stated number of spaces and a lot polygon, up to `SHOWCASE_COOK_SITES` truck stops and truck parking sites on the 2017 Cook County flight, and the 50 DC sites of notebook 06.
+- **The flight.** Each site takes the best 3DEP flight over it with an Entwine Point Tile (EPT) project on the public bucket: the best quality level, then the newest. Cook County was flown at night in April and May 2017 with Geiger-mode lidar at quality level 1.
+- **The time of each point.** The points carry GPS time, so each pass over a site has a date and a minute. The Alsip truck stop has two night passes.
+- **The lot.** The flat, paved cells inside the site's lot polygon, less its buildings, canopies and planted strips (NAIP NDVI). The polygon is required; a site without one gets its canopies only.
+- **The canopies.** Roofs 4 to 7 m above the ground, 60 to 1,500 m², with ground seen under at least a quarter of them. A trailer roof at about 4.1 m is not one: the 3DEP classifier does not call it a building. A store roof has walls, so little ground is seen under it. Their area goes to `canopy_m2` of notebook 06.
+- **The lot model.** `log(spaces)` against the log of the usable area and the lot's shape, fitted on the sites outside Indiana, with a split conformal 90% interval. Indiana's sites are held out to score it. The model is registered in Unity Catalog as `lot_area_model`, and `site_capacity_l1` holds the prediction for every truck lot.
+- **The crops.** A folder for each site under `crops/` on the Volume: the points as LAZ, the grids as Cloud Optimized GeoTIFFs, a shaded relief, the NAIP image and a `meta.json`. `site_crop` lists the files.
+- **Tables.** `site_flights`, `site_points`, `site_passes`, `site_rasters`, `site_lot`, `site_canopy`, `site_capacity_l1` and `site_crop`. The first cells create or check all eight before any download.
+- **Run it before notebook 06.** Notebook 06 reads `site_lot` and `site_canopy`.
 
 ### 06 — The electric charging sites
 
@@ -233,6 +249,7 @@ Without the app, `chicago.labeller` writes a self-contained labeller page to you
 | `01_land_providers.ipynb` | The providers to `poi_std`. |
 | `02_bruteforce_resolution.ipynb` | Candidate pairs, scores, calibration and links. |
 | `03_engine_resolution.ipynb` | The search engines, the judge and `sites_resolved`. |
+| `04_lidar_lots_canopies.ipynb` | The LiDAR of each site, its lot and canopies, the lot model and the site crops. |
 | `06_ev_site_profile.ipynb` | The charging sites and the NAIP chips. |
 | `07_grounding.ipynb` | Truck parking occupancy, charger queues, demand and weather. |
 | `08_road_network.ipynb` | The two-tier road graph, its turns, the travel times from cells to sites and pgRouting in Lakebase. |
@@ -241,9 +258,10 @@ Without the app, `chicago.labeller` writes a self-contained labeller page to you
 | `10_shocks.ipynb` | A closed bridge, a storm and a burst of trucks, each against the same day with no shock. |
 | `chicago/` | The example package the notebooks import: fetchers, the crosswalk, the resolution rule, the engines, the labeller and the models. Import it with the notebooks. |
 | `shocks/` | The package notebook 10 imports: the bridge pick, the storm's factors, the burst and the edits of the inputs. It sits beside `chicago/`, so a change to it leaves the fit of Part 9a valid. |
+| `lidar_lots/` | The package notebook 04 imports: the flight of a site, the GPS time rule, the lot and canopy rules and the crop writer. It sits beside `chicago/`, so a change to it leaves the fit of Part 9a valid. |
 | `tools/label_app.py` | The local labelling app: pull the pairs, label in your browser, sync to the Volume and `audit_labels`. |
 | `jobs/tpims_poll.py` | The TPIMS poll job. |
-| `tests/` | Offline tests of `chicago/` and `shocks/`; they need no network. |
+| `tests/` | Offline tests of `chicago/`, `shocks/` and `lidar_lots/`; they need no network. |
 
 ## Prerequisites
 

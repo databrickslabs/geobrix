@@ -121,7 +121,7 @@ series:
       - Set `catalog_name` and `schema_name` in `config_nb`, and check that the Volume `data` exists.
       - Run the notebooks in numeric order. Each starts with `%run ./config_nb`.
       - Label the audit pairs of notebook 02 with the labeller, or go on with the silver labels.
-    compute: Serverless environment 6, with no JAR. Notebook 03 also uses a Lakebase project and an AI Search endpoint. Notebook 12 runs on a SQL warehouse.
+    compute: "Serverless environment 6, with no JAR. Notebook 03 also uses a Lakebase project and an AI Search endpoint. Notebook 12 runs on a SQL warehouse: `--warehouse-id ID --param catalog=CATALOG --param schema=SCHEMA`."
     tier: bronze
     tested_with: "0.6.1"
     screenshot: resources/images/screenshots/chicago-transport/chicago-nb01-ring-map.png

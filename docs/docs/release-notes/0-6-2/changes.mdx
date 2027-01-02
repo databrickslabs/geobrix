@@ -1,7 +1,7 @@
 ---
 title: Changes in 0.6.2
 sidebar_label: Changes
-description: Behavior in GeoBrix 0.6.2 that differs from 0.6.1 — the time coordinate of the NetCDF reader, the time label of Zarr tiles, Zarr leads, text labels, levels and the Zarr read engine, the read of a store with many small arrays, GeoZarr attributes on plain Zarr writes, Zarr sampling at the seam, the sample downloaders' retries and Volume copies, the national CSB download, the time of a tile table, the time properties of vector tiles, the name of a CRS, the first call of a Python function, the Zarr store on a PySpark 4.0.0 Spark Connect session, sum resampling in a VRT mosaic and LAZ files with damaged GPS-time data.
+description: Behavior in GeoBrix 0.6.2 that differs from 0.6.1 — the time coordinate of the NetCDF reader, the time label of Zarr tiles, Zarr leads, text labels, levels and the Zarr read engine, the read of a store with many small arrays, GeoZarr attributes on plain Zarr writes, Zarr sampling at the seam, the sample downloaders' retries and Volume copies, the national CSB download, the time of a tile table, the time properties of vector tiles, the name of a CRS, the first call of a Python function, the Zarr store on a PySpark 4.0.0 Spark Connect session, sum resampling in a VRT mosaic, three Unity Catalog raster functions and LAZ files with damaged GPS-time data.
 ---
 
 # Changes in 0.6.2
@@ -107,6 +107,10 @@ This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0
   - GDAL's `sum` kernel can undercount a cell whose west edge lies exactly on a source cell edge. Such a cell can read as low as 0.78 of its true sum, and 0.5 in an overview. GDAL 3.13 and earlier have the defect ([GDAL issue 15413](https://github.com/OSGeo/gdal/issues/15413)). GDAL 3.14 fixes it only for pixels that map to exact rectangles ([GDAL issue 15847](https://github.com/OSGeo/gdal/issues/15847)).
   - A member in the same CRS as the mosaic is exact, and `average` and the other resamplings are not affected. GDAL reads the VRT when a window is read, so GeoBrix cannot correct the values.
   - The warning appears once per call.
+
+## Unity Catalog functions {#uc-functions}
+
+- **Three [Unity Catalog](../../api/uc-functions.mdx) raster functions no longer fail for lack of PySpark.** They are `gbx_rst_buildoverviews`, `gbx_rst_getsubdataset` and `gbx_rst_fromfile`. A UC function runs where PySpark is not installed, and these three imported it. Before, a call could fail with `No module named 'pyspark'`.
 
 ## LiDAR reader {#lidar}
 

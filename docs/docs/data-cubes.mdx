@@ -117,7 +117,7 @@ Sampling turns a cube into the time series of your assets. `gbx_zarr_sample` rea
   testFile="docs/tests/python/api/test_data_cubes_examples.py"
   outputConstant="SAMPLE_A_POINT_output" />
 
-The example prints version 2, not 1. A tag is itself a commit, so a read of `tag:reviewed` reports the version the tag made.
+The example prints version 1, the version that the tag `reviewed` holds. A read of the tag reports that version, whatever has been written since.
 
 [Zarr Sampling at Assets](./api/zarr-sampling) covers moving points, lines, zones and the asset tables that sampling makes.
 

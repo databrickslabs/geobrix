@@ -68,7 +68,7 @@ READ_A_LEVEL_output = """
 4 tiles of level 1
 """
 SAMPLE_A_POINT_output = """
-301.875 from version 2
+301.875 from version 1
 """
 BUILD_A_PYRAMID_output = """
 2 levels, 6 steps, built from tag reviewed

@@ -91,6 +91,12 @@ geobrix-formats:
   - title: Read a cut of a Zarr store as a table of cells
     source: docs/tests/python/api/zarr_functions_examples.py
     marker: read_a_store
+  - title: Build a web map pyramid of a Zarr cube and list it in a catalog table
+    source: docs/tests/python/api/zarr_cubes_examples.py
+    marker: build_a_pyramid
+  - title: Sample a cube at points, blending the four cells around each
+    source: docs/tests/python/api/zarr_cubes_examples.py
+    marker: sample_bilinear
   - title: Read GeoParquet files
     source: docs/tests-dbr/python/formats/geoparquet_read_examples.py
     marker: read_default

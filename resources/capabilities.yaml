@@ -169,21 +169,29 @@ guides:
     summary: >-
       Search STAC catalogs and download imagery and elevation data, or pull NASA Earthdata products. The sample
       downloaders fetch open datasets for the examples: Overture buildings, NAIP, 3DEP elevation, LiDAR, Sentinel-5P,
-      EMIT, HLS, WorldPop, gridded weather, University Lands wells and any ArcGIS feature layer. The sample data bundles are in the
+      EMIT, HLS, WorldPop, gridded weather, NOAA HRRR hourly analyses as a Zarr cube, EIA pipeline lines, AIS ship positions,
+      NOAA GEFS forecast messages, University Lands wells and any ArcGIS feature layer. The sample data bundles are in the
       get-started guide.
     docs:
       - api/stac
+      - sample-data/hrrr-zarr-downloader
+      - sample-data/eia-pipelines-downloader
+      - sample-data/ais-downloader
+      - sample-data/gefs-downloader
     packages: [stac, earthdata, sample]
-    tags: [stac, earthdata, nasa, imagery, satellite, download, catalog, naip, hls, sample, downloader, overture, dem, open-data, arcgis, featureserver]
+    tags: [stac, earthdata, nasa, imagery, satellite, download, catalog, naip, hls, sample, downloader, overture, dem, open-data, arcgis, featureserver, hrrr, eia, pipelines, ais, ships, gefs, forecast]
     skill: geobrix
 
   - id: geobrix-guide-zarr-data-cubes
     title: "Zarr data cubes: read, write, version and maintain Zarr stores"
     summary: >-
       Read and write Zarr arrays as tables, register stores in Unity Catalog and write them transactionally. Covers
-      versions, time travel, tags, retention, optimize, pyramids, sampling and performance limits.
+      versions, time travel, tags, retention, optimize and performance limits. Build GeoZarr web map pyramids with
+      gbx_zarr_pyramid and list them in a catalog table. Sample a cube at points, tracks, lines and zones with
+      gbx_zarr_sample, gbx_zarr_sample_lines and gbx_zarr_zonal_stats.
     docs:
       - readers/zarr
+      - data-cubes
       - writers/zarr
       - api/zarr-functions
       - api/zarr-stores
@@ -196,7 +204,7 @@ guides:
       - api/zarr-sampling
     datasources: [zarr_gbx]
     packages: [zarr]
-    tags: [zarr, data-cube, array, netcdf, weather, climate, versions, time-travel, transactions]
+    tags: [zarr, data-cube, array, netcdf, weather, climate, versions, time-travel, transactions, geozarr, pyramid, web-map, sampling, zonal-stats, catalog, forecast]
     skill: geobrix-formats
 
   - id: geobrix-guide-geo-ai-rasters

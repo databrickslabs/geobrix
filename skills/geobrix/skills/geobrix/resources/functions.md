@@ -18,9 +18,9 @@ Python packages: `databricks.labs.gbx.drivers`.
 
 ## Find and download imagery and open datasets: STAC, NASA Earthdata and the sample downloaders
 
-Search STAC catalogs and download imagery and elevation data, or pull NASA Earthdata products. The sample downloaders fetch open datasets for the examples: Overture buildings, NAIP, 3DEP elevation, LiDAR, Sentinel-5P, EMIT, HLS, WorldPop, gridded weather, University Lands wells and any ArcGIS feature layer. The sample data bundles are in the get-started guide.
+Search STAC catalogs and download imagery and elevation data, or pull NASA Earthdata products. The sample downloaders fetch open datasets for the examples: Overture buildings, NAIP, 3DEP elevation, LiDAR, Sentinel-5P, EMIT, HLS, WorldPop, gridded weather, NOAA HRRR hourly analyses as a Zarr cube, EIA pipeline lines, AIS ship positions, NOAA GEFS forecast messages, University Lands wells and any ArcGIS feature layer. The sample data bundles are in the get-started guide.
 
-Read more: [STAC Client](https://databrickslabs.github.io/geobrix/docs/api/stac).
+Read more: [STAC Client](https://databrickslabs.github.io/geobrix/docs/api/stac), [HRRR Downloader](https://databrickslabs.github.io/geobrix/docs/sample-data/hrrr-zarr-downloader), [EIA Pipelines Downloader](https://databrickslabs.github.io/geobrix/docs/sample-data/eia-pipelines-downloader), [AIS Downloader](https://databrickslabs.github.io/geobrix/docs/sample-data/ais-downloader).
 
 This guide has no SQL function.
 

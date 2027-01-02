@@ -77,6 +77,51 @@ def read_a_store(spark, table):
     return cells
 ```
 
+## Build a web map pyramid of a Zarr cube and list it in a catalog table
+
+Source: [`docs/tests/python/api/zarr_cubes_examples.py`](https://github.com/databrickslabs/geobrix/blob/main/docs/tests/python/api/zarr_cubes_examples.py) (`build_a_pyramid`)
+
+Run by: `docs/tests/python/api/test_zarr_cubes_examples.py::test_build_a_pyramid`.
+
+Prerequisites: a function that takes `spark`, `store`, `pyramid`, `catalog`; imports `databricks.labs.gbx.zarr`.
+
+```python
+def build_a_pyramid(spark, store, pyramid, catalog):
+    from databricks.labs.gbx.zarr import gbx_zarr_pyramid
+
+    built = gbx_zarr_pyramid(
+        spark,
+        store,
+        pyramid,
+        variables=["t2m"],
+        catalog_table=catalog,
+        name="era5-t2m",
+        labels={"tier": "public"},
+    )
+    print(built["levels"], built["steps_written"])
+    return built
+```
+
+## Sample a cube at points, blending the four cells around each
+
+Source: [`docs/tests/python/api/zarr_cubes_examples.py`](https://github.com/databrickslabs/geobrix/blob/main/docs/tests/python/api/zarr_cubes_examples.py) (`sample_bilinear`)
+
+Run by: `docs/tests/python/api/test_zarr_cubes_examples.py::test_sample_bilinear`.
+
+Prerequisites: a function that takes `spark`, `cube`; imports `databricks.labs.gbx.zarr`.
+
+```python
+def sample_bilinear(spark, cube):
+    from databricks.labs.gbx.zarr import gbx_zarr_sample
+
+    points = spark.createDataFrame([("POINT(2.5 48.5)",)], ["geom"])
+    hour = {"time": "2023-01-01T06:00"}
+    nearest = gbx_zarr_sample(spark, points, cube, variables=["t2m"], sel=hour)
+    blended = gbx_zarr_sample(spark, points, cube, variables=["t2m"], sel=hour, method="bilinear")
+    print(nearest.first()["t2m"], round(blended.first()["t2m"], 3))
+    return blended
+```
+
 ## Read GeoParquet files
 
 Source: [`docs/tests-dbr/python/formats/geoparquet_read_examples.py`](https://github.com/databrickslabs/geobrix/blob/main/docs/tests-dbr/python/formats/geoparquet_read_examples.py) (`read_default`)

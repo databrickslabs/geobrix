@@ -492,13 +492,13 @@ def test_notebook_04_checks_times_in_utc_in_any_session_zone():
     )  # the widest hour found by instant
 
 
-def _utc_helper():
-    """The ``utc`` function of notebook 04, as the notebook defines it."""
+def _utc_helper(notebook=NOTEBOOK_04):
+    """The ``utc`` function of ``notebook``, as the notebook defines it."""
     import textwrap
 
     from pyspark.sql import functions as F
 
-    code = _code_of(NOTEBOOK_04)
+    code = _code_of(notebook)
     start = code.index("def utc(column):")
     end = code.index("TIMESTAMP_NTZ'1970-01-01 00:00:00')\")", start)
     block = code[code.rindex("\n", 0, start) + 1 : code.index("\n", end) + 1]
@@ -541,3 +541,87 @@ def test_the_notebook_04_utc_helper_gives_the_utc_hour_in_a_new_york_session(
         )  # the instant itself
     finally:
         spark_delta.conf.set("spark.sql.session.timeZone", before)
+
+
+def _all_cells_of(notebook):
+    """Every code cell of ``notebook``, the %sql cells too, joined."""
+    cells = json.loads(notebook.read_text())["cells"]
+    return "\n".join("".join(c["source"]) for c in cells if c["cell_type"] == "code")
+
+
+def test_notebook_01_groups_and_prints_times_in_utc_in_any_session_zone():
+    """The coldest hour, the in-place check, the printed times and the daily figures take each time's UTC wall time,
+    or its instant, so a session in another zone gives the same outputs."""
+    code = _all_cells_of(NOTEBOOK_01)
+    assert (
+        "timestampadd(MICROSECOND, unix_micros(`{column}`), TIMESTAMP_NTZ'1970-01-01 00:00:00')"
+        in code
+    )
+    for where in (
+        'utc("time").alias("time_utc"), "mean_t2m").first()',  # the coldest hour
+        'one_hour = coldest["time_utc"].strftime(',
+        'wells_t.where(F.unix_micros("time") == coldest["time_us"])',  # the in-place check, by instant
+        'utc("time").alias("time_utc"), "t2m", "u10", "v10", "cube_version").show(4)',
+        "date(timestampadd(MICROSECOND, unix_micros(time), TIMESTAMP_NTZ'1970-01-01 00:00:00')) AS day",
+        "AS first_start_utc",
+        "AS last_end_utc",
+        "AS coldest_hour_utc",
+    ):
+        assert where in code, where
+    for gone in ("date(time)", 'F.lit(coldest["time"])', 'coldest["time"].strftime'):
+        assert gone not in code, gone
+
+
+def test_the_notebook_01_utc_day_is_the_utc_day_in_a_chicago_session(spark_delta):
+    """03:00Z on 2021-02-15 is 21:00 on 02-14 in Chicago: the daily figures must still count it on 02-15."""
+    import datetime as dt
+
+    from pyspark.sql import functions as F
+
+    utc = _utc_helper(NOTEBOOK_01)
+    seconds = int(dt.datetime(2021, 2, 15, 3, tzinfo=dt.timezone.utc).timestamp())
+    before = spark_delta.conf.get("spark.sql.session.timeZone")
+    spark_delta.conf.set("spark.sql.session.timeZone", "America/Chicago")
+    try:
+        df = spark_delta.range(1).select(
+            F.timestamp_seconds(F.lit(seconds)).alias("time")
+        )
+        row = df.select(
+            F.to_date(utc("time")).alias("day"), F.to_date("time").alias("local_day")
+        ).first()
+        assert row["day"] == dt.date(2021, 2, 15)
+        assert row["local_day"] == dt.date(
+            2021, 2, 14
+        )  # what date(time) gave in this session
+    finally:
+        spark_delta.conf.set("spark.sql.session.timeZone", before)
+
+
+def test_notebook_04_reads_the_blocks_of_the_store_in_one_collect():
+    """Each collect of a read frame runs a Spark job, so the store-reads step collects the blocks once."""
+    code = _code_of(NOTEBOOK_04)
+    assert '.where(F.col("variable").isin(VARIABLES)).collect())' in code
+    assert 'blocks.where(F.col("variable") == v).collect()' not in code
+
+
+def test_config_nb_reads_the_start_file_once(tmp_path):
+    """The helper cell takes RUN_T0 from the start file and removes it, so a later run of the cell alone never takes an
+    old start time."""
+    path = "/tmp/gbx_data_cubes_t0"
+    held = open(path).read() if os.path.exists(path) else None
+    try:
+        with open(path, "w") as fh:
+            fh.write("1234.5")
+        ns = {"spark": None, "FORCE_RELOAD": False}
+        exec(compile(_helper_cell(), str(CONFIG_NB), "exec"), ns)
+        assert ns["RUN_T0"] == 1234.5
+        assert not os.path.exists(path)
+        ns = {"spark": None, "FORCE_RELOAD": False}
+        exec(compile(_helper_cell(), str(CONFIG_NB), "exec"), ns)
+        assert ns["RUN_T0"] > 1234.5  # no file: the time the cell ran
+    finally:
+        if held is not None:
+            with open(path, "w") as fh:
+                fh.write(held)
+        elif os.path.exists(path):
+            os.remove(path)

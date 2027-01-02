@@ -81,15 +81,15 @@ The notebook needs no JAR. It targets **Serverless environment 6** with the env6
 
 ### What the run measured
 
-On Serverless environment 6, a cold run of the whole notebook takes 8.0 minutes. Downloads and copies are included. A rerun keeps each step whose input is the same, and builds again each step whose input changed. A separate second run on the same Volume kept every step and took 199 seconds, against 479 for the first. Its outputs are not the ones in the notebook. The install and the wheel check take about 53 seconds of it, and the compute starting about 40. The checks that keep a step take about 8 seconds. The other 97 seconds are work a run does each time, such as reading the wells file again, the in-place check and the two maps. Only the `default` size was run.
+On Serverless environment 6, a cold run of the whole notebook takes 8.1 minutes, 485 seconds. Downloads and copies are included. A rerun keeps each step whose input is the same, and builds again each step whose input changed. A separate second run on the same Volume kept every step and took 201 seconds. Its outputs are not the ones in the notebook. The install and the wheel check take about 52 seconds of it, and the compute starting about 39. The other 110 seconds are work a run does each time, such as reading the wells file again, the in-place check and the two maps. Only the `default` size was run.
 
 | Step | Result |
 |---|---|
-| Copy 192 hours of 3 variables | 62 s, 0.32 s an hour. The cube is 120 x 133 cells of 3 km, in 14 files and 8.1 MB. |
-| Sample the wells | 5,520,576 well-hours in 48 s, about 116,000 a second. The time is end to end: the sample, the Delta write and the count. |
-| Sample the pipeline segments | 1,802,880 samples in 22 s. 1,475 segments, 9,390 cells an hour, 18,897 km. |
-| Native pyramid | 1 level, 16 objects, 7.9 MB, 16 s. |
-| Web map pyramid | 7 levels, z0 to z6, 106 objects, 35.8 MB, 80 s. Level z6 is 25.5 MB. The six coarser levels add 10.1 MB, and the root metadata 0.2 MB. |
+| Copy 192 hours of 3 variables | 59 s, 0.31 s an hour. The cube is 120 x 133 cells of 3 km, in 14 files and 8.1 MB. |
+| Sample the wells | 5,520,576 well-hours in 37 s, about 149,000 a second. The time is end to end: the sample, the Delta write and the count. |
+| Sample the pipeline segments | 1,802,880 samples in 18 s. 1,475 segments, 9,390 cells an hour, 18,897 km. |
+| Native pyramid | 1 level, 16 objects, 7.9 MB, 10 s. |
+| Web map pyramid | 7 levels, z0 to z6, 106 objects, 35.8 MB, 73 s. Level z6 is 25.5 MB. The six coarser levels add 10.1 MB, and the root metadata 0.2 MB. |
 
 The two pyramids have different numbers of levels, so their sizes do not rank them. The finest web map level is 3.2 times the native level. The archive stores float16 numbers. On one local core, decoding one 150 x 150 chunk takes 0.4 ms, and widening it to float64 takes 0.02 ms. Decoding is not a cost here.
 
@@ -131,16 +131,16 @@ Coverage is the share of a field's area over cells with data. A field that reach
 
 ### What the run measured
 
-On Serverless environment 6, a cold run of the whole notebook takes 7.1 minutes, 427 seconds. Downloads and copies are included. A separate second run on the same Volume kept every step and took 144 seconds, the install included. Its outputs are not the ones in the notebook. Only the `default` size was run.
+On Serverless environment 6, a cold run of the whole notebook takes 7.0 minutes, 420 seconds. Downloads and copies are included. A separate second run on the same Volume kept every step and took 132 seconds, the install included. Its outputs are not the ones in the notebook. Only the `default` size was run.
 
 | Step | Result |
 |---|---|
-| Copy the national field zip and clip it to Iowa | 148 s for the 3.8 GB zip and 628,672 Iowa fields. |
-| Keep the Story County corn fields | 2,851 fields in 40 s, with their polygons in EPSG:5070. |
+| Copy the national field zip and clip it to Iowa | 158 s for the 3.8 GB zip and 628,672 Iowa fields. |
+| Keep the Story County corn fields | 2,851 fields in 39 s, with their polygons in EPSG:5070. |
 | Copy two gridMET files | 11 s for 151.3 MB and 137.4 MB. |
-| Write the cube | 50 s. Each variable is 366 days x 80 x 159 cells. The store is 9 files and 10.7 MB. |
-| Zonal statistics | 610,114 field-days in 23 s, 0.038 s for 1,000 fields a day. The time is end to end: the statistics, the Delta write and the count. |
-| Native pyramid | 10 objects, 3.5 MB, 14 s. |
+| Write the cube | 52 s. Each variable is 366 days x 80 x 159 cells. The store is 9 files and 10.7 MB. |
+| Zonal statistics | 610,114 field-days in 19 s, 0.031 s for 1,000 fields a day. The time is end to end: the statistics, the Delta write and the count. |
+| Native pyramid | 10 objects, 3.5 MB, 9 s. |
 
 ### What the season shows
 
@@ -178,15 +178,15 @@ It takes the positions and the cube through five steps:
 
 ### What the run measured
 
-On Serverless environment 6, a cold run of the whole notebook takes 6.0 minutes, 358 seconds. Downloads and copies are included. A separate second run on the same Volume kept every step and took 154 seconds, the install included. Its outputs are not the ones in the notebook. Only the `default` size was run on Serverless.
+On Serverless environment 6, a cold run of the whole notebook takes 5.3 minutes, 316 seconds. Downloads and copies are included. A separate second run on the same Volume kept every step and took 158 seconds, the install included. Its outputs are not the ones in the notebook. Only the `default` size was run on Serverless.
 
 | Step | Result |
 |---|---|
-| Copy five days of AIS | 57 s. 42.4 million reports read, 508,043 positions of 1,270 ships kept. |
-| Copy 121 hours of 3 variables | 16 s. The cube is 53 x 73 cells, in 382 files and 4.5 MB. |
-| Register the cube | 26 s. |
-| Sample each position at its own time | 508,043 positions in 80 s, about 6,400 a second. The time is end to end: the sample, the Delta write and the count. Each of the 363 chunks it needs is read once. |
-| Build the ship-hours | 91,659 ship-hours in 6 s. |
+| Copy five days of AIS | 63 s. 42.4 million reports read, 508,043 positions of 1,270 ships kept. |
+| Copy 121 hours of 3 variables | 20 s. The cube is 53 x 73 cells, in 382 files and 4.5 MB. |
+| Register the cube | 21 s. |
+| Sample each position at its own time | 508,043 positions in 76 s, about 6,700 a second. The time is end to end: the sample, the Delta write and the count. Each of the 363 chunks it needs is read once. |
+| Build the ship-hours | 91,659 ship-hours in 5 s. |
 
 One chunk of the source holds one hour of the whole globe, so the copy reads 363 chunks, 1,022 MB, whatever the box. That fetch takes about 3 seconds. Most of the copy is writing the 382 small files to the Volume, 16 at a time.
 
@@ -222,22 +222,22 @@ It takes the forecast through six steps:
 
 ### What the run measured
 
-On Serverless environment 6, a cold run of the whole notebook takes 11.1 minutes, 667 seconds. Downloads are included. A separate second run on the same Volume kept every step and took 224 seconds, the install included. Its outputs are not the ones in the notebook. Only the `default` size was run on Serverless.
+On Serverless environment 6, a cold run of the whole notebook takes 10.4 minutes, 623 seconds. Downloads are included. A separate second run on the same Volume kept every step and took 291 seconds, the install included. Of those, 149 seconds came before its first cell, while the job and its environment started. Its outputs are not the ones in the notebook. Only the `default` size was run on Serverless.
 
 Each step records its time, and the last code cell lists them. The rows below are from that list.
 
 | Step | Result |
 |---|---|
-| Start the job and its environment | 46 s before the first cell: the job's 667 s less the notebook's 621 s. |
-| Set up | 50 s: `config_nb` and the wheel check. |
-| Fetch three runs | 99 s. Each run of 126 files took 25 to 27 s, and the sizes by `HEAD` 6 s in all. The rest is the file listings, checks and stamps on the Volume. The first run read 92.4 MB of messages and indexes, 4.8% of its 1,919 MB of whole files. |
-| Read the GRIB files into tiles and write the store | 267 s, the longest step. The 1,134 tiles took 222 s; it is the first Spark step, so it includes the start of the Serverless workers. The store took 36 s: 2 runs x 21 leads x 6 members x 3 variables, 23 files, 3.8 MB. |
-| Read the store back | 33 s: its blocks, its attributes and a listing of its files. |
-| Build the pyramid | 38 s: zoom 0 to 2, 36 shard files, 7.8 MB. A shard file holds the 21 leads of one run and one member. |
-| Draw the viewer | 10 s: 252 frames, within `max_frames` of 256. The page embeds 2.4 MB. |
-| Read one valid hour | 16 s. |
-| Sample the ports | 19 s with the checks: 1,764 rows, with no empty value. The ensemble took 5 s. |
-| Append the next run | The store in 28 s, and the pyramid in 37 s: 18 shard files. The valid-hour read after it, 14 s. |
+| Start the job and its environment | 33 s before the first cell: the job's 623 s less the notebook's 591 s. |
+| Set up | 70 s: `config_nb` and the wheel check. |
+| Fetch three runs | 97 s. Each run of 126 files took 24 to 26 s, and the sizes by `HEAD` 6 s in all. The rest is the file listings, checks and stamps on the Volume. The first run read 92.4 MB of messages and indexes, 4.8% of its 1,919 MB of whole files. |
+| Read the GRIB files into tiles and write the store | 271 s, the longest step. The 1,134 tiles took 227 s; it is the first Spark step, so it includes the start of the Serverless workers. The store took 35 s: 2 runs x 21 leads x 6 members x 3 variables, 23 files, 3.8 MB. |
+| Read the store back | 15 s: its blocks, its attributes and a listing of its files. |
+| Build the pyramid | 32 s: zoom 0 to 2, 36 shard files, 7.8 MB. A shard file holds the 21 leads of one run and one member. |
+| Draw the viewer | 9 s: 252 frames, within `max_frames` of 256. The page embeds 2.4 MB. |
+| Read one valid hour | 7 s. |
+| Sample the ports | 12 s with the checks: 1,764 rows, with no empty value. The ensemble took 5 s. |
+| Append the next run | The store in 28 s, and the pyramid in 30 s: 18 shard files. The valid-hour read after it, 7 s. |
 | Not in a timed step | 4 s: the two `%sql` cells and the time between cells. |
 
 Each GRIB file is opened over the Volume by the reader, then for each band's keys and for the split. Those opens, and the start of the workers, are most of the tile step.

@@ -395,3 +395,22 @@ def test_the_exact_sum_is_gdals_sum_where_no_edges_meet(kind, ratio):
     assert np.isnan(ref).sum() < ref.size // 2
     np.testing.assert_array_equal(np.isnan(got), np.isnan(ref))
     np.testing.assert_allclose(got, ref, rtol=1e-9, atol=0, equal_nan=True)
+
+
+def test_a_sum_that_gdal_warps_warns_once_a_build(spark_delta, tmp_path):
+    """A projected source's ``sum`` goes through GDAL's sum warp, which can come out short where a level cell edge is
+    a source cell edge (GDAL #15847; 3.14 fixes only exactly rectangular pixels): one warning a build, as the VRT
+    mosaic gives. A lon/lat source takes the exact sum and a native pyramid copies the cells: no warning.
+    """
+    import warnings
+
+    src = str(H.projected_store(tmp_path / "p.zarr", mapping="EPSG:5070"))
+    with pytest.warns(UserWarning, match=r"resampling='sum'.*GDAL.*15847") as got:
+        gbx_zarr_pyramid(spark_delta, src, str(tmp_path / "w.zarr"), resampling="sum")
+    assert len([w for w in got if "resampling='sum'" in str(w.message)]) == 1
+    lonlat = _store(tmp_path / "s.zarr", _holey((240, 480), 3), ERA5_LAT, ERA5_LON)
+    for path, kw in ((lonlat, {}), (src, {"tms": "native"})):
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            gbx_zarr_pyramid(spark_delta, path, str(tmp_path / f"q{len(kw)}.zarr"), resampling="sum", **kw)  # fmt: skip
+        assert not [w for w in seen if "resampling='sum'" in str(w.message)], path

@@ -20,6 +20,7 @@ import math
 import os
 import types
 import uuid
+import warnings
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -2250,11 +2251,46 @@ def _build_of(
     )
 
 
+def _warn_gdal_sum(b: _Build) -> None:
+    """Warn, once a build, that a ``sum`` GDAL warps can come out short, as the VRT mosaic does for the same defect.
+
+    A ``sum`` of a lon/lat source on a lon/lat or Web Mercator level is ``_exact_sum``; any other warped ``sum`` (a
+    projected source, or a lon/lat grid the exact sum does not take) is GDAL's sum kernel, which clips each level cell
+    against the source cells as a polygon and can count too little in a cell whose edge lies exactly on a source cell
+    edge. A native pyramid warps nothing (the finest level is the source, the coarser ones are exact 2x sums).
+    """
+    if b.native:
+        return
+    finest = b.order[0]
+    names = sorted(
+        {v for (lv, v), a in b.arrays.items() if lv == finest and a.method == "sum"}
+    )
+    if not names:
+        return
+    lv = b.levels[finest]
+    if (
+        _exact_sum.separable_kind(b.src_crs, lv.crs, b.src_transform, b.src_shape)
+        is not None
+    ):
+        return
+    warnings.warn(
+        f"resampling='sum' of {', '.join(names)} goes through GDAL's warp from the source CRS, whose sum kernel "
+        "(GDAL 3.13 and earlier; 3.14 fixes only exactly rectangular pixels) can count too little in a level cell "
+        "whose edge lies exactly on a source cell edge, by up to half. A lon/lat source takes GeoBrix's exact sum, "
+        "and resampling='average' is not affected. See https://github.com/OSGeo/gdal/issues/15413 and "
+        "https://github.com/OSGeo/gdal/issues/15847.",
+        UserWarning,
+        stacklevel=4,
+    )
+
+
 def _run_levels(spark, plan, b: _Build) -> tuple[int, int]:
-    """One Spark pass per level, finest first: ``(objects, bytes)`` written."""
+    """One Spark pass per level, finest first: ``(objects, bytes)`` written. A ``sum`` GDAL warps warns first
+    (``_warn_gdal_sum``)."""
     from databricks.labs.gbx.zarr._access import bounded_closure
     from databricks.labs.gbx.zarr._read import _work_frame
 
+    _warn_gdal_sum(b)
     objects = size = 0
     for i, name in enumerate(b.order):
         units = _units(plan, b, i)

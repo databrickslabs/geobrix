@@ -15,7 +15,7 @@ show_help() {
 $(print_banner "GeoBrix: Strata Docs Checks")
 
 Checks the Strata docs pages in four steps: the docs node tests (npm run test:strata),
-the app's docsFacts and docsMedia vitest files, a strict docs build, and
+the app's docsFacts and docsMedia vitest files (after pnpm extract), a strict docs build, and
 docs/scripts/verify-strata-page.mjs against that build served on a port.
 The sidebar-follow checks ride along: the node tests (npm run test:sidebar) and
 docs/scripts/verify-sidebar-follow.mjs against the same served build.
@@ -115,7 +115,8 @@ step() {
 docs_node() { (cd "$DOCS_DIR" && npm run test:strata); }
 sidebar_node() { (cd "$DOCS_DIR" && npm run test:sidebar); }
 sidebar_checks() { (cd "$DOCS_DIR" && node scripts/verify-sidebar-follow.mjs --base "http://localhost:$PORT/geobrix"); }
-app_vitest() { (cd "$APP_DIR" && pnpm exec vitest run client/src/__tests__/docsFacts.test.ts client/src/__tests__/docsMedia.test.ts); }
+# client/src/generated/ is gitignored and written by extract_sources.mjs; pnpm test runs it first, so this step does too.
+app_vitest() { (cd "$APP_DIR" && pnpm run extract && pnpm exec vitest run client/src/__tests__/docsFacts.test.ts client/src/__tests__/docsMedia.test.ts); }
 page_checks() {
     local extra=()
     [ -n "$SHOTS" ] && extra=(--shots "$SHOTS")

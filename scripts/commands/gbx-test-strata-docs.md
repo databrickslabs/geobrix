@@ -18,7 +18,7 @@ bash scripts/commands/gbx-test-strata-docs.sh [OPTIONS]
 ## Steps
 
 1. `npm run test:strata` and `npm run test:sidebar` in `docs`.
-2. `docsFacts.test.ts` and `docsMedia.test.ts` of `examples/apps/strata`, with vitest.
+2. `pnpm extract` in `examples/apps/strata` (it writes the gitignored `client/src/generated/` files the tests import), then `docsFacts.test.ts` and `docsMedia.test.ts` with vitest.
 3. `gbx:docs:build --strict`.
 4. `gbx:docs:serve-local --skip-build` on the port.
 5. `docs/scripts/verify-strata-page.mjs` and `docs/scripts/verify-sidebar-follow.mjs` against the served build. The second opens a page, follows a link far down the sidebar and back up. It checks that the active sidebar entry is in view and the window stays put.

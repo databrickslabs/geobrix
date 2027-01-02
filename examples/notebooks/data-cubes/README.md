@@ -26,7 +26,7 @@ Example notebooks that use **Zarr as the lens on a data cube**: a weather grid w
 >
 > **Data, notebook 03: AIS from MarineCadastre.gov and ERA5 through ARCO-ERA5.**
 > - **Ship positions.** `AisDownloader` copies the daily AIS files that NOAA and the Bureau of Ocean Energy Management publish on MarineCadastre.gov. All five days come from one host, `noaaocm.blob.core.windows.net`. The [NOAA InPort record](https://www.fisheries.noaa.gov/inport/item/73064) gives Access Constraints "None" and Use Constraints "For coastal and ocean planning". It states no licence text. The reports come from the US Coast Guard's receivers on land and are cut to the US Exclusive Economic Zone. The files are cut and thinned, so they are modified data.
-> - **Weather.** `ArcoEra5Downloader` copies a box and a range of hours of Google's ARCO-ERA5, a Zarr copy of ERA5. ECMWF produces ERA5 for the Copernicus Climate Change Service. The [Climate Data Store](https://cds.climate.copernicus.eu/datasets/reanalysis-era5-single-levels) gives its licence as CC BY 4.0, DOI 10.24381/cds.adbb2d47. The cube contains modified Copernicus Climate Change Service information. Neither the European Commission nor ECMWF is responsible for any use of it. The ARCO-ERA5 README says wave variables are missing, but the store holds the wave height this notebook reads.
+> - **Weather.** `ArcoEra5Downloader` copies a box and a range of hours of Google's ARCO-ERA5, a Zarr copy of ERA5. ECMWF produces ERA5 for the Copernicus Climate Change Service. The [Climate Data Store](https://cds.climate.copernicus.eu/datasets/reanalysis-era5-single-levels) gives its licence as CC BY 4.0, DOI 10.24381/cds.adbb2d47. The notice for the modified data reads: "Contains modified Copernicus Climate Change Service information [2024]. Neither the European Commission nor ECMWF is responsible for any use that may be made of the Copernicus information or data it contains." The ARCO-ERA5 README says wave variables are missing, but the store holds the wave height this notebook reads.
 >
 > **Data, notebook 04: NOAA GEFS and the USDOT Major Ports.**
 > - **Forecast.** NOAA's National Centers for Environmental Prediction (NCEP) produce GEFS. `GefsDownloader` reads its 0.5 degree files on the public `noaa-gefs-pds` bucket, in NOAA's Open Data Dissemination program. The [AWS Registry of Open Data](https://registry.opendata.aws/noaa-gefs/) states: "NOAA data disseminated through NODD are open to the public and can be used as desired." NOAA requests attribution, and does not allow any claim of endorsement or affiliation. Modified data may not be called original, unaltered NOAA data. The files hold three messages of each original, and the store is cut to a box. So both are modified data. The registry asks for this citation: "NOAA Global Ensemble Forecast System (GEFS) was accessed on `DATE` from https://registry.opendata.aws/noaa-gefs."
@@ -95,7 +95,7 @@ Only `default` has been run and timed. The other two sizes use the same code, an
 | `ladder1` | the corn fields of all of Iowa | 2024 |
 | `ladder2` | the corn fields of all of Iowa | 2020 to 2024, the corn of each season |
 
-Only `default` has been run and timed on Serverless. The cube always covers all of Iowa, so `ladder1` grows the fields and not the cube. `ladder2` copies a gridMET file for each variable and year.
+Only `default` has been run and timed on Serverless. The cube always covers all of Iowa, so `ladder1` grows the fields and not the cube. `ladder2` copies a gridMET file for each variable and year. At `ladder2` a field counts once for each season it grew corn, so the counts are of field-seasons, not of fields. The pyramid it builds covers the last season only.
 
 ### Notebook 03
 
@@ -104,7 +104,7 @@ Only `default` has been run and timed on Serverless. The cube always covers all 
 | `default` | the Gulf of Mexico, 98 W to 80 W and 18 N to 31 N | 2024-09-24 to 2024-09-28 |
 | `ladder1` | the US coasts, 128 W to 64 W and 17 N to 50 N | the same days |
 
-Only `default` has been run and timed on Serverless. `ladder1` was run once on a local Spark: 1,111,059 positions of 2,719 ships, on a grid of 133 x 257 cells. Alaska is not in the AIS files.
+Only `default` has been run and timed on Serverless. `ladder1` was run once on a local Spark: 1,111,059 positions of 2,719 ships, on a grid of 133 x 257 cells. The box does not take in Alaska or Hawaii.
 
 ### Notebook 04
 

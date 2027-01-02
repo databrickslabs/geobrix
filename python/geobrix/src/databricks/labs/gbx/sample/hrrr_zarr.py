@@ -102,7 +102,9 @@ class HrrrZarrDownloader:
     ``lead`` is ``None`` (the analysis, the default) or a forecast hour from 1 to ``MAX_LEAD``: every variable is then
     read from the forecast store of the run ``lead`` hours before each valid hour. One downloader reads one of the
     two, so an analysis variable and a forecast variable go in two cubes. The forecast stores name their one-hour
-    totals ``APCP_1hr_acc_fcst``, ``ASNOW_1hr_acc_fcst`` and so on.
+    totals ``APCP_1hr_acc_fcst``, ``WEASD_1hr_acc_fcst`` and so on. The run totals (``APCP_acc_fcst``) start at f02,
+    so they need a lead of 2 or more. A few arrays are one field with no steps (``ASNOW_1hr_acc_fcst``,
+    ``FRZR_1hr_acc_fcst``, the day totals); a lead refuses them and names a sibling with steps.
 
     ``_open`` is the offline test seam: ``_open(path, t)`` returns an ``xarray.Dataset`` holding the variable that
     ``path`` ends with, on the ``projection_y_coordinate`` and ``projection_x_coordinate`` dimensions (and, for a
@@ -155,7 +157,9 @@ class HrrrZarrDownloader:
     def _dataset(self, level: str, var: str, t: dt.datetime):
         """The array of ``var`` at the valid hour ``t``, lazy, with its projection coordinates.
 
-        With a lead, the forecast store's step whose ``forecast_period`` is the lead (by label, not position).
+        With a lead, the forecast store's step whose label is the lead (by label, not position): the label array that
+        runs along the array's step dimension, ``forecast_period`` on ``time`` or ``forecast_period_N`` on ``time_N``
+        (the run totals, whose steps start at f02).
         """
         path = f"{self.hour_path(t, self.bucket, lead=self.lead)}/{level}/{var}"
         where = f"{var} at {t:%Y-%m-%dT%H} (UTC)"
@@ -177,11 +181,57 @@ class HrrrZarrDownloader:
         if self.lead is None:
             return ds
         try:
-            return _step(ds, self.lead)
-        except KeyError as exc:
+            return _step(ds, var, self.lead, t)
+        except _NoSteps as exc:
             raise ValueError(
-                f"{where} is not in the archive: {path} holds no step f{self.lead:02d}. {_HOURS_FIX}"
+                f"{where} cannot be read with a lead: {path} has no forecast steps ({exc}), so a lead cannot "
+                f"pick one. {self._stepped_fix(level, var, t)}"
             ) from exc
+        except _MissingStep as exc:
+            lo, hi = int(exc.labels.min()), int(exc.labels.max())
+            if lo <= self.lead <= hi:  # a hole in the steps: that hour's run lacks it
+                raise ValueError(
+                    f"{where} is not in the archive: {path} holds no step f{self.lead:02d}. {_HOURS_FIX}"
+                ) from exc
+            raise ValueError(
+                f"{where} cannot be read at lead {self.lead}: the steps of {var} run from f{lo:02d} to f{hi:02d}"
+                + (
+                    " (a run total has no f01 step)"
+                    if lo > 1 and _is_run_total(var)
+                    else ""
+                )
+                + f". Fix: pass a lead from {lo} to {min(hi, MAX_LEAD)}, or pick a variable with an f{self.lead:02d} "
+                "step, such as APCP_1hr_acc_fcst."
+            ) from exc
+
+    def _stepped_fix(self, level: str, var: str, t: dt.datetime) -> str:
+        """The ``Fix:`` for an array with no steps: a sibling of the same quantity that has steps, if the store has one.
+
+        Only on this failure path, up to two siblings are opened: ``<base>_1hr_acc_fcst`` and ``<base>_acc_fcst``.
+        """
+        import re
+
+        m = re.match(r"^([A-Z]+)(?:0_\d_day|_1hr)?_acc_fcst$", var)
+        for cand in (
+            [f"{m.group(1)}_1hr_acc_fcst", f"{m.group(1)}_acc_fcst"] if m else []
+        ):
+            if cand == var:
+                continue
+            try:
+                ds = self._open_path(
+                    f"{self.hour_path(t, self.bucket, lead=self.lead)}/{level}/{cand}",
+                    t,
+                    self.lead,
+                )
+                labels = _step_labels(ds, cand)
+            except Exception:  # noqa: BLE001 - any failure means "no such sibling"
+                continue
+            if labels is None:
+                continue
+            lo, hi = int(labels.min()), min(int(labels.max()), MAX_LEAD)
+            total = " (the total since the run began)" if "_1hr" not in cand else ""
+            return f"Fix: read {level}/{cand}{total} instead, which has steps f{lo:02d} to f{hi:02d}."
+        return "Fix: pick a variable with hourly steps, such as APCP_1hr_acc_fcst."
 
     def _open_path(self, path: str, t: dt.datetime, lead: Optional[int]):
         """Open one array: the ``_open`` seam, or the archive (reading the step labels of a forecast store only)."""
@@ -704,16 +754,67 @@ def _hours_of(lead: Optional[int]) -> str:
     )
 
 
-def _step(ds, lead: int):
-    """The step of a forecast store whose ``forecast_period`` is ``lead``; a ``KeyError`` when there is none.
+def _is_run_total(var: str) -> bool:
+    """A total since the run began (``APCP_acc_fcst``), not a 1-hour or a day total."""
+    return var.endswith("_acc_fcst") and "_1hr" not in var and "_day" not in var
+
+
+class _NoSteps(Exception):
+    """The array has no forecast steps: one field (no step dimension), or a step dimension with no labels."""
+
+
+class _MissingStep(KeyError):
+    """The array's steps are labelled, and none is the lead asked for; ``labels`` holds the leads it has."""
+
+    def __init__(self, labels):
+        super().__init__(f"no step {labels!r}")
+        self.labels = labels
+
+
+def _step_dims(ds, var: str):
+    """``(step dimension, its label name)`` of a forecast array: ``time`` and ``forecast_period``, or ``time_N`` and
+    ``forecast_period_N``; ``None`` when the array has no step dimension."""
+    dims = ds[var].dims
+    if len(dims) < 3:
+        return None
+    d = str(dims[0])
+    return d, "forecast_period" + (d[len("time") :] if d.startswith("time") else "")
+
+
+def _step_labels(ds, var: str):
+    """The leads (hours) of the array's steps, or ``None`` when it has no labelled steps."""
+    dims = _step_dims(ds, var)
+    if dims is None or dims[1] not in ds.coords or ds[dims[1]].dims != (dims[0],):
+        return None
+    return np.asarray(ds[dims[1]].values).astype("int64")
+
+
+def _step(ds, var: str, lead: int, t: dt.datetime):
+    """The step of a forecast array whose label is ``lead``, checked against its valid time when the store has one.
+
+    ``_NoSteps`` when the array has no labelled steps, ``_MissingStep`` when none is ``lead``.
 
     RUST-REVISIT: NO CANDIDATE (no rows touched: one label compare a variable-hour; the read is network and C decode).
     """
-    fp = ds["forecast_period"]  # a KeyError when the store has no step labels
-    hit = np.flatnonzero(np.asarray(fp.values).astype("int64") == lead)
+    dims = _step_dims(ds, var)
+    if dims is None:
+        raise _NoSteps("one field, with no step dimension")
+    labels = _step_labels(ds, var)
+    if labels is None:
+        raise _NoSteps(f"no {dims[1]} labels on {dims[0]}")
+    hit = np.flatnonzero(labels == lead)
     if not hit.size:
-        raise KeyError(f"forecast_period {lead}")
-    return ds.isel({fp.dims[0]: int(hit[0])})
+        raise _MissingStep(labels)
+    i = int(hit[0])
+    d = dims[0]
+    if d in ds.coords and np.asarray(ds[d].values).dtype.kind == "M":
+        valid = np.asarray(ds[d].values)[i].astype("datetime64[h]")
+        if valid != np.datetime64(t, "h"):
+            raise ValueError(
+                f"step f{lead:02d} of {var} is labelled valid at {valid}, not at {t:%Y-%m-%dT%H}, so the archive's "
+                "labels disagree. Fix: pick another variable or another hour."
+            )
+    return ds.isel({d: i})
 
 
 def _utc(t: dt.datetime) -> dt.datetime:
@@ -856,12 +957,6 @@ def _open_s3(path: str, *, steps: bool = False):
             store(prefix), mode="r", zarr_format=2
         )  # the coordinates sit here
         y, x = group[_SRC_Y][:], group[_SRC_X][:]
-        # a forecast store holds one label a step; the analysis read skips this (its forecast_period is a scalar)
-        fp = (
-            group["forecast_period"][...]
-            if steps and "forecast_period" in group
-            else None
-        )
     except zarr.errors.GroupNotFoundError as exc:
         root = (
             prefix[: prefix.index(".zarr") + len(".zarr")]
@@ -877,6 +972,31 @@ def _open_s3(path: str, *, steps: bool = False):
         store(f"{prefix}/{level}"), consolidated=False, zarr_format=2, chunks=None
     )
     ds = ds.assign_coords({_SRC_Y: y, _SRC_X: x})
-    if fp is not None and np.ndim(fp) == 1 and var in ds and ds[var].ndim == 3:
-        ds = ds.assign_coords(forecast_period=(ds[var].dims[0], np.asarray(fp)))
+    # a forecast array's steps get the labels that run along its step dimension; the analysis read skips this
+    dims = _step_dims(ds, var) if steps and var in ds else None
+    if dims is not None:
+        d, label = dims
+        for name, value in _read_step_labels(group, d, label).items():
+            ds = ds.assign_coords({name: (d, value)})
     return ds
+
+
+def _read_step_labels(group, d: str, label: str) -> dict:
+    """The labels of the step dimension ``d``: ``label`` (leads, in hours) and ``d`` (valid times, decoded from
+    ``hours since 1970-01-01``), each when the group holds it as a 1-D array. The archive writes
+    ``forecast_period_N`` with the units of a time, but its values are leads (2, 3, ...), so they are read as numbers.
+    """
+    out = {}
+    for name in (label, d):
+        try:
+            arr = group[name]
+        except KeyError:
+            continue
+        if len(arr.shape) != 1:
+            continue
+        values = np.asarray(arr[...])
+        if name == label:
+            out[name] = values.astype("int64")
+        elif arr.attrs.get("units") == "hours since 1970-01-01":
+            out[name] = np.datetime64("1970-01-01T00", "h") + values.astype("int64")
+    return out

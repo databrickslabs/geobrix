@@ -55,8 +55,10 @@ Over that box at 2026-01-31 01Z, the f01 flags snow in 65% of the cells. The ana
 
 - `lead` is 1 to 18. Every hourly run reaches f18. Only the 00, 06, 12 and 18Z runs go on to f48, so a longer lead is refused.
 - One cube holds one lead. For analysis variables next to forecast variables, write two cubes with two names. At f01 the forecast store also holds `TMP`, `UGRD`, `VGRD`, `GUST`, `SNOD` and `VIS`, so one f01 cube can carry them all.
-- Some variables exist only in the forecast stores. They include the 1-hour totals, such as `APCP_1hr_acc_fcst` and `ASNOW_1hr_acc_fcst`. They also include hourly maxima such as `WIND_1hr_max_fcst`.
-- The archive sets no unit on `CSNOW` or on the 1-hour totals, so the cube has none either. `APCP_1hr_acc_fcst` is precipitation in kg/m², which equals mm.
+- Some variables exist only in the forecast stores. They include the 1-hour totals, such as `APCP_1hr_acc_fcst` and `WEASD_1hr_acc_fcst`. They also include hourly maxima such as `WIND_1hr_max_fcst`.
+- The run totals, such as `APCP_acc_fcst`, hold the total since the run began. Their steps start at f02, so read them with `lead=2` or more. A `lead=1` call refuses them and names the leads they hold.
+- A few forecast arrays are one field with no steps: `ASNOW_1hr_acc_fcst`, `FRZR_1hr_acc_fcst` and the 1-day and 2-day totals. The archive does not say which hour that field is, so a lead refuses them. The `Fix:` names a sibling with steps, such as `ASNOW_acc_fcst`.
+- The archive sets no unit on `CSNOW` or `APCP_1hr_acc_fcst`, so the cube has none either. `APCP_1hr_acc_fcst` is precipitation in kg/m², which equals mm.
 - A variable asked of the wrong stores raises with the store path and a `Fix:`. For example, `APCP_1hr_acc_fcst` without `lead` says to pass a lead.
 - A forecast hour costs more bytes than an analysis hour, but about the same time. A run store keeps all its steps in one chunk, so a read fetches every step of each chunk the box touches. Over a county-sized box, a read fetches 18 to 48 times the bytes of the analysis. It takes 10 to 35% more time, because each read waits on the network. Over the whole grid, a forecast hour takes longer than an analysis hour. It takes about 1.7 times as long from an 18-step run, and 3.25 times from a 48-step run.
 

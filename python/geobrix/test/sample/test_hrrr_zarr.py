@@ -769,9 +769,13 @@ def test_a_missing_obstore_says_how_to_install_it(monkeypatch):
 # --- forecast hours: lead=1 reads f01 of the run an hour before each valid hour ---------------------------------
 
 
-def _fcst(steps=18, first=1):
+def _fcst(steps=18, first=1, labels=None, suffix="", valid=False, shift=0):
     """A forecast store as the archive serves it: ``time`` steps with a ``forecast_period`` label each, and a value that
     codes the run's hour and the step, ``100 * run hour + forecast period``, so a test sees which run and step it got.
+
+    ``labels`` sets the leads (a hole, say); ``suffix`` names the step dimension and labels ``time<suffix>`` and
+    ``forecast_period<suffix>``, as the archive does for its run totals; ``valid`` adds the valid times along the
+    step dimension (off by ``shift`` hours, for a store whose labels disagree).
     """
     import re
 
@@ -781,21 +785,29 @@ def _fcst(steps=18, first=1):
         run_hour = int(m.group(2))
         one = _hour(path, t)
         var = path.rstrip("/").split("/")[-1]
-        fp = np.arange(first, first + steps, dtype="i8")
-        v = (100.0 * run_hour + fp)[:, None, None] * np.ones((1, NY, NX))
-        dims = ("time",) + one[var].dims
-        return xr.Dataset(
-            {var: (dims, v.astype("f4"), one[var].attrs)},
-            coords={
-                "projection_y_coordinate": one["projection_y_coordinate"],
-                "projection_x_coordinate": one["projection_x_coordinate"],
-                "forecast_period": (
-                    "time",
-                    fp,
-                    {"standard_name": "forecast_period", "units": "hours"},
-                ),
-            },
+        fp = (
+            np.asarray(labels, dtype="i8")
+            if labels is not None
+            else np.arange(first, first + steps, dtype="i8")
         )
+        v = (100.0 * run_hour + fp)[:, None, None] * np.ones((1, NY, NX))
+        step = "time" + suffix
+        dims = (step,) + one[var].dims
+        coords = {
+            "projection_y_coordinate": one["projection_y_coordinate"],
+            "projection_x_coordinate": one["projection_x_coordinate"],
+            "forecast_period" + suffix: (step, fp, {"units": "hours"}),
+        }
+        if valid:
+            run = dt.datetime.strptime(m.group(1) + m.group(2), "%Y%m%d%H")
+            coords[step] = (
+                step,
+                np.array(
+                    [np.datetime64(run, "h") + int(h) + shift for h in fp],
+                    dtype="datetime64[h]",
+                ),
+            )
+        return xr.Dataset({var: (dims, v.astype("f4"), one[var].attrs)}, coords=coords)
 
     return open_
 
@@ -960,8 +972,9 @@ def test_a_bad_lead_is_refused_with_a_fix(lead, says):
 
 
 def test_a_step_the_run_lacks_is_not_in_the_archive(tmp_path, spark):
+    holed = [h for h in range(1, 19) if h != 7]  # f07 is missing from this run
     d = HrrrZarrDownloader(
-        variables=(("surface", "CSNOW"),), lead=7, _open=_fcst(steps=6)
+        variables=(("surface", "CSNOW"),), lead=7, _open=_fcst(labels=holed)
     )
     with pytest.raises(
         ValueError,
@@ -1067,11 +1080,122 @@ def test_a_name_in_no_store_says_to_check_the_level_and_name(tmp_path, spark):
 
 
 def test_a_missing_step_names_the_store(tmp_path, spark):
+    holed = [h for h in range(1, 19) if h != 7]
+    d = HrrrZarrDownloader(
+        variables=(("surface", "CSNOW"),), lead=7, _open=_fcst(labels=holed)
+    )
+    msg = _refusal(d, tmp_path, spark)
+    assert "20260130_18z_fcst.zarr/surface/CSNOW holds no step f07" in msg
+    assert "pick hours" in msg
+
+
+# --- steps under another label, run totals, arrays with no steps ----------------------------------------------------
+
+
+def test_a_run_total_is_read_from_its_own_suffixed_labels(tmp_path, spark):
+    """The archive's run totals label their steps forecast_period_1 on time_1 (f02 to f18)."""
+    total = _fcst(labels=range(2, 19), suffix="_1", valid=True)
+    out = HrrrZarrDownloader(
+        variables=(("surface", "APCP_acc_fcst"),), lead=2, _open=total
+    ).download(
+        str(tmp_path),
+        start=dt.datetime(2026, 1, 31, 1),
+        end=dt.datetime(2026, 1, 31, 2),
+        spark=spark,
+    )
+    cube = xr.open_zarr(out, consolidated=False)
+    # f02 of the 23Z and the 00Z run
+    assert cube["APCP_acc_fcst"].isel(y=0, x=0).values.tolist() == [2302.0, 2.0]
+    assert [str(t)[:13] for t in cube["forecast_reference_time"].values] == [
+        "2026-01-30T23",
+        "2026-01-31T00",
+    ]
+    assert cube["APCP_acc_fcst"].dims == ("time", "y", "x")
+
+
+def test_a_run_total_refuses_lead_1_and_names_its_leads(tmp_path, spark):
+    total = _fcst(labels=range(2, 19), suffix="_1")
+    d = HrrrZarrDownloader(
+        variables=(("surface", "APCP_acc_fcst"),), lead=1, _open=total
+    )
+    msg = _refusal(d, tmp_path, spark)
+    assert "cannot be read at lead 1" in msg
+    assert (
+        "the steps of APCP_acc_fcst run from f02 to f18 (a run total has no f01 step)"
+        in msg
+    )
+    assert "Fix: pass a lead from 2 to 18" in msg and "pick hours" not in msg
+
+
+def test_a_lead_past_the_steps_of_a_short_array_names_its_leads(tmp_path, spark):
     d = HrrrZarrDownloader(
         variables=(("surface", "CSNOW"),), lead=7, _open=_fcst(steps=6)
     )
     msg = _refusal(d, tmp_path, spark)
-    assert "20260130_18z_fcst.zarr/surface/CSNOW holds no step f07" in msg
+    assert "the steps of CSNOW run from f01 to f06. Fix: pass a lead from 1 to 6" in msg
+
+
+def test_a_step_whose_valid_time_disagrees_is_refused(tmp_path, spark):
+    d = HrrrZarrDownloader(
+        variables=(("surface", "CSNOW"),),
+        lead=1,
+        _open=_fcst(valid=True, shift=1),
+    )
+    msg = _refusal(d, tmp_path, spark)
+    assert "labelled valid at 2026-01-31T02" in msg and "not at 2026-01-31T01" in msg
+
+
+def _single_field(names):
+    """A forecast store where ``names`` are one 2-D field with no steps (as ASNOW_1hr_acc_fcst is in the archive)."""
+    stepped = _fcst()
+
+    def open_(path, t):
+        var = path.rstrip("/").split("/")[-1]
+        return _hour(path, t) if var in names else stepped(path, t)
+
+    return open_
+
+
+def test_an_array_with_no_steps_is_refused_with_its_stepped_sibling(tmp_path, spark):
+    d = HrrrZarrDownloader(
+        variables=(("surface", "ASNOW_1hr_acc_fcst"),),
+        lead=1,
+        _open=_single_field({"ASNOW_1hr_acc_fcst"}),
+    )
+    msg = _refusal(d, tmp_path, spark)
+    assert "cannot be read with a lead" in msg
+    assert (
+        "ASNOW_1hr_acc_fcst has no forecast steps (one field, with no step dimension)"
+        in msg
+    )
+    assert (
+        "Fix: read surface/ASNOW_acc_fcst (the total since the run began) instead"
+        in msg
+    )
+    assert "not in the archive" not in msg and "pick hours" not in msg
+
+
+def test_a_day_total_with_no_steps_points_at_the_1hr_sibling(tmp_path, spark):
+    d = HrrrZarrDownloader(
+        variables=(("surface", "APCP0_1_day_acc_fcst"),),
+        lead=1,
+        _open=_single_field({"APCP0_1_day_acc_fcst"}),
+    )
+    msg = _refusal(d, tmp_path, spark)
+    assert (
+        "Fix: read surface/APCP_1hr_acc_fcst instead, which has steps f01 to f18."
+        in msg
+    )
+
+
+def test_a_single_field_with_no_sibling_suggests_a_stepped_variable(tmp_path, spark):
+    d = HrrrZarrDownloader(
+        variables=(("surface", "RADARVIL"),),
+        lead=1,
+        _open=_single_field({"RADARVIL"}),
+    )
+    msg = _refusal(d, tmp_path, spark)
+    assert "Fix: pick a variable with hourly steps, such as APCP_1hr_acc_fcst." in msg
 
 
 def test_the_analysis_read_asks_for_no_step_labels(tmp_path, spark, monkeypatch):
@@ -1180,6 +1304,43 @@ def test_live_f01_holds_the_snow_the_analysis_lacks(tmp_path, spark):
         HrrrZarrDownloader(variables=(("surface", "APCP_1hr_acc_fcst"),)).download(
             str(tmp_path),
             name="anl.zarr",
+            start=t,
+            end=t,
+            bbox=LAKE_PORTER,
+            spark=spark,
+        )
+
+
+@pytest.mark.integration
+def test_live_a_run_total_reads_from_lead_2_and_grows_with_the_lead(tmp_path, spark):
+    t = dt.datetime(2026, 1, 31, 6)
+    means = []
+    for lead in (2, 6):
+        out = HrrrZarrDownloader(
+            variables=(("surface", "APCP_acc_fcst"),), lead=lead
+        ).download(
+            str(tmp_path),
+            name=f"f{lead:02d}.zarr",
+            start=t,
+            end=t,
+            bbox=LAKE_PORTER,
+            spark=spark,
+        )
+        cube = xr.open_zarr(out, consolidated=False)
+        assert (
+            str(cube["forecast_reference_time"].values[0])[:13]
+            == str(np.datetime64(t - dt.timedelta(hours=lead), "h"))[:13]
+        )
+        means.append(float(cube["APCP_acc_fcst"].astype("f8").mean()))
+    assert 0.0 < means[0] < means[1]  # a run total: six hours of it hold more than two
+    with pytest.raises(
+        ValueError, match="has no forecast steps.*Fix: read surface/ASNOW_acc_fcst"
+    ):
+        HrrrZarrDownloader(
+            variables=(("surface", "ASNOW_1hr_acc_fcst"),), lead=1
+        ).download(
+            str(tmp_path),
+            name="asnow.zarr",
             start=t,
             end=t,
             bbox=LAKE_PORTER,

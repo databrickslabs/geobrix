@@ -184,8 +184,9 @@ class Lease:
                     continue
                 raise LeaseUnreadable(
                     f"the append lease in {self.path} could not be read {_READ_ATTEMPTS} times ({e})",
-                    fix="check that the pyramid's Volume is reachable; this append restores the pyramid, and the "
-                    "append can be run again",
+                    fix="check that the pyramid's Volume is reachable, then run the append again. This append "
+                    "stops and restores the pyramid from its own journal; if that restore fails too, the journal "
+                    "stays, and the next append restores the pyramid from it first",
                 ) from e
             return bool(first) and first[0]["write_id"] == self.claim_id
         return False  # unreachable
@@ -239,8 +240,10 @@ def acquire(spark, root: str, *, source: str) -> Lease:
             f"another append holds the lease of {root} ({path}: pid {owner.get('pid')} on {owner.get('host')}, "
             f"source {owner.get('source')!r}, since {owner.get('since')})",
             fix=f"wait for it to finish; if no append to this pyramid is running (a driver was killed), delete the "
-            f"directory {path} and run the append again: it restores the pyramid to its state before the stopped "
-            "append first",
+            f"directory {path} and run the append again: it first deals with the journal the stopped append left. "
+            "If that append had not finished (its root document was not written), the pyramid is restored to its "
+            "state before it; if it had (its journal is marked committed), the longer pyramid is kept and the "
+            "journal is removed",
         )
 
     body = {

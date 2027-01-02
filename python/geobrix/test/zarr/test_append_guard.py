@@ -751,3 +751,33 @@ def test_a_restore_with_no_mark_is_not_stopped_by_the_missing_file(tmp_path):
     assert not os.path.exists(os.path.join(root, G.COMMITTED))
     assert G.restore(root) is True
     assert _tree(tmp_path) == before
+
+
+# --- restore() and the texts of the lease refusals -------------------------------------------------
+
+
+def test_the_stale_lease_fix_says_a_finished_append_is_kept(spark_delta, tmp_path):
+    root = str(tmp_path / "pyr")
+    os.makedirs(root)
+    first = G.acquire(spark_delta, root, source="s")
+    try:
+        with pytest.raises(ZarrError) as e:
+            G.acquire(spark_delta, root, source="t")
+    finally:
+        first.release()
+    fix = e.value.fix
+    assert "had not finished" in fix and "marked committed" in fix and "kept" in fix
+
+
+def test_the_unreadable_lease_fix_says_what_restores_the_pyramid(
+    tmp_path, monkeypatch, no_pause
+):
+    from databricks.labs.gbx.zarr import _register as R
+
+    def down(spark, ledger):
+        raise RuntimeError("503 from the storage layer")
+
+    monkeypatch.setattr(R, "_held", down)
+    with pytest.raises(G.LeaseUnreadable) as e:
+        _lease(tmp_path).check()
+    assert "its own journal" in e.value.fix and "the next append" in e.value.fix

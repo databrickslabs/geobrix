@@ -21,7 +21,12 @@ The analysis (f00) carries no precipitation type or accumulation: CSNOW, CRAIN, 
 accumulations are empty. ``lead`` reads a forecast hour instead, from the run store ``..._HHz_fcst.zarr``: each valid
 hour comes from the run ``lead`` hours before it, at the step whose ``forecast_period`` is ``lead``. A run store
 chunks its steps as one chunk (18 steps, 48 for the 00, 06, 12 and 18Z runs), so a forecast hour reads every step of
-each chunk the box touches: more bytes than the analysis, about the same time, since a read waits on the network.
+each chunk the box touches. Over a county-sized box that is more bytes than the analysis in about the same time (a read
+waits on the network); over the whole grid an hour takes about 1.7 times as long from an 18-step run and 3.25 times
+from a 48-step run. Memory: each read decodes up to zarr's ``async.concurrency`` (10) chunks at once, and up to
+``_READ_THREADS`` (8) reads run at once, so a whole-grid forecast read holds up to 80 decoded run chunks, about 350 MB
+at 48 steps (4.3 MB a chunk), on top of the batch. It does not grow with the hours or the variables (each hour frees
+its chunks once its step is copied out, and one hour's variables are read one after another), only with the box.
 
 Since 0.6.2. Needs ``xarray``, ``zarr`` and ``obstore`` (the env6 wheel's ``zarr`` extra) and a Spark session
 (``gbx_zarr_write`` writes through one). ``obstore`` is imported only when the archive is opened, so the ``_open``
@@ -76,11 +81,20 @@ _PROGRESS_HOURS = 24
 _PROBE_BACK = 48
 
 _SRC_Y, _SRC_X = "projection_y_coordinate", "projection_x_coordinate"
+_HOURS_FIX = "Fix: pick hours the archive holds and rerun; the hours already written stay, and a rerun starts after them."
+
+
+class _NoStore(FileNotFoundError):
+    """The hour's whole store is missing from the archive (not only the array asked for)."""
+
+
 _INSTALL_FIX = "Fix: install the env6 wheel with its [zarr] extra (DBR 19 or Serverless environment 6; see Installation)."
 
 
 class HrrrZarrDownloader:
-    """Stage a time range and box of the HRRR analysis as one plain Zarr v3 cube on a Volume (since 0.6.2).
+    """Stage a time range and box of the HRRR analysis, or of one forecast hour, as one plain Zarr v3 cube on a Volume.
+
+    Since 0.6.2.
 
     ``variables`` is a tuple of ``(level, variable)`` pairs, as the archive names them (``("2m_above_ground", "TMP")``).
     The cube's variable is named by the second part, so two pairs may not share it.
@@ -123,13 +137,14 @@ class HrrrZarrDownloader:
     def hour_path(
         t: dt.datetime, bucket: str = BUCKET, *, lead: Optional[int] = None
     ) -> str:
-        """The store of the valid hour ``t`` (UTC; since 0.6.2).
+        """The store of the valid hour ``t`` (UTC; since 0.6.2). A ``t`` with a zone is converted to UTC.
 
         With no ``lead``, the analysis store, for example ``s3://hrrrzarr/sfc/20210213/20210213_06z_anl.zarr``. With a
         ``lead``, the forecast store of the run ``lead`` hours before ``t``: ``t`` = 2026-01-31 00Z and ``lead=1`` give
         ``s3://hrrrzarr/sfc/20260130/20260130_23z_fcst.zarr``.
         """
         lead = _check_lead(lead)
+        t = _utc(t)
         if lead is None:
             return f"s3://{bucket}/sfc/{t:%Y%m%d}/{t:%Y%m%d}_{t:%H}z_anl.zarr"
         run = t - dt.timedelta(hours=lead)
@@ -143,21 +158,69 @@ class HrrrZarrDownloader:
         With a lead, the forecast store's step whose ``forecast_period`` is the lead (by label, not position).
         """
         path = f"{self.hour_path(t, self.bucket, lead=self.lead)}/{level}/{var}"
+        where = f"{var} at {t:%Y-%m-%dT%H} (UTC)"
+        if self.lead is not None:
+            run = t - dt.timedelta(hours=self.lead)
+            where += f", f{self.lead:02d} of the {run:%Y-%m-%dT%H} run,"
         try:
-            ds = self._open(path, t) if self._open is not None else _open_s3(path)
-            if self.lead is not None:
-                ds = _step(ds, self.lead)
-            return ds
+            ds = self._open_path(path, t, self.lead)
         except (FileNotFoundError, KeyError) as exc:
-            where = f"{var} at {t:%Y-%m-%dT%H} (UTC)"
-            if self.lead is not None:
-                run = t - dt.timedelta(hours=self.lead)
-                where += f", f{self.lead:02d} of the {run:%Y-%m-%dT%H} run,"
+            why = (
+                "no store for that hour"
+                if isinstance(exc, _NoStore)
+                else type(exc).__name__
+            )
             raise ValueError(
-                f"{where} is not in the archive ({type(exc).__name__}). "
-                "Fix: pick hours the archive holds and rerun; the hours already written stay, and a rerun "
-                "starts after them."
+                f"{where} is not in the archive: {path} ({why}). "
+                + self._missing_fix(level, var, t, exc)
             ) from exc
+        if self.lead is None:
+            return ds
+        try:
+            return _step(ds, self.lead)
+        except KeyError as exc:
+            raise ValueError(
+                f"{where} is not in the archive: {path} holds no step f{self.lead:02d}. {_HOURS_FIX}"
+            ) from exc
+
+    def _open_path(self, path: str, t: dt.datetime, lead: Optional[int]):
+        """Open one array: the ``_open`` seam, or the archive (reading the step labels of a forecast store only)."""
+        if self._open is not None:
+            return self._open(path, t)
+        return _open_s3(path, steps=lead is not None)
+
+    def _missing_fix(self, level: str, var: str, t: dt.datetime, exc) -> str:
+        """The ``Fix:`` for an array that did not open: the hour, the store family, or the (level, variable) pair.
+
+        Only on this failure path, the other family's store of the hour is opened once: a name found there was asked
+        of the wrong family (``APCP_1hr_acc_fcst`` with no lead, say).
+        """
+        if isinstance(exc, _NoStore):
+            return _HOURS_FIX
+        other = 1 if self.lead is None else None
+        try:
+            self._open_path(
+                f"{self.hour_path(t, self.bucket, lead=other)}/{level}/{var}", t, other
+            )
+            found = True
+        except Exception:  # noqa: BLE001 - any failure means "not there either"
+            found = False
+        if found and self.lead is None:
+            return (
+                f"Fix: {level}/{var} is in the forecast stores, not the analysis: pass lead= "
+                f"(1 to {MAX_LEAD}), or pick an analysis variable."
+            )
+        if found:
+            return (
+                f"Fix: {level}/{var} is in the analysis stores, not the forecast stores: pass lead=None, or use "
+                "its forecast name (the forecast stores name their 1-hour fields *_1hr_*)."
+            )
+        if self.lead is None and "_1hr_" in var:
+            return f"Fix: the 1-hour fields (*_1hr_*) are in the forecast stores only: pass lead= (1 to {MAX_LEAD})."
+        return (
+            "Fix: check the level and the variable name in that store; if they are right, pick hours the "
+            "archive holds and rerun (the hours already written stay, and a rerun starts after them)."
+        )
 
     def _read_var(self, level: str, var: str, t: dt.datetime, window):
         """``(values, attrs, y, x)`` of one variable in one hour, cut to the window, in the source's cell order."""
@@ -653,6 +716,13 @@ def _step(ds, lead: int):
     return ds.isel({fp.dims[0]: int(hit[0])})
 
 
+def _utc(t: dt.datetime) -> dt.datetime:
+    """``t`` as a naive UTC ``datetime`` (one with a zone is converted; a naive one is taken as UTC)."""
+    if t.tzinfo is not None:
+        t = t.astimezone(dt.timezone.utc).replace(tzinfo=None)
+    return t
+
+
 def _whole_hour(t, label: str) -> dt.datetime:
     """``t`` as a naive UTC ``datetime`` on the hour."""
     if isinstance(t, str):
@@ -666,8 +736,7 @@ def _whole_hour(t, label: str) -> dt.datetime:
         raise ValueError(
             f"{label} must be a datetime, got {type(t).__name__}. Fix: pass a datetime in UTC."
         )
-    if t.tzinfo is not None:
-        t = t.astimezone(dt.timezone.utc).replace(tzinfo=None)
+    t = _utc(t)
     if (t.minute, t.second, t.microsecond) != (0, 0, 0):
         raise ValueError(
             f"{label} {t.isoformat()} is not a whole hour. Fix: pass a time on the hour, such as 06:00."
@@ -757,10 +826,12 @@ def _window_of(bbox):
     return cut
 
 
-def _open_s3(path: str):
+def _open_s3(path: str, *, steps: bool = False):
     """One array of the archive, lazy, with its projection coordinates: ``path`` is ``s3://bucket/<hour>/<lev>/<var>``.
 
-    A forecast store's steps get their ``forecast_period`` labels (hours), which sit beside the projection coordinates.
+    With ``steps`` (a forecast store), the steps get their ``forecast_period`` labels (hours), which sit beside the
+    projection coordinates; an analysis read (the default) makes no such read. A missing array raises
+    ``FileNotFoundError``, and ``_NoStore`` when the hour's whole store is missing.
     """
     try:
         from obstore.store import S3Store
@@ -785,9 +856,22 @@ def _open_s3(path: str):
             store(prefix), mode="r", zarr_format=2
         )  # the coordinates sit here
         y, x = group[_SRC_Y][:], group[_SRC_X][:]
-        # an analysis store holds a scalar forecast_period, a forecast store one label a step
-        fp = group["forecast_period"][...] if "forecast_period" in group else None
+        # a forecast store holds one label a step; the analysis read skips this (its forecast_period is a scalar)
+        fp = (
+            group["forecast_period"][...]
+            if steps and "forecast_period" in group
+            else None
+        )
     except zarr.errors.GroupNotFoundError as exc:
+        root = (
+            prefix[: prefix.index(".zarr") + len(".zarr")]
+            if ".zarr" in prefix
+            else prefix
+        )
+        try:  # only on this failure path: is the hour's whole store missing, or only this array?
+            zarr.open_group(store(root), mode="r", zarr_format=2)
+        except zarr.errors.GroupNotFoundError:
+            raise _NoStore(path) from exc
         raise FileNotFoundError(path) from exc
     ds = xr.open_zarr(
         store(f"{prefix}/{level}"), consolidated=False, zarr_format=2, chunks=None

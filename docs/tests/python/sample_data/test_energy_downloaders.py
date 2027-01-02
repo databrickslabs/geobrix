@@ -46,7 +46,7 @@ def _fake_run(path, t):
     v = (100.0 * run_hour + fp)[:, None, None] * np.ones((1, 150, 150), "f4")
     dims = ("time", "projection_y_coordinate", "projection_x_coordinate")
     return xr.Dataset(
-        {var: (dims, v.astype("f4"), {"units": "1" if var == "CSNOW" else "kg m-2"})},
+        {var: (dims, v.astype("f4"), {"long_name": f"surface/{var}"})},  # as the archive: no units on these
         coords={
             "projection_y_coordinate": y,
             "projection_x_coordinate": x,

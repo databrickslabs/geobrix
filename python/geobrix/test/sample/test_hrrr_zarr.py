@@ -998,6 +998,121 @@ def test_a_cube_of_another_lead_is_refused(tmp_path, spark):
         )
 
 
+def _only_in(family, names):
+    """A seam whose ``family`` (``_anl.zarr`` or ``_fcst.zarr``) stores hold ``names``, and whose other stores do not."""
+    anl, fcst = _hour, _fcst()
+
+    def open_(path, t):
+        var = path.rstrip("/").split("/")[-1]
+        if var in names and family not in path:
+            raise FileNotFoundError(path)
+        return fcst(path, t) if "_fcst.zarr" in path else anl(path, t)
+
+    return open_
+
+
+def _refusal(d, tmp_path, spark):
+    t = dt.datetime(2026, 1, 31, 1)
+    with pytest.raises(ValueError) as err:
+        d.download(str(tmp_path), start=t, end=t, spark=spark)
+    assert not list(tmp_path.iterdir())
+    return str(err.value)
+
+
+def test_a_forecast_variable_without_a_lead_says_to_pass_one(tmp_path, spark):
+    d = HrrrZarrDownloader(
+        variables=(("surface", "APCP_1hr_acc_fcst"),),
+        _open=_only_in("_fcst.zarr", {"APCP_1hr_acc_fcst"}),
+    )
+    msg = _refusal(d, tmp_path, spark)
+    assert (
+        "not in the archive: s3://hrrrzarr/sfc/20260131/20260131_01z_anl.zarr/surface/APCP_1hr_acc_fcst"
+        in msg
+    )
+    assert "Fix: surface/APCP_1hr_acc_fcst is in the forecast stores" in msg
+    assert "lead=" in msg and "pick hours" not in msg
+
+
+def test_an_analysis_variable_with_a_lead_says_to_drop_it(tmp_path, spark):
+    d = HrrrZarrDownloader(
+        variables=(("surface", "HAIL_max_fcst"),),
+        lead=1,
+        _open=_only_in("_anl.zarr", {"HAIL_max_fcst"}),
+    )
+    msg = _refusal(d, tmp_path, spark)
+    assert (
+        "s3://hrrrzarr/sfc/20260131/20260131_00z_fcst.zarr/surface/HAIL_max_fcst" in msg
+    )
+    assert "is in the analysis stores" in msg and "lead=None" in msg
+
+
+def test_a_1hr_name_that_opens_nowhere_still_points_at_the_forecast_stores(
+    tmp_path, spark
+):
+    d = HrrrZarrDownloader(
+        variables=(("surface", "ASNOW_1hr_acc_fcst"),),
+        _open=_only_in("neither", {"ASNOW_1hr_acc_fcst"}),
+    )
+    msg = _refusal(d, tmp_path, spark)
+    assert "1-hour fields (*_1hr_*) are in the forecast stores only" in msg
+
+
+def test_a_name_in_no_store_says_to_check_the_level_and_name(tmp_path, spark):
+    d = HrrrZarrDownloader(
+        variables=(("surface", "CSNOWW"),), _open=_only_in("neither", {"CSNOWW"})
+    )
+    msg = _refusal(d, tmp_path, spark)
+    assert "_anl.zarr/surface/CSNOWW" in msg
+    assert "Fix: check the level and the variable name in that store" in msg
+
+
+def test_a_missing_step_names_the_store(tmp_path, spark):
+    d = HrrrZarrDownloader(
+        variables=(("surface", "CSNOW"),), lead=7, _open=_fcst(steps=6)
+    )
+    msg = _refusal(d, tmp_path, spark)
+    assert "20260130_18z_fcst.zarr/surface/CSNOW holds no step f07" in msg
+
+
+def test_the_analysis_read_asks_for_no_step_labels(tmp_path, spark, monkeypatch):
+    """Only a forecast read asks the archive for the step labels: the analysis I/O is what it was."""
+    asked = []
+
+    def fake_s3(path, *, steps=False):
+        asked.append(("_fcst.zarr" in path, steps))
+        t = dt.datetime(2026, 1, 31)
+        return _fcst()(path, t) if steps else _hour(path, t)
+
+    monkeypatch.setattr(mod, "_open_s3", fake_s3)
+    t = dt.datetime(2026, 1, 31, 1)
+    kw = dict(start=t, end=t, spark=spark)
+    HrrrZarrDownloader(variables=(("surface", "CSNOW"),)).download(
+        str(tmp_path), name="a.zarr", **kw
+    )
+    assert asked and set(asked) == {(False, False)}
+    asked.clear()
+    HrrrZarrDownloader(variables=(("surface", "CSNOW"),), lead=1).download(
+        str(tmp_path), name="f.zarr", **kw
+    )
+    assert asked and set(asked) == {(True, True)}
+
+
+def test_hour_path_converts_a_zone_to_utc():
+    from zoneinfo import ZoneInfo
+
+    t = dt.datetime(
+        2026, 1, 30, 19, tzinfo=ZoneInfo("America/Chicago")
+    )  # 01Z on the 31st
+    assert (
+        HrrrZarrDownloader.hour_path(t, lead=1)
+        == "s3://hrrrzarr/sfc/20260131/20260131_00z_fcst.zarr"
+    )
+    assert (
+        HrrrZarrDownloader.hour_path(t)
+        == "s3://hrrrzarr/sfc/20260131/20260131_01z_anl.zarr"
+    )
+
+
 def test_zonal_stats_read_a_forecast_cube_as_any_cube(tmp_path, spark):
     from databricks.labs.gbx.zarr import gbx_zarr_zonal_stats
 
@@ -1057,3 +1172,16 @@ def test_live_f01_holds_the_snow_the_analysis_lacks(tmp_path, spark):
     assert float(snow.max()) == 1.0 and float(snow.mean()) > 0.3
     assert str(cube["forecast_reference_time"].values[0])[:13] == "2026-01-31T00"
     assert str(cube.time.values[0])[:13] == "2026-01-31T01"
+    # a forecast-only name asked of the analysis says to pass a lead, not to pick other hours
+    with pytest.raises(
+        ValueError,
+        match=r"_anl\.zarr/surface/APCP_1hr_acc_fcst.*forecast stores.*lead=",
+    ):
+        HrrrZarrDownloader(variables=(("surface", "APCP_1hr_acc_fcst"),)).download(
+            str(tmp_path),
+            name="anl.zarr",
+            start=t,
+            end=t,
+            bbox=LAKE_PORTER,
+            spark=spark,
+        )

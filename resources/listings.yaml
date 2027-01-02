@@ -349,10 +349,10 @@ guides:
     tagline: "Join rasters to vector data by summarizing them per H3, BNG, Quadbin or custom cell"
     terms: [raster to H3, raster to BNG, Quadbin, custom grid, tessellate raster, per-cell raster statistics]
   geobrix-guide-imagery-data-sources:
-    tagline: "Find and download satellite imagery, weather cubes and open datasets from STAC, Earthdata and the sample downloaders"
+    tagline: "Find and download imagery, weather cubes and open datasets with STAC and the downloaders"
     terms: [STAC, Sentinel-2, NAIP, 3DEP elevation, NASA Earthdata, HLS, EMIT, Overture, WorldPop, LiDAR download, HRRR, EIA pipelines, AIS ship positions, GEFS]
   geobrix-guide-zarr-data-cubes:
-    tagline: "Query, update and sample weather and climate data cubes in Zarr, and publish them as GeoZarr pyramids"
+    tagline: "Query, sample and publish weather and climate data cubes in Zarr as GeoZarr pyramids"
     terms: [Zarr, data cube, weather and climate data, GeoZarr, pyramid, sample a cube at wells, zonal statistics, time travel, version tags, transactional write]
   geobrix-guide-geo-ai-rasters:
     tagline: "Find objects in imagery with GeoSAM and build orthomosaics from drone photos"

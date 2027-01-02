@@ -1153,3 +1153,114 @@ def test_a_unit_of_more_pieces_than_an_arrow_batch_is_read_once(
     opened = reads()
     assert len(set(opened)) == 1  # one chunk holds every zone
     assert len(opened) == 1  # not once for each Arrow batch
+
+
+# --- a zone that goes round the whole globe ---------------------------------------------------------------------------
+
+
+def _vector_reference(src, poly):
+    """``(cells, mean, area)`` of ``poly`` over a 1 degree global store: every cell and its copies a turn east and west,
+    intersected with ``poly`` at once (the same brute force as ``_global_reference``, vectorised for a zone of
+    tens of thousands of cells)."""
+    import zarr
+
+    a = zarr.open_array(f"{src}/t", mode="r")[0].astype("f8")
+    lat = zarr.open_array(f"{src}/latitude", mode="r")[:]
+    lon = zarr.open_array(f"{src}/longitude", mode="r")[:]
+    la, lo = np.meshgrid(lat, lon, indexing="ij")
+    f = np.zeros(la.shape)
+    for shift in (-360.0, 0.0, 360.0):
+        boxes = shapely.box(lo - 0.5 + shift, la - 0.5, lo + 0.5 + shift, la + 0.5)
+        f += shapely.area(shapely.intersection(boxes, poly))
+    f[f <= 1e-9] = 0.0
+    w = f * (np.sin(np.radians(la + 0.5)) - np.sin(np.radians(la - 0.5)))
+    return (
+        int((f > 0).sum()),
+        float((w * a).sum() / w.sum()),
+        float(w.sum() * 6371008.8**2 * np.radians(1.0)),
+    )
+
+
+WHOLE_TURN = {
+    "globe": (-180.0, -90.0, 180.0, 90.0),
+    "band-60": (-180.0, -60.0, 180.0, 60.0),
+    "north-cap": (-180.0, 85.0, 180.0, 90.0),
+    "south-cap": (-180.0, -90.0, 180.0, -85.0),
+}
+
+
+@pytest.mark.parametrize("lon0", [None, -179.5])
+@pytest.mark.parametrize("name", list(WHOLE_TURN))
+def test_a_zone_360_degrees_wide_is_the_whole_circle_of_longitude(
+    spark_delta, tmp_path, lon0, name
+):
+    """A box from -180 to 180 is the whole circle between its latitudes (the polar cap where it reaches a pole). Taken
+    edge by edge the short way round, it folded onto one meridian: 0 cells and NULL, as if it were off the grid.
+    """
+    from databricks.labs.gbx.zarr import _zonal
+
+    west, south, east, north = WHOLE_TURN[name]
+    src = H.global_0_360_store(tmp_path / "g.zarr", lon0=lon0)
+    box = shapely.box(west, south, east, north)
+    n, mean, area = _vector_reference(src, box)
+    assert n == 360 * round(north - south)
+    analytic = _sphere_rect_area(-180.0, 180.0, south, north)
+    assert area == pytest.approx(analytic, rel=1e-9)
+    got = _across_the_seam(spark_delta, src, box.wkt)
+    assert got["cells"] == n and got["t_count"] == n
+    assert got["t_mean"] == pytest.approx(mean, rel=1e-5)
+    assert got["t_coverage"] == pytest.approx(1.0)
+    w, _ = _zonal.zone_weights(_grid_of(src), [box.wkt], None)
+    assert w.weight[w.uid >= 0].sum() == pytest.approx(analytic, rel=1e-9)
+
+
+def test_the_globe_through_spark_equals_the_driver(spark_delta, tmp_path, monkeypatch):
+    from databricks.labs.gbx.zarr import _sample
+
+    src = H.global_0_360_store(tmp_path / "g.zarr")
+    wkt = shapely.box(*WHOLE_TURN["globe"]).wkt
+    driver = _across_the_seam(spark_delta, src, wkt)
+    monkeypatch.setattr(_sample, "_POINT_LIMIT", 0)
+    spark = _across_the_seam(spark_delta, src, wkt)
+    assert driver["cells"] == spark["cells"] == 64800
+    _same(driver, spark, ["t_mean", "t_count", "t_coverage"])
+
+
+def test_a_zone_wider_than_a_whole_turn_is_the_whole_circle_once(tmp_path):
+    from databricks.labs.gbx.zarr import _zonal
+
+    src = H.global_0_360_store(tmp_path / "g.zarr")
+    w, _ = _zonal.zone_weights(_grid_of(src), [shapely.box(-190, -10, 190, 10).wkt], None)  # fmt: skip
+    assert (w.uid >= 0).sum() == 360 * 20
+    assert w.weight[w.uid >= 0].sum() == pytest.approx(
+        _sphere_rect_area(-180.0, 180.0, -10.0, 10.0), rel=1e-9
+    )
+
+
+def test_a_ring_round_a_pole_through_both_seam_meridians_is_still_the_cap(tmp_path):
+    """Vertices at -180 and at 180 along one latitude: the ring winds a full turn, so it is the cap, not the line it
+    is as written."""
+    from databricks.labs.gbx.zarr import _zonal
+
+    src = H.global_0_360_store(tmp_path / "g.zarr")
+    wkt = _ring(80.0, (-180, -90, 0, 90, 180))
+    w, _ = _zonal.zone_weights(_grid_of(src), [wkt], None)
+    assert w.weight[w.uid >= 0].sum() == pytest.approx(
+        _sphere_rect_area(-180.0, 180.0, 80.0, 90.0), rel=1e-9
+    )
+
+
+@pytest.mark.parametrize("route", ["driver", "spark"])
+def test_a_wide_zone_with_no_area_once_unwrapped_is_refused(
+    spark_delta, tmp_path, monkeypatch, route
+):
+    from databricks.labs.gbx.zarr import _sample
+
+    if route == "spark":
+        monkeypatch.setattr(_sample, "_POINT_LIMIT", 0)
+    src = H.global_0_360_store(tmp_path / "g.zarr")
+    flat = "POLYGON ((-100 0, 100 0, 100 0, -100 0))"
+    with pytest.raises(ValueError, match=r"no area.*Fix:"):
+        gbx_zarr_zonal_stats(
+            spark_delta, _zones(spark_delta, [flat]), str(src)
+        ).collect()

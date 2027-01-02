@@ -54,6 +54,7 @@ STATS = _weighted.STATS  # ("mean", "min", "max", "sum", "count", "coverage")
 
 _EARTH_RADIUS_M = 6371008.8  # the mean radius a spherical cell area is taken on
 _MIN_F = 1e-9  # a cell holding less of the zone than this (the rounding of a shared edge) is not touched by it
+_TURN_SLACK = 1e-9  # degrees of longitude a zone may fall short of 360 by rounding alone and still span a whole turn
 _DENSE = 0.1  # a zone's cells of one chunk travel as a box when they fill at least this share of it
 _BLOCK_MIN = 16  # ... and are at least this many (fewer are as cheap as rows)
 _SOLO_CELLS = (
@@ -264,20 +265,55 @@ def _close_to_pole(c: np.ndarray, turns: int) -> np.ndarray | None:
     return np.vstack([c, [[c[-1, 0], pole], [c[0, 0], pole], c[0]]])
 
 
+def _area_of(geom) -> float:
+    """The area of ``geom`` once it is valid: a ring that crosses itself is measured as the parts it encloses."""
+    import shapely
+
+    return float(shapely.area(geom if geom.is_valid else shapely.make_valid(geom)))
+
+
+def _whole_turn(poly):
+    """The parts of ``poly`` (a POLYGON whose exterior spans a whole turn of longitude or more, as written) within one
+    turn from its western edge: the whole circle of longitude between its latitudes, and the polar cap where it
+    reaches a pole. A box from -180 to 180 is this; one wider than a turn is cut, so no cell counts twice.
+    """
+    import shapely
+
+    if not poly.is_valid:
+        poly = shapely.make_valid(poly)
+    west = float(poly.bounds[0])
+    cut = shapely.intersection(poly, shapely.box(west, -90.0, west + 360.0, 90.0))
+    return [
+        p for p in shapely.get_parts(cut) if p.geom_type == "Polygon" and not p.is_empty
+    ]
+
+
 def _unwrap_zone(zone):
     """``zone`` (POLYGON or MULTIPOLYGON of longitude and latitude) as one piece of the plane where it crosses the
     antimeridian: each ring continuous (``_unwrap_ring``), the holes and parts carried to within 180 degrees of the
     first exterior ring, so a zone at 179.2 to 180.8 is 1.6 degrees wide rather than 358.4. An exterior ring that goes
     once round a pole is the cap around it (``_close_to_pole``); a hole that does is left as it is.
+
+    A part whose exterior spans 360 degrees of longitude or more as written (to rounding) and does not wind round a
+    pole is the whole circle between its latitudes, the polar cap where it reaches a pole (``_whole_turn``; since
+    0.6.2): a box from -180 to 180, whose long edges taken the short way round fold onto one meridian. Any other zone
+    that is left with no area raises ``ValueError``: it would weigh no cell, and read as a zone off the grid.
     """
     import shapely
 
     polys, ref = [], None
     for poly in shapely.get_parts(zone):
-        ext, turns = _unwrap_ring(np.asarray(poly.exterior.coords))
+        written = np.asarray(poly.exterior.coords)
+        ext, turns = _unwrap_ring(written)
         if turns:
             capped = _close_to_pole(ext, turns)
             ext = np.array(poly.exterior.coords) if capped is None else capped
+        if not turns and float(np.ptp(written[:, 0])) >= 360.0 - _TURN_SLACK:
+            whole = _whole_turn(poly)
+            polys.extend(whole)
+            if ref is None and whole:
+                ref = float(np.mean(whole[0].exterior.coords, axis=0)[0])
+            continue
         ref = float(ext[:, 0].mean()) if ref is None else ref
         k = 360.0 * round((float(ext[:, 0].mean()) - ref) / 360.0)
         holes = []
@@ -293,7 +329,21 @@ def _unwrap_zone(zone):
         for h in holes:
             h[:, 0] -= k
         polys.append(shapely.Polygon(ext, holes))
-    return polys[0] if len(polys) == 1 else shapely.MultiPolygon(polys)
+    out = (
+        shapely.Polygon()
+        if not polys
+        else polys[0] if len(polys) == 1 else shapely.MultiPolygon(polys)
+    )
+    if _area_of(out) == 0.0:
+        text = zone.wkt
+        raise ValueError(
+            f"gbx_zarr_zonal_stats: the zone {text[:120]}{' ...' if len(text) > 120 else ''} is over 180 degrees of "
+            "longitude wide, and taken the short way round across the antimeridian (as each edge of a zone on a grid "
+            "whose longitude wraps is) it has no area, so it would weigh no cell. Fix: for a zone round the whole "
+            "globe give one ring from -180 to 180; split a zone that is meant to be over 180 degrees wide into parts "
+            "each under 180 degrees wide; or check that its vertices run in order."
+        )
+    return out
 
 
 def _grid_geoms(

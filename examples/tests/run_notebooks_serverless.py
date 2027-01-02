@@ -790,6 +790,7 @@ def run_one(
     cells: Optional[str] = None,
     prelude: Optional[str] = None,
     run_context: Optional[dict] = None,
+    warehouse_id: Optional[str] = None,
 ) -> bool:
     """Import and run one notebook on Serverless. Returns True on SUCCESS.
 
@@ -804,6 +805,9 @@ def run_one(
     env6 wheel (the GPU runtime's UDF workers are environment 6) and the GPU packages via
     ``--extra-deps`` (e.g. ``pycolmap-cuda12==4.2.1``).
 
+    With ``warehouse_id`` the run is a notebook task on that SQL warehouse (a SQL notebook): no environment spec, no
+    compute and no wheel, so ``deps`` are not used.
+
     With ``existing_cluster_id`` the run attaches to that cluster; with ``job_cluster``
     it runs on a cluster made for it (terminated when the run ends). Either way the
     notebook installs its own deps with ``%pip``.
@@ -814,7 +818,9 @@ def run_one(
     """
     from databricks.sdk.service import compute, jobs
 
-    if existing_cluster_id:
+    if warehouse_id:
+        _mode = f"SQL warehouse {warehouse_id}"
+    elif existing_cluster_id:
         _mode = f"cluster {existing_cluster_id}"
     elif job_cluster:
         _mode = f"new {job_cluster.access_mode} cluster {job_cluster.spark_version}"
@@ -828,7 +834,26 @@ def run_one(
 
     task_key = "".join(c if c.isalnum() else "_" for c in local_path.stem)[:90]
 
-    if existing_cluster_id or job_cluster:
+    if warehouse_id:
+        # A SQL warehouse runs a SQL notebook: the task names the warehouse and nothing else (no environment
+        # spec, no GPU request, no cluster, no library).
+        waiter = submit_once(
+            w,
+            run_name=job_run_name("nb", task_key),
+            timeout_seconds=timeout_min * 60,
+            tasks=[
+                jobs.SubmitTask(
+                    task_key=task_key,
+                    notebook_task=jobs.NotebookTask(
+                        notebook_path=ws_path, base_parameters=params or None, warehouse_id=warehouse_id
+                    ),
+                    max_retries=0,  # run exactly once — never retry a failed run
+                )
+            ],
+        )
+        if on_submit is not None:
+            on_submit(waiter.run_id)
+    elif existing_cluster_id or job_cluster:
         # A classic cluster: the warm interactive one (no cold start), or a job cluster
         # made for this run. Deps install via the notebook's own %pip (kept, not
         # stripped — classic clusters support %pip), so there is no environment spec or
@@ -1415,6 +1440,16 @@ def main() -> int:
         ),
     )
     parser.add_argument(
+        "--warehouse-id",
+        metavar="ID",
+        default=None,
+        help=(
+            "Run each (SQL) notebook on the SQL warehouse ID: a notebook task with warehouse_id, no environment "
+            "spec, no wheel and no wheel guard. Exclusive with --new-cluster, --existing-cluster-id, --pool, "
+            "--hardware-accelerator, --wheel, --pip-wheel and --extra-deps."
+        ),
+    )
+    parser.add_argument(
         "--new-cluster",
         nargs="?",
         const=True,
@@ -1661,6 +1696,30 @@ def main() -> int:
 
     if not args.profile:
         parser.error("--profile is required (or DATABRICKS_CONFIG_PROFILE): no profile is picked for you")
+    if args.warehouse_id:
+        _clash = [
+            flag
+            for flag, given in (
+                ("--new-cluster", args.new_cluster),
+                ("--existing-cluster-id", args.existing_cluster_id),
+                ("--pool", args.pool),
+                ("--hardware-accelerator", args.hardware_accelerator),
+                ("--docker-image", args.docker_image),
+                ("--jar", args.jar),
+                ("--jar-task", args.jar_task),
+                ("--python-task", args.python_task),
+                ("--wheel", args.wheel),
+                ("--pip-wheel", args.pip_wheel),
+                ("--extra-deps", args.extra_deps),
+            )
+            if given
+        ]
+        if _clash:
+            parser.error(
+                f"--warehouse-id is exclusive with {', '.join(_clash)}: a SQL warehouse has no cluster to start "
+                "and no environment to install a wheel or packages into"
+            )
+        args.no_wheel = True  # SQL only: no geobrix wheel, no extras, no guard
     if args.no_wheel and args.wheel:
         parser.error("--no-wheel and --wheel are exclusive: --no-wheel installs no geobrix wheel")
     explicit_wheel = args.wheel  # None when the default is used below
@@ -1840,7 +1899,7 @@ def main() -> int:
     deps = _build_dep_list(args.wheel, extras, extra_deps, dep_env)
     # A stripped %pip cell installed something the environment spec must now carry. A classic cluster
     # keeps its %pip cells and installs them itself.
-    if args.pip_deps and args.strip_pip and not (args.existing_cluster_id or args.new_cluster or args.pool):
+    if args.pip_deps and args.strip_pip and not (args.existing_cluster_id or args.new_cluster or args.pool or args.warehouse_id):
         deps = _add_notebook_pip_deps(deps, notebooks)
 
     if args.harvest_run_id is not None:  # harvest an earlier run; no workspace import, no run
@@ -1922,6 +1981,8 @@ def main() -> int:
         _warn_cluster_wheel_libraries(w, args.existing_cluster_id, WHEEL_GUARD["wheel"])
     if args.hardware_accelerator:
         print(f"Accelerator: {args.hardware_accelerator}", flush=True)
+    if args.warehouse_id:
+        print(f"Warehouse: {args.warehouse_id} (SQL notebook task; no environment spec, no wheel)", flush=True)
     if args.existing_cluster_id:
         print(f"Cluster  : {args.existing_cluster_id} (warm; %pip kept, env spec skipped)", flush=True)
     if job_cluster:
@@ -1973,6 +2034,7 @@ def main() -> int:
                 cells=spec,
                 prelude=args.prelude,
                 run_context=ctx,
+                warehouse_id=args.warehouse_id,
             )
             if not ok:
                 return 1
@@ -2026,7 +2088,10 @@ def _set_var_problem(set_vars: list[str], notebooks, dep_notebooks) -> tuple:
 def _run_context(args, w, new_runtime: Optional[str]) -> dict:
     """Where the runs execute, for the harvested notebook's record: the Serverless environment or the runtime."""
     ctx: dict = {"wheel": args.wheel}
-    if args.existing_cluster_id:
+    if args.warehouse_id:
+        ctx["compute"] = "sql warehouse"
+        ctx["label"] = f"SQL warehouse {args.warehouse_id}"
+    elif args.existing_cluster_id:
         ctx["compute"] = "cluster"
         try:
             ctx["spark_version"] = w.clusters.get(args.existing_cluster_id).spark_version if w is not None else None

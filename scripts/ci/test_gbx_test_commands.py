@@ -3654,6 +3654,82 @@ def test_no_wheel_and_wheel_are_exclusive(runner, monkeypatch, tmp_path, capsys)
     assert "--no-wheel and --wheel are exclusive" in capsys.readouterr().err
 
 
+def test_a_warehouse_run_submits_a_notebook_task_with_the_warehouse_id_and_no_environment(
+    runner, monkeypatch
+):
+    """A SQL notebook runs on a SQL warehouse: the task names it, and no environment spec or compute rides along."""
+    import pathlib
+    import types
+    from types import SimpleNamespace
+
+    class Stop(Exception):
+        pass
+
+    jobs_mod = types.ModuleType("databricks.sdk.service.jobs")  # bare containers: a field the code adds shows up
+    jobs_mod.SubmitTask = jobs_mod.NotebookTask = lambda **kw: SimpleNamespace(**kw)
+    service = types.ModuleType("databricks.sdk.service")
+    service.jobs, service.compute = jobs_mod, types.ModuleType("databricks.sdk.service.compute")
+    for name, mod in (("databricks.sdk.service", service), ("databricks.sdk.service.jobs", jobs_mod)):
+        monkeypatch.setitem(sys.modules, name, mod)
+    monkeypatch.setattr(runner, "_import_notebook", lambda *a, **k: "/ws/nb")
+    sent = {}
+    monkeypatch.setattr(runner, "submit_once", lambda w, **kw: sent.update(kw) or SimpleNamespace(run_id=5))
+    w = SimpleNamespace(jobs=SimpleNamespace(get_run=lambda *a, **k: (_ for _ in ()).throw(Stop())))
+    with pytest.raises(Stop):
+        runner.run_one(w, pathlib.Path("nb.ipynb"), "/ws", [], "6", 1, True, warehouse_id="941b64977317e09e")
+    (task,) = sent["tasks"]
+    assert task.notebook_task.warehouse_id == "941b64977317e09e"
+    assert task.notebook_task.notebook_path == "/ws/nb" and task.max_retries == 0
+    assert "environments" not in sent
+    for absent in ("environment_key", "compute", "new_cluster", "existing_cluster_id", "libraries"):
+        assert not hasattr(task, absent), absent
+
+
+def test_a_warehouse_option_reaches_the_run_with_no_wheel_no_guard_and_no_deps(runner, monkeypatch, tmp_path):
+    code, seen = _launch(runner, monkeypatch, tmp_path, "--warehouse-id", "941b64977317e09e")
+    assert code == 0 and len(seen) == 1
+    assert seen[0]["warehouse_id"] == "941b64977317e09e" and seen[0]["job_cluster"] is None
+    assert seen[0]["deps"] == [] and seen[0]["existing_cluster_id"] is None
+    assert runner.WHEEL_GUARD["on"] is False  # SQL only: no wheel to compare
+    code, seen = _launch(runner, monkeypatch, tmp_path)  # unchanged without the option
+    assert seen[0]["warehouse_id"] is None and seen[0]["deps"][0] == runner.DEFAULT_WHEEL
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        ["--new-cluster"],
+        ["--new-cluster", "19.x-scala2.13"],
+        ["--existing-cluster-id", "0101-x"],
+        ["--pool", "p"],
+        ["--hardware-accelerator", "GPU_1xA10"],
+        ["--wheel", ENV6],
+        ["--pip-wheel", ENV6],
+        ["--extra-deps", "rich"],
+        ["--docker-image", "img"],
+    ],
+)
+def test_a_warehouse_option_is_refused_with_cluster_and_wheel_options(runner, monkeypatch, tmp_path, capsys, other):
+    """A warehouse has no cluster to start and no environment to install into: refuse before any workspace call."""
+    with pytest.raises(SystemExit) as exc:
+        _launch(runner, monkeypatch, tmp_path, "--warehouse-id", "941b64977317e09e", *other)
+    assert exc.value.code == 2
+    assert "--warehouse-id is exclusive with" in capsys.readouterr().err
+    sys.modules["databricks.sdk"].WorkspaceClient.assert_not_called()
+
+
+def test_a_warehouse_run_is_labelled_a_sql_warehouse_in_the_harvest_context(runner):
+    from types import SimpleNamespace
+
+    args = SimpleNamespace(
+        wheel=None, existing_cluster_id=None, new_cluster=None, warehouse_id="941b64977317e09e",
+        env_version="6", hardware_accelerator=None, spark_version=None,
+    )  # fmt: skip
+    ctx = runner._run_context(args, None, None)
+    assert ctx["compute"] == "sql warehouse" and ctx["label"] == "SQL warehouse 941b64977317e09e"
+    assert "environment_version" not in ctx
+
+
 def test_a_serverless_notebook_run_installs_no_cluster_library(
     runner, monkeypatch, tmp_path
 ):

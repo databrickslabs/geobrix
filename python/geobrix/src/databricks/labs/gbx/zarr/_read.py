@@ -638,11 +638,18 @@ def _keyed(meta: ArrayMeta, whole: dict[str, list[dict]], keys) -> dict:
 
 
 def store_version(src: "_Source") -> int | None:
-    """The snapshot version of a table source (the Delta version of its manifest that ``src`` reads: the latest, or the
-    one ``version_as_of`` / ``timestamp_as_of`` pinned), or ``None`` for a plain path, which has no versions.
+    """The version of a table source's data that ``src`` reads: the latest, or the one ``version_as_of`` /
+    ``timestamp_as_of`` pinned, and for a tag read the version the tag copied (``tag_source_version``: a tag is read at
+    the latest version, through the tag's rows, so the latest would name data the tag does not hold). Reading the
+    store at the version returned gives the same data again. ``None`` for a plain path, which has no versions.
+    One query of the manifest for a tag read; none otherwise.
     """
     if src.kind != "table" or src.snap is None:
         return None
+    if src.snap.tag is not None:
+        from databricks.labs.gbx.zarr._manifest import tag_source_version
+
+        return int(tag_source_version(src.spark, src.table, src.snap.tag))
     return int(src.snap.version)
 
 
@@ -2743,6 +2750,7 @@ def _plan_tile_set(
     # cannot measure it, so the driver does, and it travels with the tiles
     cap = _connect_aware_lru_sizing(spark)[0] if cap_bytes is None else cap_bytes
     origins = tile_origins(src, names) or {}
+    version = store_version(src)  # a tag read: the version the tag holds
     plans, left_out, tileable = [], {}, []
     for v in names:
         meta = arrays[v]
@@ -2750,7 +2758,7 @@ def _plan_tile_set(
             root=src.root,
             base_root=src.base_root,
             table=src.table or "",
-            version="" if src.snap is None else src.snap.version,
+            version="" if version is None else version,
             tile_size=tile_size,
             band_dim=band_dim,
             coord_attrs={

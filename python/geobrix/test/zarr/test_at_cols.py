@@ -449,6 +449,52 @@ def test_version_col_names_the_version_the_sample_read(spark_delta, drop, tmp_pa
         )
 
 
+def test_version_col_of_a_tag_read_is_the_version_the_tag_holds(
+    spark_delta, drop, tmp_path
+):
+    """A tag read is read at the latest version, through the tag's rows: ``version_col`` (of a sample, of zonal stats)
+    and the tiles' ``zarr_version`` name the version the tag copied, so reading at that version gives the tag's data
+    again, not the live data."""
+    from databricks.labs.gbx.zarr import (
+        gbx_zarr_read,
+        gbx_zarr_tag,
+        gbx_zarr_zonal_stats,
+    )
+
+    table, _, v1 = H.managed_cube(spark_delta, drop, tmp_path, hours=2)
+    gbx_zarr_tag(spark_delta, table, "first")
+    H.update_hour(spark_delta, table, 1)  # the live data moves on: hour 1 is 1 more
+    rows = [(0, _wkt(20, 39), _h(1))]
+
+    def sample(**kw):
+        return _sample_at(spark_delta, table, rows, version_col="zv", **kw).collect()[0]
+
+    tagged = sample(version_as_of="tag:first")
+    assert tagged["zv"] == v1
+    again, live = sample(version_as_of=tagged["zv"]), sample()
+    assert again[VAR] == tagged[VAR] and live[VAR] == pytest.approx(tagged[VAR] + 1.0)
+
+    zone = "POLYGON ((-95 20, -94 20, -94 21, -95 21, -95 20))"
+    zones = spark_delta.createDataFrame([(0, zone)], "zone INT, geom STRING")
+
+    def zonal(**kw):
+        got = gbx_zarr_zonal_stats(
+            spark_delta, zones, table, version_col="zv", stats=("mean",), **kw
+        ).collect()
+        return {r["time"].hour: r for r in got}
+
+    tz = zonal(version_as_of="tag:first")
+    assert {r["zv"] for r in tz.values()} == {v1}
+    tz_again = zonal(version_as_of=v1)
+    assert tz_again[1][f"{VAR}_mean"] == pytest.approx(tz[1][f"{VAR}_mean"], rel=1e-12)
+    assert zonal()[1][f"{VAR}_mean"] == pytest.approx(tz[1][f"{VAR}_mean"] + 1.0)
+
+    tiles = gbx_zarr_read(
+        spark_delta, table, output="tiles", version_as_of="tag:first"
+    ).collect()
+    assert tiles and {t["tile"]["metadata"]["zarr_version"] for t in tiles} == {str(v1)}
+
+
 # --- routes, chunk seams, and a second at dimension -----------------------------------------------------------------
 
 ROUTES = {

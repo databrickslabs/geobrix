@@ -645,7 +645,8 @@ def plan_tiles(
     name (the two spatial ones are required); ``axes`` the selection along each dimension
     (``_select.resolve``); ``rows_by_shard`` the manifest rows of the shards it touches,
     keyed as ``_plan.unit_key`` (empty for a plain store); ``root`` and ``base_root`` where
-    the files are; ``table`` and ``version`` the pinned manifest ("" for a plain store).
+    the files are; ``table`` and ``version`` the pinned manifest ("" for a plain store; for a tag read, the version
+    the tag holds).
     ``tile_size`` is ``(width, height)`` in cells, or ``None`` for one inner chunk per tile;
     ``band_dim`` names a dimension to stack as bands. ``grid_mapping`` holds the attributes
     of the CF grid-mapping variable the array names, if any (the CRS comes from it; a
@@ -770,7 +771,7 @@ def plan_tiles(
         root=str(root),
         base_root=str(base_root or ""),
         table=table or "",
-        version=str(version or ""),
+        version="" if version is None or version == "" else str(version),
         crs=crs,
         gt=gt,
         width=width,

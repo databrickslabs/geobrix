@@ -79,7 +79,7 @@ show_help() {
     echo -e "                        (e.g. GPU_1xA10, GPU_1xH100). Omit for CPU Serverless"
     echo -e "                        (default). Pair with a GPU wheel extra via --extras."
     echo -e "  ${GREEN}--warehouse-id ID${NC}     Run each SQL notebook on the SQL warehouse ID: no environment spec, no wheel, no guard."
-    echo -e "                        Refused with every option that needs a cluster, a wheel or an environment (see the .md)."
+    echo -e "                        A SQL notebook reads its parameters from --param. Refused with every cluster, wheel, dependency and environment option (see the .md)."
     echo -e "  ${GREEN}--existing-cluster-id ID${NC} Run on a warm classic cluster (%%pip cells kept)."
     echo -e "  ${GREEN}--pool NAME${NC}           Run on an idle cluster leased from the pool NAME (gbx:bench:pool); --jar is made its jar. --pool-volume VOLROOT sets the lease Volume."
     echo -e "  ${GREEN}--new-cluster [VER]${NC}   Run on a classic job cluster made for each run and"

@@ -1447,7 +1447,8 @@ def main() -> int:
             "Run each (SQL) notebook on the SQL warehouse ID: a notebook task with warehouse_id, no environment "
             "spec, no wheel and no wheel guard. Exclusive with --new-cluster, --existing-cluster-id, --pool, "
             "--hardware-accelerator, --wheel, --pip-wheel, --extra-deps, --extras, --env-version, --dep-dir, "
-            "--dep-notebook and --no-pip-deps."
+            "--dep-notebook, --no-pip-deps, --spark-version, --node-type, --num-workers, --access-mode, --pool-volume "
+            "and --no-wheel-guard. A SQL notebook reads its parameters from --param."
         ),
     )
     parser.add_argument(
@@ -1717,6 +1718,12 @@ def main() -> int:
                 ("--dep-dir", args.dep_dirs),
                 ("--dep-notebook", args.dep_notebooks),
                 ("--no-pip-deps", not args.pip_deps),
+                ("--spark-version", args.spark_version != DEFAULT_SPARK_VERSION),
+                ("--node-type", args.node_type != DEFAULT_NODE_TYPE),
+                ("--num-workers", args.num_workers != 1),
+                ("--access-mode", args.access_mode != "dedicated"),
+                ("--pool-volume", args.pool_volume),
+                ("--no-wheel-guard", args.no_wheel_guard),
             )
             if given
         ]

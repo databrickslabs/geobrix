@@ -3715,6 +3715,12 @@ def test_a_warehouse_option_reaches_the_run_with_no_wheel_no_guard_and_no_deps(r
         ["--dep-dir", "d"],
         ["--dep-notebook", "cfg.ipynb"],
         ["--no-pip-deps"],
+        ["--spark-version", "17.3.x-scala2.13"],
+        ["--node-type", "m5d.2xlarge"],
+        ["--num-workers", "2"],
+        ["--access-mode", "standard"],
+        ["--pool-volume", "/Volumes/c/s/v"],
+        ["--no-wheel-guard"],
     ],
 )
 def test_a_warehouse_option_is_refused_with_cluster_and_wheel_options(runner, monkeypatch, tmp_path, capsys, other):

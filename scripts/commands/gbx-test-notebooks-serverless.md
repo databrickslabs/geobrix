@@ -49,7 +49,13 @@ bash scripts/commands/gbx-test-notebooks-serverless.sh [OPTIONS]
 - `--no-wheel` – Install no geobrix wheel and no `--extras`; only `--extra-deps` are installed. Use it for a probe notebook that runs on plain pyspark. Exclusive with `--wheel`. On `--new-cluster` the cluster gets no wheel library.
 - `--env-version VER` – Serverless environment version (default: `6`).
 - `--existing-cluster-id ID` – Run on an existing (warm) classic cluster instead of Serverless; the notebook's `%pip` cells are kept and install its deps (`--extras`/`--wheel`/`--env-version` do not apply).
-- `--warehouse-id ID` – Run each SQL notebook on the SQL warehouse ID. The task carries `warehouse_id` and nothing else: no environment spec, no wheel, no wheel guard. It is refused with every option that needs a cluster, a wheel or an environment: the cluster options, `--jar`, `--jar-task`, `--python-task`, `--wheel`, `--pip-wheel`, `--extra-deps`, a non-default `--extras` or `--env-version`, `--dep-dir`, `--dep-notebook` and `--no-pip-deps`. The harvest is unchanged.
+- `--warehouse-id ID` – Run each SQL notebook on the SQL warehouse ID. The task carries `warehouse_id` and nothing else: no environment spec, no wheel, no wheel guard.
+  - A SQL notebook reads its parameters from `--param`. Its widget defaults do not apply on a warehouse job.
+  - The option is refused, with exit 2, with every option that names a cluster, a wheel, a dependency or an environment.
+  - Cluster and sizing: `--new-cluster`, `--existing-cluster-id`, `--pool`, `--pool-volume`, `--hardware-accelerator`, `--docker-image`, `--jar`, `--spark-version`, `--node-type`, `--num-workers`, `--access-mode`.
+  - Other tasks: `--jar-task`, `--python-task`.
+  - Wheel, dependency and environment: `--wheel`, `--pip-wheel`, `--no-wheel-guard`, `--extra-deps`, a non-default `--extras` or `--env-version`, `--dep-dir`, `--dep-notebook`, `--no-pip-deps`.
+  - The harvest is unchanged.
 - `--pool NAME`, `--pool-volume VOLROOT` – Run on an idle cluster leased from the pool NAME (`gbx:bench:pool up --name NAME`) instead of Serverless. There is no cluster start, only one run per cluster at a time. An ended cluster is started, and `--jar` (or none) is made the cluster's jar. `%pip` cells are kept. Exclusive with `--new-cluster`, `--existing-cluster-id` and `--hardware-accelerator`. See `gbx-bench-pool.md`.
 - `--new-cluster [SPARK_VERSION]` – Run each notebook on a classic job cluster made for its run, which Databricks terminates when the run ends, so there is nothing to delete. An optional Databricks Runtime (e.g. `19.x-scala2.13`) sets the runtime, as `--spark-version` does. The notebook's `%pip` cells are kept and install its deps (`--extras`/`--wheel`/`--env-version`/`--hardware-accelerator` do not apply); the task has `max_retries=0`. Exclusive with `--existing-cluster-id` and `--hardware-accelerator`.
   - `--jar VOLPATH` – Install this JAR (a `/Volumes` path) as a library of the cluster, so a notebook can run the heavyweight functions. The notebook's `%pip` still installs the env wheel. Without `--jar` the task has no library. Only `--new-cluster` and `--jar-task` accept it.
@@ -143,7 +149,8 @@ bash scripts/commands/gbx-test-notebooks-serverless.sh --profile oauth-fe \
 
 # A SQL notebook on a SQL warehouse (no wheel, no environment)
 bash scripts/commands/gbx-test-notebooks-serverless.sh --profile oauth-fe \
-  --notebook examples/notebooks/chicago-transport/12_warehouse_analytics.ipynb --warehouse-id 0123456789abcdef
+  --notebook examples/notebooks/chicago-transport/12_warehouse_analytics.ipynb --warehouse-id 0123456789abcdef \
+  --param catalog=geospatial_catalog --param schema=chicago_transport
 
 # A plain-pyspark probe: no geobrix wheel is installed
 bash scripts/commands/gbx-test-notebooks-serverless.sh --profile oauth-fe \

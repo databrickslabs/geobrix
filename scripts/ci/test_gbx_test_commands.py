@@ -3707,6 +3707,14 @@ def test_a_warehouse_option_reaches_the_run_with_no_wheel_no_guard_and_no_deps(r
         ["--pip-wheel", ENV6],
         ["--extra-deps", "rich"],
         ["--docker-image", "img"],
+        ["--jar", "/Volumes/c/s/v/j.jar"],
+        ["--jar-task", "a.b.Job"],
+        ["--python-task", "job.py"],
+        ["--extras", "vizx"],
+        ["--env-version", "5"],
+        ["--dep-dir", "d"],
+        ["--dep-notebook", "cfg.ipynb"],
+        ["--no-pip-deps"],
     ],
 )
 def test_a_warehouse_option_is_refused_with_cluster_and_wheel_options(runner, monkeypatch, tmp_path, capsys, other):

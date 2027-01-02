@@ -1446,7 +1446,8 @@ def main() -> int:
         help=(
             "Run each (SQL) notebook on the SQL warehouse ID: a notebook task with warehouse_id, no environment "
             "spec, no wheel and no wheel guard. Exclusive with --new-cluster, --existing-cluster-id, --pool, "
-            "--hardware-accelerator, --wheel, --pip-wheel and --extra-deps."
+            "--hardware-accelerator, --wheel, --pip-wheel, --extra-deps, --extras, --env-version, --dep-dir, "
+            "--dep-notebook and --no-pip-deps."
         ),
     )
     parser.add_argument(
@@ -1711,6 +1712,11 @@ def main() -> int:
                 ("--wheel", args.wheel),
                 ("--pip-wheel", args.pip_wheel),
                 ("--extra-deps", args.extra_deps),
+                ("--extras", args.extras != DEFAULT_EXTRAS),
+                ("--env-version", str(args.env_version) != str(DEFAULT_ENV_VERSION)),
+                ("--dep-dir", args.dep_dirs),
+                ("--dep-notebook", args.dep_notebooks),
+                ("--no-pip-deps", not args.pip_deps),
             )
             if given
         ]

@@ -366,7 +366,7 @@ def level_check(
             got = Decode(int(window[2] * window[3]) * ds.count * size, 0, ())
         if got is None or got.nbytes <= cap_bytes:
             return
-        from databricks.labs.gbx.ds.file_gbx import StageTooLargeError
+        from databricks.labs.gbx.pyrx.core.budget import StageTooLargeError
 
         nominal = int(round(min(fx, fy)))
         why = ""

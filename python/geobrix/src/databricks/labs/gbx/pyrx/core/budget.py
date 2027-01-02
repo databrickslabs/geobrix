@@ -270,6 +270,16 @@ def read_cap_refusal(decoded: int, cap: int) -> str:
     )
 
 
+class StageTooLargeError(Exception):
+    """Raised when a source file exceeds ``GBX_STAGE_MAX_BYTES`` and cannot be staged, or a window decodes over a cap.
+
+    Callers (grouped-exec, scalar UDF paths) catch ``Exception`` and degrade
+    gracefully (return None / fall back to header), so this is intentionally a
+    plain ``Exception`` subclass. Defined here, in the light core, so a Unity Catalog handler can raise and catch it
+    where PySpark is not installed; ``ds.file_gbx`` re-exports it.
+    """
+
+
 class WindowOverReadCap(ValueError):
     """A window of a virtual tile, or a materialized tile, would be decoded over the read cap (the reason and Fix every level gives)."""
 

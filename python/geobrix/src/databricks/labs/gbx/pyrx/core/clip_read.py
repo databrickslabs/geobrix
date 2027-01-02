@@ -45,7 +45,7 @@ def check_window_cap(ds, width: int, height: int, cap_bytes: Optional[int]) -> N
     """Raise ``StageTooLargeError`` with a Fix when a ``width`` x ``height`` window of *ds* decodes to more than
     *cap_bytes* (None: no cap). It reads no pixel, so a caller can refuse before it fetches a byte of the window.
     """
-    from databricks.labs.gbx.ds.file_gbx import StageTooLargeError
+    from databricks.labs.gbx.pyrx.core.budget import StageTooLargeError
 
     decoded = _decoded_bytes(ds, width, height)
     if cap_bytes is not None and decoded > cap_bytes:
@@ -74,8 +74,8 @@ def read_clip(
     from rasterio.windows import Window
 
     from databricks.labs.gbx._gdal_policy import open_bytes
-    from databricks.labs.gbx.ds._window import window_for_geom
     from databricks.labs.gbx.pyrx.core import _nodata
+    from databricks.labs.gbx.pyrx.core._window import window_for_geom
     from databricks.labs.gbx.pyrx.core.budget import strip_cache_bytes, strip_rows
     from databricks.labs.gbx.pyrx.core.compression import RowStrips, write_gtiff
     from databricks.labs.gbx.pyrx.core.edit import clip_to_geom

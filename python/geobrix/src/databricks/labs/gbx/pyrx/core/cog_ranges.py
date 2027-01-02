@@ -223,7 +223,7 @@ def plan_ranges(
     resolution: Optional[float] = None,
 ) -> Plan:
     """The overview, window and byte ranges a clip to ``geom`` needs. ``geom`` None = the whole raster."""
-    from databricks.labs.gbx.ds._window import window_for_geom
+    from databricks.labs.gbx.pyrx.core._window import window_for_geom
 
     opener = _Opener(size, [(0, head)])
 

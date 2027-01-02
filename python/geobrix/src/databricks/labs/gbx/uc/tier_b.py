@@ -1643,8 +1643,8 @@ def fromfile_plan(head, size, geom, clip_crs, resolution):
     GeoTIFF, a header longer than the head, a window decoded over :data:`DECODED_CAP`, and block ranges outside the
     file or over :data:`FETCH_CAP` in all. A TIFF that cannot be read is NULL.
     """
-    from databricks.labs.gbx.ds.file_gbx import StageTooLargeError
     from databricks.labs.gbx.pyrx.core import cog_ranges as cr
+    from databricks.labs.gbx.pyrx.core.budget import StageTooLargeError
     from databricks.labs.gbx.pyrx.core.clip_read import (
         UngeoreferencedRaster,
         check_georeferenced,
@@ -1708,8 +1708,8 @@ def fromfile_read(head, size, offs, chunks, geom, clip_crs, level, driver):
     (``chunks[i]`` holds the bytes at ``offs[i]``), clipped by the polygon as gbx_rst_clip clips. NULL when the
     geometry misses the raster. A read that needs bytes that were not fetched is refused, never read as zeros.
     """
-    from databricks.labs.gbx.ds.file_gbx import StageTooLargeError
     from databricks.labs.gbx.pyrx.core import cog_ranges as cr
+    from databricks.labs.gbx.pyrx.core.budget import StageTooLargeError
     from databricks.labs.gbx.pyrx.core.clip_read import UngeoreferencedRaster, read_clip
 
     if head is None or size is None:

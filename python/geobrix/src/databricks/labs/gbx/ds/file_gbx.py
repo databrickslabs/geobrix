@@ -38,6 +38,7 @@ from databricks.labs.gbx.ds._listing import (  # re-exported for backward compat
 )
 from databricks.labs.gbx.pyrx.core.budget import (  # noqa: F401  (re-exported)
     READ_CAP_KEY,
+    StageTooLargeError,
     WindowOverReadCap,
     read_cap_refusal,
     session_read_cap,
@@ -1426,15 +1427,6 @@ def _open_direct_checked(path: str, open_raster):
         return _retry_transient(_do, path=path)
     except Exception:  # noqa: BLE001 - no direct reads here: the caller stages a copy
         return None
-
-
-class StageTooLargeError(Exception):
-    """Raised when a source file exceeds ``GBX_STAGE_MAX_BYTES`` and cannot be staged.
-
-    Callers (grouped-exec, scalar UDF paths) catch ``Exception`` and degrade
-    gracefully (return None / fall back to header), so this is intentionally a
-    plain ``Exception`` subclass.
-    """
 
 
 def stage_max_bytes() -> int:

@@ -239,6 +239,65 @@ def test_uc_a_range_the_plan_did_not_fetch_is_refused_not_zeros():
         )
 
 
+def test_the_private_routines_import_only_the_dependencies_they_declare(tmp_path):
+    """The two routines run in a UC sandbox, which installs their declared list and nothing else: no pyspark, pandas
+    or pyarrow, no GDAL bindings (``osgeo``) and no optional dependency they do not declare. A clip, a read at an
+    overview and a window over the cap all run in a process where those cannot be imported. gbx_rst_fromfile is a SQL
+    function, so the handler contract (test_contracts) does not reach the Python it calls.
+    """
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    declared = {"rasterio", "pyproj", "shapely"}
+    assert set(manifest.load().private[PRIVATE[0]].deps) == declared
+    blocked = ["pyspark", "pandas", "pyarrow", "osgeo", "osgeo_utils"]
+    blocked += ["h3", "quadbin", "scipy", "numexpr", "skimage", "morecantile"]
+    blob = tmp_path / "cog.tif"
+    blob.write_bytes(_cog_bytes())
+    code = (
+        "import sys\n"
+        f"for m in {blocked!r}:\n"
+        "    sys.modules[m] = None\n"
+        "import shapely.geometry as sg\n"
+        "from databricks.labs.gbx.pyrx.core import cog_ranges as cr\n"
+        "from databricks.labs.gbx.uc import tier_b\n"
+        "class G:\n"
+        "    def __init__(self, g): self.g = g\n"
+        "    def getBytes(self): return self.g.wkb\n"
+        "    def getSrid(self): return 32614\n"
+        f"blob = open({str(blob)!r}, 'rb').read()\n"
+        "head = blob[: cr.HEAD_BYTES]\n"
+        "def run(geom, resolution):\n"
+        "    plan = tier_b.fromfile_plan(head, len(blob), geom, None, resolution)\n"
+        "    chunks = [blob[o : o + n] for o, n in zip(plan['offs'], plan['lens'])]\n"
+        "    return tier_b.fromfile_read(head, len(blob), plan['offs'], chunks, geom, None, plan['level'], 'GTiff')\n"
+        "assert run(G(sg.box(405000, 3990000, 412000, 3996000)), None)['raster']\n"
+        "assert run(None, 40.0)['raster']\n"
+        "tier_b.DECODED_CAP = 1\n"
+        "try:\n"
+        "    run(G(sg.box(405000, 3990000, 412000, 3996000)), None)\n"
+        "except ValueError as exc:\n"
+        "    assert 'Fix:' in str(exc), exc\n"
+        "else:\n"
+        "    raise AssertionError('a window over the cap was read')\n"
+        "print('ok')\n"
+    )
+    src = Path(manifest.__file__).resolve().parents[4]
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(
+            filter(None, [str(src), os.environ.get("PYTHONPATH")])
+        ),
+    }
+    out = subprocess.run(
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True
+    )
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.strip() == "ok"
+
+
 def test_the_private_routines_are_manifest_rows_with_their_handlers():
     from databricks.labs.gbx.uc import forms
 

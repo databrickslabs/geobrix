@@ -70,6 +70,7 @@ Every source is public, and you fetch it yourself into your own Unity Catalog sc
 - **OpenStreetMap**, through Overpass, is ODbL, credit "© OpenStreetMap contributors". Anything derived from OpenStreetMap data stays in your schema.
 - **All the Places** store locations are CC0.
 - **NTAD Truck Stop Parking**, from the U.S. Department of Transportation, has no use restriction.
+- **National Bridge Inventory** structures, from the Federal Highway Administration through NTAD, are federal data. See the provider's terms.
 - **State TPIMS truck parking feeds** (Illinois, Indiana, Kentucky and Minnesota) state no licence. The series cites them and does not republish them.
 - **AFDC**, the Department of Energy's Alternative Fuels Data Center, allows any purpose; the series credits it.
 - **City of Chicago** business licences, height and weight limits and ride-hail trips come with the City's terms and a disclaimer. The series prints the disclaimer where the data appears.
@@ -170,6 +171,15 @@ Each notebook says what it needs from the one before. `config_nb` holds the shar
 - **The claims.** The notebook's RESULT cell states each claim once, with its figures, and its last section says how to read them. They are the method at scale, the EV check against Part 7 and the choice-rule effect as a scenario result. The truck side is a scenario range constrained by TPIMS. The cell also gives what overflow is made of and where the model misses. This page does not restate them.
 - **Runtime.** With the inputs and the calibration stored the notebook took 48 minutes (run 442393367672423).
 
+### 10 — Shocks
+
+- **What it does.** Three shocks edit a copy of the inputs of the simulation, and the engine of Part 9 runs the day again on it.
+- **The shocks.** The bridge is the National Bridge Inventory structure with the highest traffic on the Borman Expressway or over the Calumet River. It closes all day. The storm is HRRR's snow and low visibility on the simulated day. It slows the roads they cover by the Federal Highway Administration's published ranges. The burst multiplies the truck trips on the I-80/94 corridor. It is a scenario.
+- **The comparison.** Each shock runs against the same arm with no shock, on the same seed. The plain day runs on at least three seeds, and an effect counts only beyond their spread. The truck side stays a range constrained by TPIMS.
+- **The size.** `SHOCK_ARMS`, `SHOCK_REPS` and `BURST_FACTOR` in `config_nb` set the grid. The default runs two arms with one replicate of each shock; `SHOCK_SIZE = "full"` runs every arm with `SIM_REPS`.
+- **Tables.** It adds its rows to the six `sim_*` tables of Part 9, so run Part 9 first. It writes `shock_edges` and `tt_cell_site_shock` too.
+- **The claims.** The notebook's RESULT cell states each claim once, with its figures, and its last section says how to read them. This page does not restate them.
+
 ## Labelling
 
 You label the resolution audit yourself, and a customer labels their own with the same tool. `chicago.labeller` writes a self-contained labeller page to your Volume (set `LABEL_UI = True` to show it in the notebook). It shows one pair at a time (match, not a match or unsure), and **Download CSV** saves your labels in your browser. Upload the CSV to the `labels` folder of the Volume with the Catalog Explorer upload, and run notebook 02 again. It ingests every file of the folder into `audit_labels`.
@@ -183,7 +193,7 @@ The audit is 200 pairs: 140 calibrate the thresholds and 60 are held out. Twenty
 ## Terms notes
 
 - Fetch only what the provider's terms allow, and read them first. The data stays in your own schema and Volume; do not publish it.
-- OpenStreetMap data and anything derived from it is ODbL. That covers the Overture parking areas and the road tables `edges`, `nodes`, `turns`, `tt_cell_site` and `pgr_edges`, with its Lakebase copy. Keep derived tables in your schema, and credit "© OpenStreetMap contributors" wherever you show them.
+- OpenStreetMap data and anything derived from it is ODbL. That covers the Overture parking areas and the road tables `edges`, `nodes`, `turns`, `tt_cell_site`, `shock_edges`, `tt_cell_site_shock` and `pgr_edges`, with its Lakebase copy. Keep derived tables in your schema, and credit "© OpenStreetMap contributors" wherever you show them.
 - Pilot appears only as a brand in the Overture and All the Places data. The series does not call Pilot's own API.
 - The City of Chicago asks that anything built on its data shows this disclaimer: *This site provides applications using data that has been modified for use from its original source, www.cityofchicago.org, the official website of the City of Chicago. The City of Chicago makes no claims as to the content, accuracy, timeliness, or completeness of any of the data provided at this site. The data provided at this site is subject to change at any time. It is understood that the data provided at this site is being used at one's own risk.*
 

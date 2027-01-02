@@ -14,6 +14,7 @@ The series builds one inventory of truck stops, truck parking, rest areas, charg
 > - **OpenStreetMap**, through Overpass, is ODbL, credit "© OpenStreetMap contributors". Anything derived from OpenStreetMap data stays in your schema.
 > - **All the Places** store locations are CC0.
 > - **NTAD Truck Stop Parking**, from the U.S. Department of Transportation, has no use restriction.
+> - **National Bridge Inventory** structures, from the Federal Highway Administration through NTAD, are federal data. See the provider's terms.
 > - **State TPIMS truck parking feeds** (Illinois, Indiana, Kentucky and Minnesota) state no licence. The series cites them and does not republish them.
 > - **AFDC**, the Department of Energy's Alternative Fuels Data Center, allows any purpose; the series credits it.
 > - **City of Chicago** business licences, height and weight limits and ride-hail trips come with the City's terms and a disclaimer that the series prints where the data appears.
@@ -176,6 +177,15 @@ Each notebook says what it needs from the one before. `config_nb` holds the shar
 - **The claims.** The notebook's RESULT cell states each claim once, with its figures, and its last section says how to read them. They are the method at scale, the EV check against Part 7 and the choice-rule effect as a scenario result. The truck side is a scenario range constrained by TPIMS. The cell also gives what overflow is made of and where the model misses. This page does not restate them.
 - **Runtime.** With the inputs and the calibration stored the notebook took 48 minutes (run 442393367672423).
 
+### 10 — Shocks
+
+- **What it does.** Three shocks edit a copy of the inputs of the simulation, and the engine of Part 9 runs the day again on it.
+- **The shocks.** The bridge is the National Bridge Inventory structure with the highest traffic on the Borman Expressway or over the Calumet River. It closes all day. The storm is HRRR's snow and low visibility on the simulated day. It slows the roads they cover by the Federal Highway Administration's published ranges. The burst multiplies the truck trips on the I-80/94 corridor. It is a scenario.
+- **The comparison.** Each shock runs against the same arm with no shock, on the same seed. The plain day runs on at least three seeds, and an effect counts only beyond their spread. The truck side stays a range constrained by TPIMS.
+- **The size.** `SHOCK_ARMS`, `SHOCK_REPS` and `BURST_FACTOR` in `config_nb` set the grid. The default runs two arms with one replicate of each shock; `SHOCK_SIZE = "full"` runs every arm with `SIM_REPS`.
+- **Tables.** It adds its rows to the six `sim_*` tables of Part 9, so run Part 9 first. It writes `shock_edges` and `tt_cell_site_shock` too.
+- **The claims.** The notebook's RESULT cell states each claim once, with its figures, and its last section says how to read them. This page does not restate them.
+
 ---
 
 ## Labelling
@@ -211,7 +221,7 @@ Without the app, `chicago.labeller` writes a self-contained labeller page to you
 ## Terms notes
 
 - Fetch only what the provider's terms allow, and read them first. The data stays in your own schema and Volume; do not publish it.
-- OpenStreetMap data and anything derived from it is ODbL. That covers the Overture parking areas and the road tables `edges`, `nodes`, `turns`, `tt_cell_site` and `pgr_edges`, with its Lakebase copy. Keep derived tables in your schema, and credit "© OpenStreetMap contributors" wherever you show them.
+- OpenStreetMap data and anything derived from it is ODbL. That covers the Overture parking areas and the road tables `edges`, `nodes`, `turns`, `tt_cell_site`, `shock_edges`, `tt_cell_site_shock` and `pgr_edges`, with its Lakebase copy. Keep derived tables in your schema, and credit "© OpenStreetMap contributors" wherever you show them.
 - Pilot appears only as a brand in the Overture and All the Places data. The series does not call Pilot's own API.
 - The City of Chicago asks that anything built on its data shows this disclaimer: *This site provides applications using data that has been modified for use from its original source, www.cityofchicago.org, the official website of the City of Chicago. The City of Chicago makes no claims as to the content, accuracy, timeliness, or completeness of any of the data provided at this site. The data provided at this site is subject to change at any time. It is understood that the data provided at this site is being used at one's own risk.*
 
@@ -228,10 +238,12 @@ Without the app, `chicago.labeller` writes a self-contained labeller page to you
 | `08_road_network.ipynb` | The two-tier road graph, its turns, the travel times from cells to sites and pgRouting in Lakebase. |
 | `09a_calibration.ipynb` | The inputs of the simulation, the shortest path of every trip, and the calibration to TPIMS. |
 | `09_simulation.ipynb` | Five arms over one day on the road network, and what the resolved site inventory changes. |
+| `10_shocks.ipynb` | A closed bridge, a storm and a burst of trucks, each against the same day with no shock. |
 | `chicago/` | The example package the notebooks import: fetchers, the crosswalk, the resolution rule, the engines, the labeller and the models. Import it with the notebooks. |
+| `shocks/` | The package notebook 10 imports: the bridge pick, the storm's factors, the burst and the edits of the inputs. It sits beside `chicago/`, so a change to it leaves the fit of Part 9a valid. |
 | `tools/label_app.py` | The local labelling app: pull the pairs, label in your browser, sync to the Volume and `audit_labels`. |
 | `jobs/tpims_poll.py` | The TPIMS poll job. |
-| `tests/` | Offline tests of `chicago/`; they need no network. |
+| `tests/` | Offline tests of `chicago/` and `shocks/`; they need no network. |
 
 ## Prerequisites
 

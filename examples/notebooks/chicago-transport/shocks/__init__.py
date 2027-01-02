@@ -8,7 +8,9 @@ on the edited inputs.
 A shock edits the inputs, never the engine:
 - a closed edge keeps its row and its place in the graph and gets a length no route takes (`CLOSED_LENGTH_M`), so the one-byte
   route encoding of every other path stays valid; the paths that drove it are searched again;
-- a slower road multiplies the speed factor of each of CMAP's eight periods (`tod1` to `tod8`) of its edges;
+- a slower road multiplies the speed factor of each of CMAP's eight periods (`tod1` to `tod8`) of its edges, and carries the
+  factor of the free-flow hours (`ff_factor`) that the free-flow travel times divide by;
+- a closed edge also loses the turns into it, so a vehicle without a route (the tilted walk) never enters it;
 - a burst multiplies the trips of the truck rows of the demand whose path drives the corridor.
 The travel times to the sites (`tt_cell_site`) are searched again for every cell an edit can reach.
 """
@@ -224,23 +226,71 @@ def close_edges(edges_pdf, ids):
 
 
 def derate_edges(edges_pdf, factors):
-    """The edges with the speed factor of each CMAP period (`tod1` to `tod8`) multiplied by `factors` (`id`, `p1` to `p8`)."""
+    """The edges with the speed factor of each CMAP period (`tod1` to `tod8`) multiplied by `factors` (`id`, `p1` to `p8`).
+
+    With a column `ff` in `factors`, the edges also carry `ff_factor`: the factor of the free-flow hours, which `graph_of` divides
+    the free-flow travel time by. The engine's motion reads `tod1` to `tod8` only.
+    """
     out = edges_pdf.copy()
     f = out[["id"]].merge(factors, on="id", how="left")
     for i in range(1, 9):
         out[f"tod{i}"] = out[f"tod{i}"].to_numpy(float) * f[f"p{i}"].fillna(1.0).to_numpy(float)
+    if "ff" in f:
+        was = out["ff_factor"].to_numpy(float) if "ff_factor" in out else np.ones(len(out))
+        out["ff_factor"] = was * f["ff"].fillna(1.0).to_numpy(float)
     return out
+
+
+def close_turns(turns_pdf, ids):
+    """The turns without those into each of `ids` (either direction): the tilted walk draws its next edge from the turns only."""
+    shut = np.asarray([int(i) for i in ids], np.int64)
+    return turns_pdf[~np.isin(np.abs(turns_pdf["to_edge"].to_numpy(np.int64)), shut)].reset_index(drop=True)
+
+
+def closed_tails(edges_pdf, ids):
+    """The nodes a closed edge can be entered from without a turn: its source, and its target when it is two-way.
+
+    A vehicle that starts a walk at a node draws any edge that leaves it, so no walk may start at one of these."""
+    c = edges_pdf[edges_pdf["id"].isin([int(i) for i in ids])]
+    return {int(n) for n in c["source"]} | {int(n) for n in c.loc[~c["oneway"].astype(bool), "target"]}
 
 
 def graph_of(edges_pdf, mode):
     """The graph of the travel times of a kind of vehicle (`truck` or `ev`) from the edges of the simulation's inputs, in the form Part 8
-    writes (`graph_<mode>.parquet`): free-flow time is length over speed; the morning and evening times divide it by the factor
-    of CMAP's periods 3 and 7. Trucks drive only the edges that are `truck_ok`."""
+    writes (`graph_<mode>.parquet`): free-flow time is length over speed, divided by `ff_factor` where the edges carry it (a
+    storm); the morning and evening times divide length over speed by the factor of CMAP's periods 3 and 7. Trucks drive only
+    the edges that are `truck_ok`."""
     e = edges_pdf[edges_pdf["truck_ok"]] if mode == "truck" else edges_pdf
-    ff = e["length"].to_numpy(float) / e["speed_ms"].to_numpy(float)
+    free = e["length"].to_numpy(float) / e["speed_ms"].to_numpy(float)
+    ff = free / e["ff_factor"].to_numpy(float) if "ff_factor" in e else free
     return pd.DataFrame({"source": e["source"].to_numpy(np.int64), "target": e["target"].to_numpy(np.int64), "length": e["length"].to_numpy(float),
-                         "oneway": e["oneway"].to_numpy(bool), "tt_ff_s": ff, "tt_am_s": ff / e["tod3"].to_numpy(float),
-                         "tt_pm_s": ff / e["tod7"].to_numpy(float)})
+                         "oneway": e["oneway"].to_numpy(bool), "tt_ff_s": ff, "tt_am_s": free / e["tod3"].to_numpy(float),
+                         "tt_pm_s": free / e["tod7"].to_numpy(float)})
+
+
+def effect_table(tab, shock_names, arms, metrics):
+    """Each shock against the plain day (`shock == 'base'`), by arm and metric.
+
+    `change` is the mean over the shocked replicates of the shocked value less the plain day's value on the same seed (rep).
+    `lo` and `hi` are the 5th and 95th percentiles of those per-replicate changes: a spread, not a confidence interval.
+    `plain_spread` is the plain day's largest value less its smallest over its `n_plain` seeds: how far plain days differ by
+    chance, a spread from that many runs, not a confidence interval. `beyond_spread` says the change is larger than it.
+    """
+    rows = []
+    base = tab[tab["shock"] == "base"]
+    for s in shock_names:
+        for a in arms:
+            b = base[base["arm"] == a].set_index("rep")
+            x = tab[(tab["shock"] == s) & (tab["arm"] == a)].set_index("rep")
+            for c in metrics:
+                d = (x[c] - b[c].reindex(x.index)).dropna()
+                bc = b[c].dropna()
+                rows.append({"shock": s, "arm": a, "metric": c, "plain": float(b[c].reindex(x.index).mean()), "shocked": float(x[c].mean()),
+                             "change": float(d.mean()), "lo": float(d.quantile(0.05)), "hi": float(d.quantile(0.95)),
+                             "plain_spread": float(bc.max() - bc.min()) if len(bc) else np.nan, "n_plain": int(len(bc))})
+    out = pd.DataFrame(rows)
+    out["beyond_spread"] = out["change"].abs() > out["plain_spread"]
+    return out
 
 
 def affected_cells(tt, cells, edited):
@@ -264,6 +314,31 @@ def affected_cells(tt, cells, edited):
     return cells[(d - slack) <= longest].reset_index(drop=True)
 
 
+_QUOTA_WORDS = ("QUOTA", "LIMIT_EXCEEDED", "RESOURCE_EXHAUSTED")
+
+
+def ensure_table(spark, name, ddl, using="DELTA"):
+    """Create the table `name` with the columns `ddl` when it is missing, or check the columns of the one there.
+
+    The notebook calls this before any heavy work, so a metastore with no room for a new table fails in the first cells, with a
+    plain message, not after the searches. Returns `"created"` or `"checked"`.
+    """
+    want = [c.strip().split()[0] for c in ddl.split(",")]
+    if spark.catalog.tableExists(name):
+        have = list(spark.table(name).columns)
+        assert have == want, f"The table {name} has the columns {have}, not {want}. Fix: drop it, or set another schema in config_nb."
+        return "checked"
+    try:
+        spark.sql(f"CREATE TABLE IF NOT EXISTS {name} ({ddl}) USING {using}")
+    except Exception as e:  # noqa: BLE001 - the message of a full metastore is turned into a plain one; others pass through
+        if any(w in str(e).upper() for w in _QUOTA_WORDS):
+            first = str(e).strip().splitlines()[0][:200] if str(e).strip() else type(e).__name__
+            raise RuntimeError(f"The metastore has no room for the new table {name} ({first}). "
+                               "Fix: drop a table you no longer need in this metastore, or ask its admin for room, then run again.") from None
+        raise
+    return "created"
+
+
 class ShockStager(_stage.Stager):
     """A `chicago.sim.stage.Stager` whose runs read the inputs folder of their shock (`dirs`: shock to folder; others read `inp_dir`).
 
@@ -273,6 +348,24 @@ class ShockStager(_stage.Stager):
     def __init__(self, spark, dbutils, inp_dir, sim_hours, force=False, dirs=None):
         super().__init__(spark, dbutils, inp_dir, sim_hours, force)
         self.dirs = dict(dirs or {})
+
+    def code_digest(self):
+        """The digest of the `chicago` package and of this one, so a change to the shocks code runs the grid again.
+
+        The files shipped to the workers stay those of `chicago`; the calibration is read with a plain `Stager`, so its key is
+        unchanged."""
+        import hashlib
+        import os
+
+        digest, root, files = super().code_digest()
+        here = os.path.dirname(os.path.abspath(__file__))
+        mine = sorted(os.path.join(d, f) for d, _, fs in os.walk(here) for f in fs if f.endswith(".py"))
+        both = hashlib.sha1(digest.encode() + b"".join(open(f, "rb").read() for f in mine)).hexdigest()[:10]
+        return both, root, files
+
+    def ship_code(self):
+        """The `chicago` package to the workers under the name a plain `Stager` gives it, so the same zip is not sent twice."""
+        return _stage.Stager(self.spark, self.dbutils, None, self.sim_hours).ship_code()
 
     def _run_wave(self, rows, out_dir, params, per_row=None, progress_every_s=60, label=""):
         base = self.inp_dir

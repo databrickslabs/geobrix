@@ -136,6 +136,9 @@ def test_the_derate_multiplies_the_period_factors_of_the_edges_and_leaves_the_re
     f = pd.DataFrame({"id": e["id"].iloc[:2], **{f"p{i}": 0.5 for i in range(1, 9)}})
     out = shocks.derate_edges(e, f)
     assert (out["tod3"].iloc[:2] == 0.5).all() and (out["tod3"].iloc[2:] == 1.0).all() and (out["speed_ms"] == e["speed_ms"]).all()
+    assert "ff_factor" not in out                                  # no free-flow factor given: none written
+    out = shocks.derate_edges(e, f.assign(ff=0.9))
+    assert (out["ff_factor"].iloc[:2] == 0.9).all() and (out["ff_factor"].iloc[2:] == 1.0).all()
 
 
 def test_the_graph_of_the_travel_times_is_the_one_part_8_builds_and_carries_the_edits():
@@ -144,6 +147,9 @@ def test_the_graph_of_the_travel_times_is_the_one_part_8_builds_and_carries_the_
     g = shocks.graph_of(e, "truck")
     assert list(g.columns) == ["source", "target", "length", "oneway", "tt_ff_s", "tt_am_s", "tt_pm_s"]
     assert np.allclose(g["tt_ff_s"], e["length"] / e["speed_ms"]) and np.allclose(g["tt_am_s"], g["tt_ff_s"] / 0.5) and np.allclose(g["tt_pm_s"], g["tt_ff_s"] / 0.8)
+    slow = shocks.graph_of(e.assign(ff_factor=0.8), "truck")      # the storm's free-flow factor slows the free-flow times too
+    free = e["length"] / e["speed_ms"]
+    assert np.allclose(slow["tt_ff_s"], free / 0.8) and np.allclose(slow["tt_am_s"], free / 0.5) and np.allclose(slow["tt_pm_s"], free / 0.8)
     closed = shocks.graph_of(shocks.close_edges(e, [e["id"].iloc[0]]), "ev")
     assert closed["tt_ff_s"].iloc[0] >= shocks.CLOSED_LENGTH_M / e["speed_ms"].iloc[0] - 1e-6
 
@@ -176,3 +182,68 @@ def test_the_mixed_stager_gives_each_row_its_own_inputs_folder(monkeypatch):
     st = shocks.ShockStager(None, None, "/base", 24, dirs={"bridge": "/b", "storm": "/s"})
     st._run_wave([{"run_id": "bridge-A3-r00", "shock": "bridge"}, {"run_id": "base-A3-r00", "shock": "base"}], "/o", {})
     assert seen["dirs"] == ["/b", "/base"] and st.inp_dir == "/base"
+
+
+def test_a_closed_edge_takes_no_turn_so_a_vehicle_without_a_route_never_enters_it():
+    raw = toy_inputs()
+    e, turns = raw["edges"], raw["turns"]
+    shut = int(e["id"].iloc[1])                                     # edge row 1: arcs 2 (forward) and 3 (back)
+    kept = shocks.close_turns(turns, [shut])
+    assert not kept["to_edge"].abs().eq(shut).any() and len(kept) == len(turns) - 2
+    net = step.Net(shocks.close_edges(e, [shut]), raw["nodes"], kept, LON0, LAT0)
+    rng = np.random.default_rng(0)
+    arcs = np.zeros(500, np.int64)                                  # every vehicle at the end of edge row 0, heading on
+    got = net.next_arc(arcs, np.full(500, 1e6), np.zeros(500), np.zeros(500, np.int64), rng)
+    assert not np.isin(got, [2, 3]).any()
+    assert shocks.closed_tails(e, [shut]) == {int(e["source"].iloc[1]), int(e["target"].iloc[1])}   # two-way: both ends
+    assert shocks.closed_tails(e.assign(oneway=True), [shut]) == {int(e["source"].iloc[1])}
+
+
+def test_the_stager_of_the_shocks_keys_its_runs_on_the_shocks_code_as_well():
+    from chicago.sim import stage as simstage
+
+    plain = simstage.Stager(None, None, "/base", 24).code_digest()
+    mixed = shocks.ShockStager(None, None, "/base", 24).code_digest()
+    assert mixed[0] != plain[0] and mixed[1:] == plain[1:]            # the same files are shipped; the stamp also covers shocks/
+    assert mixed[0] == shocks.ShockStager(None, None, "/x", 8).code_digest()[0]
+
+
+def test_an_effect_is_the_paired_change_and_counts_only_beyond_the_spread_of_the_plain_day():
+    tab = pd.DataFrame({"shock": ["base"] * 3 + ["storm"] * 3, "arm": "A3", "rep": [0, 1, 2, 0, 1, 2],
+                        "overflow": [100.0, 104.0, 98.0, 120.0, 118.0, 125.0], "served_share": [0.90, 0.91, 0.89, 0.90, 0.905, 0.895]})
+    eff = shocks.effect_table(tab, ["storm"], ["A3"], ["overflow", "served_share"]).set_index("metric")
+    o = eff.loc["overflow"]
+    assert o["n_plain"] == 3 and o["plain_spread"] == 6.0 and o["change"] == pytest.approx((20 + 14 + 27) / 3) and o["beyond_spread"]
+    assert o["lo"] == pytest.approx(np.quantile([20, 14, 27], 0.05)) and o["hi"] == pytest.approx(np.quantile([20, 14, 27], 0.95))
+    assert not eff.loc["served_share", "beyond_spread"]                # a change inside the plain day's spread is not claimed
+    one = shocks.effect_table(tab[tab["rep"].isin([0, 1, 2]) & ~((tab["shock"] == "storm") & (tab["rep"] > 0))], ["storm"], ["A3"], ["overflow"]).iloc[0]
+    assert one["change"] == 20.0 and one["plain_spread"] == 6.0 and one["n_plain"] == 3   # one shocked replicate against three plain seeds
+
+
+class _FakeSpark:
+    """Enough of a Spark session for `ensure_table`: a catalog of table columns and `sql`, which can fail as a full metastore does."""
+
+    def __init__(self, tables=None, fail=None):
+        self.tables, self.fail, self.sql_seen = dict(tables or {}), fail, []
+        self.catalog = type("C", (), {"tableExists": lambda _, n: n in self.tables})()
+
+    def table(self, name):
+        return type("T", (), {"columns": self.tables[name]})()
+
+    def sql(self, q):
+        self.sql_seen.append(q)
+        if self.fail:
+            raise Exception(self.fail)
+
+
+def test_a_new_table_is_created_up_front_and_a_full_metastore_fails_fast_with_a_plain_message():
+    ddl = "shock STRING, edge_id BIGINT"
+    sp = _FakeSpark()
+    assert shocks.ensure_table(sp, "shock_edges", ddl) == "created" and "CREATE TABLE IF NOT EXISTS shock_edges (shock STRING, edge_id BIGINT) USING DELTA" in sp.sql_seen[0]
+    assert shocks.ensure_table(_FakeSpark({"shock_edges": ["shock", "edge_id"]}), "shock_edges", ddl) == "checked"
+    with pytest.raises(AssertionError, match="Fix: drop it"):
+        shocks.ensure_table(_FakeSpark({"shock_edges": ["shock", "speed_factor"]}), "shock_edges", ddl)
+    with pytest.raises(RuntimeError, match="no room for the new table shock_edges"):
+        shocks.ensure_table(_FakeSpark(fail="[QUOTA_EXCEEDED] The metastore has 10000 tables"), "shock_edges", ddl)
+    with pytest.raises(Exception, match="PARSE_SYNTAX_ERROR"):
+        shocks.ensure_table(_FakeSpark(fail="[PARSE_SYNTAX_ERROR] near STRING"), "shock_edges", ddl)   # other errors pass through

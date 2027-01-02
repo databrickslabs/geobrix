@@ -235,7 +235,7 @@ def _opened(vt, header_only: bool):
 
 
 def _fact_of(ds, vt, dims: dict) -> Fact:
-    from databricks.labs.gbx.core.crs import crs_to_canonical
+    from databricks.labs.gbx.core.crs import crs_to_exact_canonical
 
     md = vt.metadata or {}
     plane = md.get("zarr_gt") if _provenance(md) else None
@@ -244,7 +244,7 @@ def _fact_of(ds, vt, dims: dict) -> Fact:
     return Fact(
         variable=_provenance(md),
         gt=[float(v) for v in ds.transform.to_gdal()],
-        crs=None if ds.crs is None else crs_to_canonical(ds.crs),
+        crs=None if ds.crs is None else crs_to_exact_canonical(ds.crs),
         height=int(ds.height),
         width=int(ds.width),
         count=int(ds.count),

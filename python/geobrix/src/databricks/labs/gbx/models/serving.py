@@ -122,12 +122,13 @@ def _in_databricks_runtime() -> bool:
     needed. Off-cluster (local dev) this is False and the caller's profile is applied to
     reach the remote workspace. Env-var based so this module stays mlflow-free and
     unit-testable. ``DATABRICKS_RUNTIME_VERSION`` is set on classic DBR and Serverless
-    alike (e.g. ``client.*``); ``DB_IS_DRIVER`` is a secondary signal."""
+    alike (e.g. ``client.*``); the shared ``_env_guard.on_databricks`` reads it, and ``DB_IS_DRIVER`` is a
+    secondary signal."""
     import os
 
-    return bool(
-        os.environ.get("DATABRICKS_RUNTIME_VERSION") or os.environ.get("DB_IS_DRIVER")
-    )
+    from databricks.labs.gbx import _env_guard
+
+    return _env_guard.on_databricks() or bool(os.environ.get("DB_IS_DRIVER"))
 
 
 def _apply_profile_auth(profile) -> None:

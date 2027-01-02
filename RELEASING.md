@@ -10,6 +10,7 @@ Replace `X.Y.Z` with the release version. Switch to a GitHub account with write 
 - Step 2, the agent-facing surfaces, is done.
 - Run [`gbx:versions:bump --to X.Y.Z`](scripts/commands/gbx-versions-bump.md), then resolve its report. It lists every bare old version for you to judge.
 - The release notes have a summary on `docs/docs/release-notes.mdx` and detail pages under `docs/docs/release-notes/` for the release.
+- Check the GeoZarr convention tags: `for r in proj spatial multiscales; do git ls-remote --tags "https://github.com/zarr-conventions/$r" 'refs/tags/v1*'; done`. Any output means a `v1` tag exists. Then move `CONVENTION_TAG` in `zarr/_geozarr.py`, update the vendored schemas in `python/geobrix/test/zarr/fixtures/geozarr/`, and add a `changed` note. Also update the sentence "The convention repositories publish the `v0.1` tag only" in `docs/docs/api/zarr-pyramids.mdx`.
 
 ## 2. Agent-facing surfaces
 
@@ -27,7 +28,7 @@ Agents read these files to learn which release is current. A stale one sends use
   - A card's name, description, type, URL and tags come from its entry. Edit them there, not in the catalog: a sync overwrites them.
   - The catalog keeps what it sets itself, such as a thumbnail, the maintainer, demo resources and relationships. A sync leaves them alone.
   - After the merge, check the GeoBrix sub-domain in the catalog for the changed cards.
-- After the examples gate, update each series' `tested_with` in `resources/examples.yaml` from the `geobrix_run` records in the executed notebooks. Then run `gbx:sage:gen --write`.
+- After the examples gate, update each series' `tested_with` in `resources/examples.yaml` from the `geobrix_run` records in the executed notebooks. Set it to the release version the run's wheels record, so the "Tested with" line agrees with the listing prerequisite (the data cubes series needs 0.6.2 or later). Then run `gbx:sage:gen --write`.
 
 ## 3. Merge
 

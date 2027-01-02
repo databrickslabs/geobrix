@@ -953,6 +953,9 @@ class _Plan:
     single_pass: bool = False
     region: dict = field(default_factory=dict)
     store_labels: dict = field(default_factory=dict)  # decoded coordinates at the base
+    new_attrs: dict = field(
+        default_factory=dict
+    )  # create: attrs of the arrays it makes
     planned: dict | None = None  # name -> ArrayMeta as planned, before any rebase
     access: object = (
         None  # AccessConfig: how the tasks reach the files (holds credentials)
@@ -968,11 +971,26 @@ class _Plan:
 
 
 def _as_numbers(values):
-    """``(numbers, missing, exact)``: times as int64 nanoseconds and integers as int64
+    """``(numbers, missing, exact)``: times and durations as int64 nanoseconds and integers as int64
     (exact), anything else as float64."""
     a = np.asarray(values)
+    text = a.dtype.kind in "UST"
+    if (
+        a.dtype.kind == "O"
+    ):  # an object array of numbers (None, Decimal) is still numbers
+        text = any(isinstance(x, (str, bytes)) for x in a.reshape(-1).tolist())
+    if text:  # text labels have no order or step to place by
+        first = a.reshape(-1)[0] if a.size else ""
+        raise ZarrGridMismatch(
+            f"text labels ({first!r} ...) cannot be placed on the store's numeric coordinate",
+            fix="write the integer index of each label (the position in the coordinate's "
+            "gbx:labels list), or select the cells by position",
+        )
     if a.dtype.kind == "M":
         ns = a.astype("datetime64[ns]")
+        return ns.astype("int64"), np.isnat(ns), True
+    if a.dtype.kind == "m":
+        ns = a.astype("timedelta64[ns]")
         return ns.astype("int64"), np.isnat(ns), True
     if a.dtype.kind in "iub":
         return a.astype("int64"), np.zeros(a.shape, dtype=bool), True
@@ -1458,6 +1476,95 @@ def _sizing_docs(plan: _Plan, docs: _Docs, name: str) -> None:
             plan.sizing.add(("array", source, _doc_keys(docs.arrays[source])[0]))
 
 
+# what the write sets on the arrays it creates; attrs may not set them (since 0.6.2)
+_OWNED_ATTRS = _CF_ATTRS + ("grid_mapping", "dtype")
+
+
+def _check_attrs(attrs, mode) -> None:
+    """``attrs`` is ``None`` or ``{array: {attribute: JSON value}}``, with ``mode="create"``."""
+    if attrs is None:
+        return
+    if not isinstance(attrs, dict) or not all(
+        isinstance(k, str) and isinstance(v, dict) for k, v in attrs.items()
+    ):
+        raise ValueError(
+            f"attrs must be a dict of array name to a dict of attributes, got {attrs!r}. "
+            "Fix: pass attrs={'lead_time': {'units': 'hours', 'standard_name': 'forecast_period'}}."
+        )
+    if mode != "create":
+        raise ValueError(
+            f"attrs sets the attributes of the arrays a create makes, and this write is "
+            f"mode={mode!r}: the store keeps the attributes of its arrays. Fix: drop attrs."
+        )
+    for name, given in attrs.items():
+        owned = [k for k in given if k in _OWNED_ATTRS or not isinstance(k, str)]
+        if owned:
+            raise ValueError(
+                f"attrs for {name!r} sets {owned}, which the write sets itself from the data. "
+                "Fix: leave them out of attrs."
+            )
+        ours = [k for k in given if k.startswith("gbx:")]
+        if ours:
+            raise ValueError(
+                f"attrs for {name!r} sets {ours}: attributes named gbx: are GeoBrix's own, and "
+                "change how the store is read (gbx:labels makes an axis of names). Fix: leave "
+                "them out of attrs."
+            )
+        try:
+            json.dumps(given, allow_nan=False)
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"attrs for {name!r} holds a value that is not a JSON value: {given!r}. "
+                "Fix: use strings, numbers, booleans, lists and dicts."
+            ) from None
+
+
+def _apply_attrs(inp: _Input, attrs) -> None:
+    """Add ``attrs`` to the attributes of the arrays of a create's input, before they are
+    laid out and CF-encoded. The coordinates of a blocks input (tiles, cells) are made at
+    the commit, from their blocks: ``_apply_coordinates`` adds theirs (``_Plan.new_attrs``).
+    """
+    if not attrs:
+        return
+    unknown = sorted(set(attrs) - set(inp.vars))
+    if unknown:
+        raise ValueError(
+            f"attrs names {unknown}, which this create does not make (it makes "
+            f"{sorted(inp.vars)}). Fix: name a dim_cols dimension or a variable."
+        )
+    for name, given in attrs.items():
+        var = inp.vars[name]
+        timed = [k for k in given if k in _TIME_ATTRS]
+        if timed and var.dtype.kind in "Mm":
+            kind = "times" if var.dtype.kind == "M" else "durations"
+            raise ValueError(
+                f"attrs for {name!r} sets {timed}, and {name!r} holds {kind}: the write sets "
+                "their CF units and calendar. Fix: leave them out of attrs."
+            )
+        var.attrs = {**dict(var.attrs or {}), **given}
+
+
+def _duration_numbers(labels: dict, docs: _Docs) -> dict:
+    """``labels`` with each CF duration coordinate as numbers in its own units: a tile's or a
+    cell's ``dim_cols`` value for it is such a number (the store holds the same)."""
+    from databricks.labs.gbx.zarr._meta import _duration_unit, is_duration_coord
+
+    out = dict(labels)
+    for name, values in labels.items():
+        meta = docs.arrays.get(name)
+        if (
+            meta is None
+            or not is_duration_coord(meta)
+            or np.asarray(values).dtype.kind != "m"
+        ):
+            continue
+        unit_ns = _duration_unit(meta) * 1000
+        ns = np.asarray(values).astype("timedelta64[ns]").astype("int64")
+        exact = ns % unit_ns == 0
+        out[name] = ns // unit_ns if exact.all() else ns / unit_ns
+    return out
+
+
 def _prepare_tiles(spark, data, tiles, mode, variables, append_dim, store, cells=None):
     """The plan and blocks of a DataFrame of tiles (``_write_tiles``) or of a table of cells
     (``_write_cells``); ``tiles`` is ``(tile column, dim_cols)`` with the column ``None`` for
@@ -1645,7 +1752,9 @@ def _plan_existing(
     if _is_xarray(data):
         inp = _xarray_input(data, variables)
     elif tiles is not None:
-        labels = _decoded_coords(spark, docs, base, root, base_root, sorted(coords))
+        labels = _duration_numbers(
+            _decoded_coords(spark, docs, base, root, base_root, sorted(coords)), docs
+        )
         prep = _prepare_tiles(
             spark,
             data,
@@ -2068,7 +2177,8 @@ def _xarray_frame(spark, plan: _Plan, group_bytes: int):
 
     for name, var in plan.dataset_vars.items():
         meta = plan.arrays[name]
-        values = np.ascontiguousarray(var.values)
+        # asarray, not ascontiguousarray: that one makes a 0-d variable (a CF grid mapping) 1-d
+        values = np.asarray(var.values, order="C")
         start = tuple(plan.offsets.get(d, 0) for d in var.dims)
         stop = tuple(a + n for a, n in zip(start, values.shape))
         # a plain store's tasks write whole shards, so its blocks are cut by shard
@@ -2085,8 +2195,9 @@ def _xarray_frame(spark, plan: _Plan, group_bytes: int):
             origin = tuple(k * c for k, c in zip(chunk, unit))
             lo = tuple(max(a, o) for a, o in zip(start, origin))
             hi = tuple(min(b, o + c) for b, o, c in zip(stop, origin, unit))
-            block = np.ascontiguousarray(
-                values[tuple(slice(a - s, b - s) for a, b, s in zip(lo, hi, start))]
+            block = np.asarray(
+                values[tuple(slice(a - s, b - s) for a, b, s in zip(lo, hi, start))],
+                order="C",
             )
             if not block.dtype.isnative:
                 block = block.astype(block.dtype.newbyteorder("="))
@@ -2479,7 +2590,7 @@ def _apply_coordinates(plan: _Plan, coords: dict) -> None:
                 name,
                 (name,),
                 dtype,
-                attrs,
+                {**attrs, **plan.new_attrs.get(name, {})},
                 None,
                 (lo,),
                 (lo + len(values),),
@@ -3187,6 +3298,40 @@ def _plain_documents(plan: _Plan) -> dict[str, bytes]:
     return docs
 
 
+def _plain_geozarr(plan: _Plan, docs: dict[str, bytes], root: str, geozarr) -> dict:
+    """The GeoZarr attributes of each gridded array of the plain store ``docs`` describe. The
+    spatial coordinate values are this write's patches where they cover the whole array;
+    otherwise the store's own values (read before its documents are replaced) with this
+    write's patches laid over them, so an append along a spatial dimension gets the attributes
+    of the grid it makes (the write itself keeps a regular axis on its step)."""
+    from databricks.labs.gbx.zarr import _read
+    from databricks.labs.gbx.zarr._geozarr import coordinate_paths, geo_for, require_all
+
+    paths = coordinate_paths(docs)
+    whole = {
+        p.name: p.values
+        for p in plan.patches
+        if p.name in paths
+        and p.start == 0
+        and len(p.values) == plan.arrays[p.name].shape[0]
+    }
+    old = plan.docs.arrays if plan.docs else {}
+    rest = [p for p in paths if p not in whole and p in old]
+    coords = dict(whole)
+    if rest:
+        source = _read._open_source(None, root, "path", None, None)
+        for name, held in _read._read_coordinates(source, rest).items():
+            values = np.full(plan.arrays[name].shape[0], np.nan)
+            values[: len(held)] = held[: len(values)]
+            for p in plan.patches:
+                if p.name == name:
+                    values[p.start : p.start + len(p.values)] = p.values
+            coords[name] = values
+    geo, skipped = geo_for(docs, coords)
+    require_all(geozarr, skipped)
+    return geo
+
+
 _PLAIN_MODES = ("create", "append")
 
 
@@ -3267,9 +3412,11 @@ def _plain_write(
     dim_cols,
     coords,
     complete=False,
+    attrs=None,
     chunks=None,
     shards=None,
     codecs=None,
+    geozarr=None,
     spark=None,
 ) -> dict:
     """``gbx_zarr_write(transactional=False)``: the planning and the task write path of a
@@ -3300,7 +3447,9 @@ def _plain_write(
     if mode == "create":
         check_absent(root)
         inp = _create_input(spark, data, tiles, variables, cells)
+        _apply_attrs(inp, attrs)
         plan = _plan_create(root, write_id, root, inp, chunks, shards, codecs)
+        plan.new_attrs = dict(attrs or {})
         plan.plain = True
         check_no_leftovers(root, plan.arrays)
     else:
@@ -3318,6 +3467,11 @@ def _plain_write(
             plain=read_plain_docs(root),
             cells=cells,
         )
+        if geozarr is True and plan.fmt == 2:
+            raise ValueError(
+                f"geozarr=True but the store at {root} is Zarr v2, and GeoZarr needs Zarr v3. "
+                "Fix: leave geozarr unset to append to the v2 store as it is."
+            )
     try:
         rows = _write_files(spark, plan)
         if _BEFORE_COMMIT is not None:
@@ -3327,7 +3481,8 @@ def _plain_write(
         sink = PlainSink(root, merge=mode == "append")
         _plain_coordinates(plan, sink)
         docs = _plain_documents(plan)
-        write_documents(root, docs, write_id)  # last: now it is a store
+        geo = {} if geozarr is False else _plain_geozarr(plan, docs, root, geozarr)
+        write_documents(root, docs, write_id, geo)  # last: now it is a store
     except BaseException:
         if mode == "create":
             discard(root, _written_arrays(plan), remove_root=not existed)
@@ -3500,6 +3655,7 @@ def gbx_zarr_write(
     dim_cols=None,
     coords=None,
     complete: bool = False,
+    attrs=None,
     chunks="balanced",
     shards=None,
     codecs=None,
@@ -3509,6 +3665,7 @@ def gbx_zarr_write(
     access: str = "auto",
     optimize: bool = False,
     transactional: bool = True,
+    geozarr: bool | None = None,
     spark=None,
 ) -> int | dict:
     """Write ``data`` to the Zarr store whose manifest table is ``target``; returns the
@@ -3529,7 +3686,8 @@ def gbx_zarr_write(
       must not exist, or be empty; it gets an ownership ledger (the Delta table
       ``_gbx_owner``, which decides which table owns the root, one winner even when
       several claim it at once) and an owner marker naming the table. ``chunks``
-      (``"maps"``, ``"series"``, ``"balanced"`` or a dict of dimension to size), ``shards``
+      (``"maps"``, ``"series"``, ``"balanced"``, ``"web"`` (since 0.6.2: 256 x 256 cells, one step per
+      chunk, one web map tile) or a dict of dimension to size), ``shards``
       (``None`` computes them, a dict sets some, ``False`` means none) and ``codecs`` (the
       inner chunk's codec chain, as Zarr v3 codec documents or zarr codec objects; default
       ``bytes`` + ``zstd`` level 3 + ``crc32c``) lay out each array; coordinates are one
@@ -3583,6 +3741,19 @@ def gbx_zarr_write(
       be labels the store has.
     - ``update`` and ``overwrite`` look the ``dim_cols`` values up in the store's
       coordinates.
+
+    ``attrs`` (since 0.6.2) gives the CF attributes of arrays a ``create`` makes:
+    ``{array: {attribute: value}}``, where an array is a ``dim_cols`` dimension's coordinate
+    or a variable. A forecast from tiles needs it, as a column cannot say what its values
+    mean: ``{"init_time": {"standard_name": "forecast_reference_time"}, "lead_time":
+    {"units": "hours", "standard_name": "forecast_period"}}`` makes the run and the lead
+    (integer hours) the axes of ``valid_time``. An append's ``dim_cols`` value for a CF
+    duration is a number in the coordinate's units, as the create stored it. The write keeps
+    setting what it owns: ``_FillValue``, ``missing_value``, ``scale_factor``,
+    ``add_offset``, ``grid_mapping`` and ``dtype``, and the ``units`` and ``calendar`` of a
+    time or a duration, are refused in ``attrs``, as are attributes named ``gbx:`` (GeoBrix's
+    own), an array the create does not make and any other ``mode`` (the store keeps the
+    attributes of its arrays). Values must be JSON values.
 
     Values keep the tile's type in a new store. In an existing array they are cast to the
     array's type (floats to integers round half to even) and the tile's NoData becomes the
@@ -3640,6 +3811,17 @@ def gbx_zarr_write(
     ``{"path", "mode", "arrays", "chunks", "bytes"}``: the store's local path, the mode, the
     arrays it holds, and the chunks and bytes this call wrote.
 
+    **GeoZarr (since 0.6.2).** A plain write puts GeoZarr 1.0 ``proj:`` and ``spatial:``
+    attributes on each gridded array (two spatial dimensions on a regular grid): the CRS (a
+    ``proj:code`` where an authority code names it exactly, always ``proj:wkt2``), the affine
+    transform, the shape and the bounding box, so GDAL 3.13, QGIS and the GeoZarr web clients
+    read the grid without GeoBrix. An ``append`` writes them too, so it adds them to a store
+    made before 0.6.2. ``geozarr=None`` (the default) writes them where they apply and logs an
+    array that gets none (an irregular grid) at INFO; ``True`` raises ``ValueError`` where
+    they cannot apply; ``False`` writes none. ``geozarr=True`` with ``transactional=True`` is
+    refused: a manifest store's own documents stay as written, and ``gbx_zarr_export`` adds
+    the attributes to a copy.
+
     Direct access sends short-lived (at most one hour), Volume-scoped credentials to the
     executors. Under memory pressure Spark may write task data, those credentials included,
     to the local disk of the executors and of the driver: turn on local-disk encryption on
@@ -3652,6 +3834,7 @@ def gbx_zarr_write(
     incomplete multipart uploads (``AbortIncompleteMultipartUpload``) to the bucket of the
     Volume.
     """
+    from databricks.labs.gbx.zarr._geozarr import check_geozarr_arg
     from databricks.labs.gbx.zarr._register import (
         _discard,
         _local_root,
@@ -3661,6 +3844,14 @@ def gbx_zarr_write(
         release_root,
     )
 
+    check_geozarr_arg(geozarr)
+    _check_attrs(attrs, mode)
+    if transactional and geozarr is True:
+        raise ValueError(
+            "geozarr=True applies to plain writes (transactional=False). Fix: drop "
+            "geozarr; a managed store's own documents stay as written, and "
+            "gbx_zarr_export(method='copy') adds the attributes to a copy."
+        )
     if not transactional:
         _plain_arguments(
             target,
@@ -3686,9 +3877,11 @@ def gbx_zarr_write(
             dim_cols=dim_cols,
             coords=coords,
             complete=complete,
+            attrs=attrs,
             chunks=chunks,
             shards=shards,
             codecs=codecs,
+            geozarr=geozarr,
             spark=spark,
         )
     if mode not in _MODES:
@@ -3786,7 +3979,9 @@ def gbx_zarr_write(
     )
     require_geobrix_files(target, fm, "write", new=True)  # before a marker is claimed
     inp = _create_input(spark, data, tiles, variables, cells)
+    _apply_attrs(inp, attrs)
     plan = _plan_create(target, write_id, data_root, inp, chunks, shards, codecs)
+    plan.new_attrs = dict(attrs or {})
     plan.access = _write_access(spark, plan, access)  # before anything is claimed
     new_props = M.StoreProps(
         kind="managed",

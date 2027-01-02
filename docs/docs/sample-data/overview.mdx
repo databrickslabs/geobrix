@@ -152,7 +152,7 @@ Beyond the curated NYC/London bundles, GeoBrix ships downloader clients. They fe
 | [Sentinel-5P TROPOMI](./tropomi-downloader) | Planetary Computer STAC | Sentinel-5P TROPOMI L2 methane (CH₄) swath granules (NetCDF). |
 | [NASA-NEX GDDP-CMIP6](./nasanex-downloader) | Planetary Computer STAC | Downscaled climate-projection granules on a 0.25° grid (NetCDF-4). |
 | [EMIT Methane](./emit-downloader) | NASA LP DAAC | NASA EMIT L2B methane enhancement + plume products (60 m COG/GeoJSON). |
-| [TX RRC Wells](./wells-downloader) | TX RRC ArcGIS FeatureServer | Texas well surface-hole locations with operator/lease/field attributes. |
+| [University Lands Wells](./wells-downloader) | University Lands ArcGIS FeatureServer | Surface-hole locations of the wells on University Lands acreage in West Texas, with operator/lease/field attributes. |
 | [Fire Perimeters](./fire-perimeter-downloader) | NIFC WFIGS ArcGIS FeatureServer | US wildfire incident perimeters by name, year and state. |
 | [WorldPop](./worldpop-downloader) | WorldPop (HTTPS GeoTIFF) | 2020 constrained population, people per pixel at about 100 m (USA). |
 | [Stage IV](./stage4-downloader) | NWS daily CONUS NetCDF (HTTPS) | Daily 24 h precipitation on the HRAP grid, per season and month. |
@@ -162,6 +162,10 @@ Beyond the curated NYC/London bundles, GeoBrix ships downloader clients. They fe
 | [HLS](./hls-downloader) | NASA LP DAAC | Harmonized Landsat and Sentinel-2 red, NIR and Fmask COGs at 30 m. |
 | [Crop Sequence Boundaries](./csb-downloader) | USDA NASS (HTTPS zip) | Field polys with a crop code per year (2018-2025), clipped to one state. |
 | [ERA5](./arco-era5-downloader) | ARCO-ERA5 on Google Cloud (public Zarr) | A time and area cut of hourly ERA5 weather, written as a Zarr store. |
+| [HRRR](./hrrr-zarr-downloader) | NOAA HRRR on AWS (public Zarr, `hrrrzarr`) | Hourly 3 km analysis of temperature and wind over the United States, as one Zarr cube. |
+| [EIA Pipelines](./eia-pipelines-downloader) | EIA ArcGIS FeatureServers on `geo.dot.gov` | US crude oil and natural gas pipeline lines for a box, as two GeoJSON files. |
+| [AIS](./ais-downloader) | NOAA and BOEM MarineCadastre (HTTPS, zstd CSV; zip for days the main host lacks) | One day of AIS ship positions, cut to a box and ship types and thinned per ship, as Parquet. |
+| [GEFS](./gefs-downloader) | NOAA GEFS on AWS (public GRIB2) | A few messages of the ensemble forecast for each run, member and lead, as small GRIB2 files. |
 | [ArcGIS Feature Service](./arcgis-downloader) | Any public ArcGIS FeatureServer or MapServer layer | The features that meet an AOI, paged into one GeoJSON file with the server's own fields. |
 
 For a file that no downloader covers, `databricks.labs.gbx.sample.fetch_files` fetches plain HTTPS files to a Volume the same way.
@@ -177,6 +181,14 @@ A Volume is a FUSE mount. A write at an offset can fail with `EIO`, and a listin
 3. The Volume copy is checked by size, and by sha256 when the source publishes one or the file is at most 64 MB. A server's stated size is checked too.
 4. A transient error is tried again with a backoff. A 403 on a signed link is signed again once. When the tries run out, `VolumeWriteError` is raised.
 5. After the run, every file is checked by its own path, not by a listing, with a retry.
+
+The [ERA5](./arco-era5-downloader) and [GEFS](./gefs-downloader) helpers copy each file to its final name in place instead, with no scratch folder and no rename. That saves two slow Volume steps for each file, and gives up three things:
+
+- a reader can see a part-written file while the copy runs;
+- a good file already at the name is overwritten, so a reader of it can see a torn file;
+- when the last try fails, the file is removed, and an older good file goes with it.
+
+So each of them writes a marker or a stamp after the files, and keeps a file only by it. Read their output after the call returns.
 
 The folder `_gbx_manifest/` in the output folder records path, size, sha256 and status for each file. A re-run fetches only the files that are missing or fail the check. Each run, or each `part=`, writes its own file in that folder, and a re-run reads them all as one. So parts that run at once into one folder never overwrite each other.
 

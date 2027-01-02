@@ -56,14 +56,14 @@ _IDW_CELL_CHUNK = 65_536
 def _resolve_out_crs(out_srid, out_crs):
     """Rule 2 output CRS -> canonical string (or None). out_crs wins over out_srid;
     both set -> error; neither -> None (CRS-less output)."""
-    from databricks.labs.gbx.pyrx.core.crs import crs_to_canonical, resolve_crs
+    from databricks.labs.gbx.core.crs import crs_to_exact_canonical, resolve_crs
 
     if out_srid is not None and out_crs is not None:
         raise ValueError("provide out_srid OR out_crs, not both")
     if out_crs is not None:
-        return crs_to_canonical(resolve_crs(out_crs))
+        return crs_to_exact_canonical(resolve_crs(out_crs))
     if out_srid is not None:
-        return crs_to_canonical(resolve_crs(out_srid))
+        return crs_to_exact_canonical(resolve_crs(out_srid))
     return None
 
 

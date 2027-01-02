@@ -100,12 +100,64 @@ def _hidden(name: str) -> bool:
     return name.startswith((".", "_"))
 
 
+def _walk_parallel(
+    root: str,
+    skip: Optional[Callable[[str], bool]],
+    pattern: "re.Pattern",
+    threads: int,
+) -> List[str]:
+    """The files under ``root`` (as ``os.walk`` finds them: a link to a folder is not entered) whose full path
+    matches ``pattern``, with the folders read on a pool, each read guarded by :func:`_retry_transient`.
+    """
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+
+    def scan(folder: str):
+        """The folder's files and subfolders; a ``PermissionError`` is returned, not raised, so it is not retried."""
+        try:
+            return _scan(folder)
+        except PermissionError as exc:
+            return exc
+
+    def _scan(folder: str):
+        files, folders = [], []
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if skip is not None and skip(entry.name):
+                    continue
+                if entry.is_dir():
+                    if not entry.is_symlink():
+                        folders.append(entry.path)
+                else:
+                    files.append(entry.path)
+        return files, folders
+
+    if not os.path.isdir(root):
+        return []
+    out: List[str] = []
+    with ThreadPoolExecutor(max_workers=threads) as pool:
+        pending = {pool.submit(_retry_transient, lambda: scan(root))}
+        while pending:
+            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+            for fut in done:
+                result = fut.result()
+                if isinstance(result, PermissionError):
+                    raise result
+                files, folders = result
+                out += [f for f in files if pattern.match(f)]
+                pending |= {
+                    pool.submit(_retry_transient, lambda d=d: scan(d)) for d in folders
+                }
+    return out
+
+
 def list_files(
     path: str,
     filter_regex: str = ".*",
     recursive: bool = True,
     raise_on_empty: bool = True,
     skip_hidden: bool = False,
+    skip: Optional[Callable[[str], bool]] = None,
+    threads: int = 1,
 ) -> List[str]:
     """Return sorted absolute file paths under ``path`` whose full path matches ``filter_regex``.
 
@@ -125,6 +177,19 @@ def list_files(
                         convention, which :func:`first_file` always follows). A ``path``
                         that names a file is returned as is.
 
+        skip:           A predicate on a file or folder name that replaces the ``skip_hidden``
+                        rule, in every traversal (serial, parallel and flat): a name it accepts
+                        is left out, and a folder it accepts is never entered (so
+                        ``lambda n: n.startswith(".")`` skips dotted names only).
+        threads:        With ``recursive`` and more than 1, the folders are listed on that many
+                        threads (a breadth-first walk, each folder one task). A UC Volume answers
+                        a folder read in about 25 ms, so a tree of hundreds of folders is
+                        seconds long when listed one after the other. The result is the same
+                        sorted list. A folder that cannot be read raises (after the retries of
+                        :func:`_retry_transient`; a ``PermissionError`` at once, never retried)
+                        where the serial ``os.walk`` leaves it out: a listing that silently lacks
+                        a folder is wrong for a caller that must see every file.
+
     Both the recursive and non-recursive traversal paths are wrapped in
     :func:`_retry_transient` so UC Volume FUSE eventual-consistency
     ``FileNotFoundError``/``OSError`` transients are retried automatically.
@@ -136,18 +201,23 @@ def list_files(
     # Input may arrive scheme-qualified (a column stores dbfs:/Volumes/...); strip
     # back to the bare FUSE path before any os.* listing call resolves it.
     abspath = os.path.abspath(to_local_path(path))
+    skipper = skip or (
+        _hidden if skip_hidden else None
+    )  # one rule, in every branch below
 
     if os.path.isfile(abspath):
         candidates = [abspath] if pattern.match(abspath) else []
+    elif recursive and threads > 1:
+        candidates = _walk_parallel(abspath, skipper, pattern, threads)
     elif recursive:
 
         def _walk() -> List[str]:
             result: List[str] = []
             for root, dirs, names in os.walk(abspath):
-                if skip_hidden:
-                    dirs[:] = [d for d in dirs if not _hidden(d)]
+                if skipper:
+                    dirs[:] = [d for d in dirs if not skipper(d)]
                 for name in names:
-                    if skip_hidden and _hidden(name):
+                    if skipper and skipper(name):
                         continue
                     full = os.path.join(root, name)
                     if pattern.match(full):
@@ -172,7 +242,7 @@ def list_files(
                 # minutes for a folder of tens of thousands of files
                 with os.scandir(abspath) as entries:
                     for entry in entries:
-                        if skip_hidden and _hidden(entry.name):
+                        if skipper and skipper(entry.name):
                             continue
                         full = os.path.join(abspath, entry.name)
                         if entry.is_file() and pattern.match(full):

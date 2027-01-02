@@ -31,15 +31,15 @@ def _resolve_plot_crs(ds_crs, crs_override=None):
     (for a CRS-less-but-known raster); else ``None`` -> a basemap-less plot. Never
     errors on an absent CRS (the never-error invariant).
     """
-    from databricks.labs.gbx.pyrx.core.crs import crs_to_canonical, resolve_crs
+    from databricks.labs.gbx.core.crs import crs_to_exact_canonical, resolve_crs
 
     if ds_crs is not None:
         try:
-            return crs_to_canonical(ds_crs)
+            return crs_to_exact_canonical(ds_crs)
         except Exception:
-            return crs_to_canonical(resolve_crs(str(ds_crs)))
+            return crs_to_exact_canonical(resolve_crs(str(ds_crs)))
     if crs_override is not None:
-        return crs_to_canonical(resolve_crs(crs_override))
+        return crs_to_exact_canonical(resolve_crs(crs_override))
     return None
 
 

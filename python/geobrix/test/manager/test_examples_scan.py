@@ -277,6 +277,7 @@ LISTINGS = {
     "xview",
     "zarr-weather-features",
     "tile-series",
+    "data-cubes",
     "bigdata-formats",
     "strata",
     "uc-functions",
@@ -326,6 +327,7 @@ def test_the_listing_facts_follow_the_plan(examples):
     assert by_id["crop-yield"].industry == "agriculture"
     assert by_id["wireless-coverage"].industry == "telecom"
     assert by_id["helios"].industry == "energy-utilities"
+    assert by_id["data-cubes"].industry == "oil-and-gas-upstream"
     for sid in (
         "raster-genie",
         "eo-series",

@@ -76,7 +76,7 @@ def test_headline_and_blocks(text):
         "TIGER",
         "3DEP",
         "WorldCover",
-        "TX RRC",
+        "University Lands",
     ):
         assert word in text
     for word in (

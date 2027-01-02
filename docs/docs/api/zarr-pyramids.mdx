@@ -1,0 +1,263 @@
+---
+sidebar_position: 17
+title: "Zarr Pyramids and GeoZarr"
+sidebar_label: Pyramids and GeoZarr
+---
+
+import CodeFromTest from '@site/src/components/CodeFromTest';
+import ZarrNav from '@site/src/components/ZarrNav';
+import cubes from '!!raw-loader!../../tests/python/api/zarr_cubes_examples.py';
+
+# Zarr Pyramids and GeoZarr
+
+<ZarrNav current="pyramids" />
+
+_Since:_ **v0.6.2** · _(Python level only; no JAR)_
+
+A pyramid is a map-shaped copy of a data cube. It holds values, not rendered images: each chunk of a level is one web map tile of numbers, which a client colours. Read this page to put a cube on a web map, keep it current, list it for SQL and share it as one file.
+
+- [GeoZarr metadata](#geozarr-metadata) makes a plain store readable by GIS and web clients.
+- [The `web` layout](#the-web-layout) makes one chunk one web map tile.
+- [Pyramids](#pyramids) build every zoom level of a cube with `gbx_zarr_pyramid`.
+- [Append and drift](#append-and-drift) keep a pyramid current with its source.
+- [The catalog](#the-catalog) lists every build in a Delta table that SQL reads.
+- [Zip snapshots](#zip-snapshots) put a pyramid or a store in one file.
+
+The examples use these names for what is yours:
+
+<CodeFromTest code={cubes} language="python" functionName="SETUP" />
+
+Every example on this page is run by the documentation tests, on the sample cube of [Zarr Stores](./zarr-stores#what-you-need). It is 48 hours of made-up weather on a one-degree global grid, with longitudes 0 to 359.
+
+## GeoZarr metadata
+
+A plain Zarr write and an export copy put GeoZarr 1.0 attributes on each gridded array. A gridded array has two spatial dimensions on a regular grid. The attributes are:
+
+- `proj:code` where an authority code names the CRS exactly, and always `proj:wkt2`;
+- `spatial:dimensions`, `spatial:transform` (the affine transform), `spatial:shape` and `spatial:bbox`;
+- a `zarr_conventions` list that names each convention by its UUID.
+
+GDAL 3.13, QGIS, OpenLayers, zarr-layer and deck.gl-raster read GeoZarr. They find the grid and the CRS without GeoBrix. The CF attributes and the `spatial_ref` grid mapping stay, so xarray reads the store as before.
+
+<CodeFromTest code={cubes} language="python" functionName="write_a_geozarr_store"
+  source="docs/tests/python/api/zarr_cubes_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cubes_examples.py"
+  outputConstant="WRITE_A_GEOZARR_STORE_output" />
+
+| Where | `geozarr=None` (default) | `geozarr=True` | `geozarr=False` |
+|---|---|---|---|
+| `gbx_zarr_write(..., transactional=False)` | Writes the attributes where they apply; logs an array that gets none at INFO | Raises `ValueError` where they cannot apply | Writes none |
+| `gbx_zarr_export(method="copy")` or `"zip"`, Zarr v3 | As above, in the copy only | As above | Writes none |
+| A managed or registered store | Its own documents stay as written | Refused: export a copy | Writes none |
+
+GeoZarr builds on Zarr v3, so a copy of a Zarr v2 store stays v2 and gets no attributes. An `append` to a plain store rewrites its documents, so it adds the attributes to a store made before 0.6.2. The convention repositories publish the `v0.1` tag only, so GeoBrix writes the `v0.1` schema links. Readers match a convention by its UUID, which does not change between versions.
+
+## The `web` layout
+
+`chunks="web"` (since 0.6.2) lays out each array for a web map. The two spatial dimensions get chunks of 256 x 256 cells, and every leading dimension a chunk of 1. One chunk is then one tile of a web map. Shards group the chunks, as for the other presets. A `chunks` dict still sets single dimensions.
+
+<CodeFromTest code={cubes} language="python" functionName="write_for_web_maps"
+  source="docs/tests/python/api/zarr_cubes_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cubes_examples.py"
+  outputConstant="WRITE_FOR_WEB_MAPS_output" />
+
+A chunk is clipped to the length of its dimension, so this grid of 181 latitudes has chunks 181 high. A chunk of float32 is 256 KiB decoded, inside the 100 to 500 KB that the [Zarr-Cesium data guide](https://noc-oi.github.io/zarr-cesium/docs/data/) suggests for web clients.
+
+## Pyramids
+
+`gbx_zarr_pyramid(spark, source, to, ...)` builds every zoom level of a cube as a plain Zarr v3 store at `to`. The finest level is the source warped to a tile matrix set. Each coarser level is the 2 x 2 reduction of the one before. Chunks that hold only fill are not written, so oceans and the area outside the data cost nothing.
+
+<CodeFromTest code={cubes} language="python" functionName="build_a_pyramid"
+  source="docs/tests/python/api/zarr_cubes_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cubes_examples.py"
+  outputConstant="BUILD_A_PYRAMID_output" />
+
+The source is a plain store path or the manifest table of a managed or registered store. Pin a table with `version_as_of` or `timestamp_as_of`. A tag pins it by name, as `version_as_of="tag:<name>"`, and the pyramid records the tag.
+
+### Tile matrix sets and levels
+
+| `tms` | Levels | Level names | Use it for |
+|---|---|---|---|
+| `"WebMercatorQuad"` (default) | `min_zoom` to `max_zoom` | The zoom: `"0"` is the coarsest. Level `z` is XYZ zoom `z` | A web map |
+| `"WorldCRS84Quad"` | `min_zoom` to `max_zoom` | The zoom | A global grid in longitude and latitude |
+| `"native"` | `levels` | `"0"` is the finest (the source grid), then `"1"` and on | The cube's own CRS and cells |
+
+`max_zoom` defaults to the smallest zoom that is no coarser than the source. A tile matrix level covers the tile-aligned box of the data, not the world. Chunk `(r, c)` of level `z` is tile `(x0 + c, y0 + r)`, with the offsets in the root attribute `gbx:tms`. Adjacent levels of a small grid can share one shape, and GDAL then lists only the smaller as an overview.
+
+Longitudes 0 to 360 go into -180 to 180 for a tile matrix set (`wrap_longitude`). A global source is read as a periodic grid, so the 180 meridian has no gap. A source that crosses 180 without covering the globe is built on the whole circle. `"native"` refuses such a source, because its level would be mostly empty.
+
+### Dimensions and roles
+
+Every non-spatial dimension is kept, in source order, ahead of `y` and `x`. Each has a role that says how to present it: `time`, `init` and `lead` for forecasts, `member`, `scenario` and others. CF attributes give the roles, and `roles=` overrides them. A dimension of text labels is stored as an `int32` index with the names in `gbx:labels`. Each level group holds the coordinates of every dimension, so a client can open one level on its own.
+
+`time=` picks steps by the time rules of a [tile series](../writers/tile-series), and `retain=` keeps the latest steps. `retain` applies to `mode="create"`. A rolling window is a new build at a new path, and the catalog's `name` points readers at the newest one.
+
+### Resampling
+
+| `resampling` | Coarser levels | An integer variable |
+|---|---|---|
+| `"average"` (default) | The mean of the valid cells below; NaN when none is valid | Levels are float32 |
+| `"nearest"`, `"mode"`, `"min"`, `"max"` | The same rule | Keeps its dtype and fill |
+| `"sum"` | The sum | Levels are float32 |
+| `"bilinear"` | The finest level only; coarser levels average | Levels are float32 |
+
+A dict gives one method per variable. A variable with CF `flag_values` (categories) refuses `average`, `bilinear` and `sum`. Use `mode` or `nearest`.
+
+`sum` is the exact total of each level cell for a source in longitude and latitude. A projected source goes through GDAL's warp. There, a level cell whose edge lies exactly on a source cell edge can come out short. That is a GDAL defect ([GDAL issue 15413](https://github.com/OSGeo/gdal/issues/15413)). GDAL 3.14 fixes it only for pixels that map to exact rectangles ([GDAL issue 15847](https://github.com/OSGeo/gdal/issues/15847)). A `sum` that goes through GDAL's warp, a projected source, logs a warning.
+
+A native pyramid's levels and its catalog `crs` keep the source CRS exactly. A near-match CRS is written as its WKT, not the nearest EPSG code.
+
+The same call gives the same bytes on any cluster and any memory budget. The warp runs one chunk of the level at a time, with its scale fixed by the level. So `bilinear` and `average` edge values, and `sum` at cells that lie exactly on an edge, can differ from one whole-raster `gdalwarp`. The per-chunk warp causes this. It is not an error. The shard layout, and so the files, can differ with the budget; the values do not.
+
+### What a pyramid holds
+
+```text
+<to>/zarr.json           root: multiscales, gbx:tms, gbx:cube; consolidated metadata
+<to>/<level>/<variable>  (other dimensions..., y, x), 256 x 256 chunks, sharded, GeoZarr attributes
+<to>/<level>/y, x        the level's cell centres in the pyramid's CRS
+<to>/<level>/<dim>       each other dimension's coordinate, the same in every level
+```
+
+The root attribute `gbx:cube` describes the cube for a client that opens it. It holds the `name`, the `build_id`, the `source` and its version, the `variables` with their units, and the `dimensions` with their roles. It also holds the `time` steps with their tokens, and the data `extent`. A forecast cube adds `lead` (the leads as ISO 8601 durations) and `valid` (the first and last valid time).
+
+### Read a level
+
+`gbx_zarr_read(level=...)` reads one level. A tile matrix level read as tiles gives one tile per chunk, with the columns `z`, `x` and `y`. [`gbx_tile_id(z, x, y)`](./tiles-functions#tile_id) keys them, and every `rst_*` function applies to them.
+
+<CodeFromTest code={cubes} language="python" functionName="read_a_level"
+  source="docs/tests/python/api/zarr_cubes_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cubes_examples.py"
+  outputConstant="READ_A_LEVEL_output" />
+
+With no `level`, a read of a multiscale store takes the finest level. `resolution=` picks the coarsest level whose cell is no larger than the value, in the CRS's units. See [the Zarr Reader](../readers/zarr#levels-areas-and-forecasts).
+
+## Draw a cube in a notebook
+
+[`zarr_cube_layer`](./vizx-layers#zarr_cube_layer) draws a pyramid, or any store `gbx_zarr_read` reads, on a notebook map. It has a slider for each dimension and a play button on the time axis. Hover shows the value under the cursor.
+
+<CodeFromTest code={cubes} language="python" functionName="draw_the_cube"
+  source="docs/tests/python/api/zarr_cubes_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cubes_examples.py"
+  outputConstant="DRAW_THE_CUBE_output" />
+
+The audit line says which level fits the embed budget and how many frames play. Here level 1 with 12 frames is over 6 MB, so the viewer draws level 0.
+
+## Append and drift
+
+`mode="append"` adds the time steps that the source has after the pyramid's last, at every level. Every other setting comes from the pyramid itself, so the call needs only the source and the path. A setting that differs from the pyramid's is refused.
+
+<CodeFromTest code={cubes} language="python" functionName="append_to_the_pyramid"
+  source="docs/tests/python/api/zarr_cubes_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cubes_examples.py"
+  outputConstant="APPEND_TO_THE_PYRAMID_output" />
+
+The new steps hold the values a create over all the steps would give. A shard the new steps share with older ones keeps the older cells.
+
+**Drift.** A pyramid built from a table records the table and the version it read. Before it writes, an append reads the table's commits after that version:
+
+- an `update`, `overwrite`, `restore`, `sync` or `publish` that changed a step the pyramid holds raises `ZarrStoreDrift`, and nothing is written;
+- an `append`, `optimize`, `tag` or `untag` is not drift.
+
+A plain path has no history, so an append from a path trusts the source. Build from a managed or registered store to get the drift check.
+
+**One append at a time.** An append holds a lease for its whole run: a claim row in the small Delta table `.gbx-append` at the pyramid. A Delta commit is atomic across nodes and clusters, so two drivers cannot both hold it. Two drivers on two nodes were not run. A second append is refused and names the directory.
+
+- On Databricks, keep a pyramid on a Volume to append to it. A `/mnt` path or a driver path is refused, with a `Fix:` that points to a Volume. Spark resolves such a path through DBFS, so the claim would not be the pyramid's own, and would guard nothing.
+- A killed driver leaves its lease. No age rule breaks it. When no append is running, delete `<pyramid>/.gbx-append`, as the refusal says.
+- Before its first write an append saves the pyramid's documents in `.gbx-append.journal`. An append that fails puts them back. The next append after a killed one puts them back first.
+
+While an append runs, GeoBrix reads see the pyramid as it was before that append. These are `gbx_zarr_read`, `zarr_gbx`, `gbx_zarr_sample` and `gbx_zarr_zonal_stats`. After a killed append, they see the same until the next append restores the pyramid. A reader that opens each array's own metadata can see the longer time axis in that window. Examples are xarray with `consolidated=False` and GDAL. The new steps then read as the fill value.
+
+A corrupt or untrusted `.gbx-append.journal` stops every GeoBrix read of the pyramid with a `Fix:`. Remove it, or let the next append restore the pyramid.
+
+**Keep it current with a job.** A Lakeflow Jobs [table update trigger](https://docs.databricks.com/aws/en/jobs/trigger-table-update) starts a job when a Unity Catalog table changes. Point one at the source store's manifest table. The job's task runs `gbx_zarr_pyramid(spark, table, pyramid, mode="append", catalog_table=catalog)`. Each new commit of the source then appears in the pyramid and in the catalog.
+
+## The catalog
+
+`catalog_table=` lists each build in a Delta table, one row per `create` or `append`. The table is made on first use. A row is added after the pyramid is whole, so a failed or killed build adds none.
+
+- An append that adds no steps adds no row. If its `labels` differ from the row's, one row records them.
+- A driver killed after the root document and before the row leaves a whole pyramid with no row. The next append with the same `catalog_table`, `name` and `labels` adds the missing row first. That row has `NULL` `objects`, `bytes` and `built_by`.
+- The catalog is keyed on the build and the path, so a copied folder gets a row of its own.
+
+| Column | Holds |
+|---|---|
+| `name` | The logical pyramid: builds at new paths with one name are its versions. Default: the last part of `to` |
+| `path`, `build_id`, `mode`, `built_at`, `built_by` | This build, and the call that made the row |
+| `source`, `source_kind`, `source_version`, `source_tag` | What it was built from. `source_version` is `NULL` for a path |
+| `tms`, `crs`, `min_zoom`, `max_zoom`, `levels`, `bounds` | The grid. `bounds` is `[w, s, e, n]` in EPSG:4326, moved from the `gbx:cube` extent in the pyramid's CRS |
+| `variables`, `dims`, `time_min`, `time_max`, `time_steps`, `time_period` | The content |
+| `objects`, `bytes` | What this row's call wrote |
+| `labels` | Your tags for row filters, `MAP<STRING, STRING>` |
+| `descriptor` | The root `gbx:cube` as JSON |
+
+The current build of each name is one query, `CURRENT_BUILD_SQL` in `databricks.labs.gbx.zarr`. On a SQL warehouse it reads:
+
+<CodeFromTest code={cubes} language="sql" functionName="CURRENT_BUILD_QUERY" />
+
+`CURRENT_BUILD_PORTABLE_SQL` is the same query for a Spark session with no `QUALIFY`:
+
+<CodeFromTest code={cubes} language="python" functionName="current_build"
+  source="docs/tests/python/api/zarr_cubes_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cubes_examples.py" />
+
+### Governance
+
+The catalog is a plain Delta table, so table grants, governed tags and row filters apply to it. The pyramid files keep the privileges of their Volume. Grant `READ VOLUME` per Volume, since Unity Catalog grants are per Volume, not per folder. So keep one Volume per entitlement tier.
+
+<CodeFromTest code={cubes} language="sql" functionName="CATALOG_GOVERNANCE_SQL" />
+
+- A reader needs `USE CATALOG` and `USE SCHEMA` as well as `SELECT`.
+- The row filter reads `labels` and a mapping table of group to tier. `is_account_group_member` checks the reader's account groups. Run with the names changed on a SQL warehouse and on Serverless, the filter showed each tier to its mapped group only. The `GRANT USE CATALOG` line and dedicated compute were not run.
+- The mapping table must not have a row filter of its own: a query of the catalog then fails with `UNSUPPORTED_NESTED_ROW_OR_COLUMN_ACCESS_POLICY`.
+- A row filter turns off time travel (`VERSION AS OF`) and Delta Sharing of the catalog table. Both are refused with an error.
+- On dedicated compute, a build that appends to a filtered catalog needs Databricks Runtime 16.3 or later ([row filters](https://docs.databricks.com/aws/en/data-governance/unity-catalog/filters-and-masks/)).
+- A tag is plain unless the account defines its key as a governed tag. A governed key takes only its allowed values, and setting it needs `ASSIGN` on the tag.
+- An [ABAC policy](https://docs.databricks.com/aws/en/data-governance/unity-catalog/abac) can apply the same function to every table with a governed tag.
+- The catalog row governs a pyramid. The root `gbx:cube` copy of `name` and `labels` is advice only, because anyone who can write to the Volume can edit it.
+- A row filter hides rows from a builder too. An append that cannot see its pyramid's row is refused: pass `name=` and `labels=` to say what the append is.
+
+### On a SQL warehouse
+
+A build writes files, so `gbx_zarr_pyramid` runs in a notebook or a job. A SQL warehouse reads the catalog table, with its grants, tags and filters. Dashboards and Genie read it too. The `descriptor` and `dims` columns carry the roles and values, and `gbx_tile_id(z, x, y)` keys a tile from the `gbx:tms` offsets.
+
+## Zip snapshots
+
+`gbx_zarr_export(method="zip")` writes a store, or a version of one, as one `.zip` file. The source is a manifest table, pinned by `version_as_of`, or the path of a plain store such as a pyramid. `zarr.storage.ZipStore` opens the file, and GDAL opens it as `ZARR:"/vsizip/<path>"`.
+
+<CodeFromTest code={cubes} language="python" functionName="export_a_snapshot"
+  source="docs/tests/python/api/zarr_cubes_examples.py"
+  testFile="docs/tests/python/api/test_zarr_cubes_examples.py"
+  outputConstant="EXPORT_A_SNAPSHOT_output" />
+
+- Each object is an entry at its Zarr key, stored without compression, since chunks are compressed already. The root `zarr.json` holds the consolidated metadata and is the last entry.
+- A copy of a Zarr v3 store carries the GeoZarr attributes, as `method="copy"` does.
+- The driver writes the file as one stream with no seek, so it suits a Volume. A pool of threads reads the next objects meanwhile.
+- `to` must end in `.zip` and must not exist. A snapshot is never overwritten, and a failure leaves no file.
+- The call returns `path`, `entries`, `bytes` (the content, before the zip's own headers) and `seconds` for each phase.
+
+A zip of a pyramid of 639 objects (147 MB) took 3.2 to 3.9 s from a Volume to local disk. From a Volume to a Volume it took 3.8 to 4.0 s. A 500 MB store of 243 objects took 2.4 to 3.1 s, and 3.0 to 3.6 s. Both were measured on one DBR 19 node. The speed is that of one writer, not of the cluster.
+
+### Deliver snapshots
+
+Keep snapshots on a Volume and list them in a table: one row for each snapshot, with its path, name and build time. Grant the Volume to the readers of each tier, as for pyramids.
+
+- A SQL warehouse reads that table. It cannot run the export or read the zip's bytes.
+- [Delta Sharing](https://docs.databricks.com/aws/en/delta-sharing/create-share) can share the snapshots table and the Volume. A table with a row filter cannot be added to a share.
+- A JavaScript client can read a zip snapshot in place with HTTP `Range` requests. In Node, zarrita's `ZipFileStore` opened a pyramid snapshot and read one 256 x 256 frame in 11 requests and about 330 KB. A browser was not tested.
+
+To serve a snapshot to a browser, put it behind a proxy that does four things:
+
+- answers a `Range` request with 206, `Content-Range` and `Accept-Ranges`;
+- answers `HEAD` with `Content-Length`, which `ZipFileStore` asks for first;
+- allows the `Range` request header in CORS, and lists `Content-Range`, `Accept-Ranges` and `Content-Length` in `Access-Control-Expose-Headers`;
+- checks the caller's credentials.
+
+A `FILE MANAGED` column is not recommended for snapshots. In the preview, deleting a row does not free its file's storage.
+
+## Next Steps
+
+- [Zarr Sampling at Assets](./zarr-sampling): points, tracks, lines and zones, and the SQL over the tables they make.
+- [Zarr Function Reference](./zarr-functions#gbx_zarr_pyramid): every parameter and error of `gbx_zarr_pyramid`.
+- [Data Cubes](../data-cubes): how cubes fit together in GeoBrix.
+- [Tile series](../writers/tile-series): PMTiles for styled imagery and rolling windows.

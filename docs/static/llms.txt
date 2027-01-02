@@ -33,6 +33,9 @@ To find a function, read the function index. To use a function, read its package
 - [VizX](https://databrickslabs.github.io/geobrix/docs/api/vizx): Notebook visualization. Python only, no SQL.
 - [GeoParquet Function Reference](https://databrickslabs.github.io/geobrix/docs/api/geoparquet-functions)
 - [Zarr Function Reference](https://databrickslabs.github.io/geobrix/docs/api/zarr-functions)
+- [Data Cubes](https://databrickslabs.github.io/geobrix/docs/data-cubes): Zarr as a governed data cube: read, write, version, query, sample and publish as GeoZarr pyramids.
+- [Zarr Pyramids and GeoZarr](https://databrickslabs.github.io/geobrix/docs/api/zarr-pyramids)
+- [Zarr Sampling at Assets](https://databrickslabs.github.io/geobrix/docs/api/zarr-sampling)
 - [STAC Client](https://databrickslabs.github.io/geobrix/docs/api/stac)
 - [Genie Helpers](https://databrickslabs.github.io/geobrix/docs/api/genie)
 - [Raster in Genie and SQL warehouses](https://databrickslabs.github.io/geobrix/docs/api/raster-in-genie)
@@ -88,6 +91,7 @@ To find a function, read the function index. To use a function, read its package
 - [Strata: a spatial showcase on Databricks](https://databrickslabs.github.io/geobrix/docs/notebooks/strata)
 - [Unity Catalog SQL examples](https://databrickslabs.github.io/geobrix/docs/examples/uc-functions)
 - [Big Data Formats, from GeoParquet to Tables and Tiles](https://databrickslabs.github.io/geobrix/docs/notebooks/bigdata-formats)
+- [Data Cubes from Real Data](https://databrickslabs.github.io/geobrix/docs/notebooks/data-cubes)
 - [EO Series](https://databrickslabs.github.io/geobrix/docs/notebooks/eo-series)
 - [H3 Pixels — Crop Yield Features](https://databrickslabs.github.io/geobrix/docs/notebooks/h3-pixels-crop-yield)
 - [H3 Rasterize — DEM extra](https://databrickslabs.github.io/geobrix/docs/notebooks/h3-rasterize)

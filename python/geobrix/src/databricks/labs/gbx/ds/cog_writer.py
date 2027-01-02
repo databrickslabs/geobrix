@@ -656,9 +656,9 @@ def _build_mosaic_vrt(
 
     # SRS (WKT)
     srs_el = ET.SubElement(root, "SRS")
-    from databricks.labs.gbx.core.crs import crs_to_canonical
+    from databricks.labs.gbx.core.crs import crs_to_exact_canonical
 
-    srs_el.text = crs_to_canonical(crs) if crs else ""
+    srs_el.text = crs_to_exact_canonical(crs) if crs else ""
 
     # GeoTransform: x_origin, pixel_x, rot_x, y_origin, rot_y, pixel_y
     gt_text = (

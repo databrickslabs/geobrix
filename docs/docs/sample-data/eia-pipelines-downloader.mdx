@@ -1,0 +1,73 @@
+---
+sidebar_position: 24
+title: EIA Pipelines Downloader
+---
+
+import CodeFromTest from '@site/src/components/CodeFromTest';
+import energyEx from '!!raw-loader!../../tests/python/sample_data/energy_downloaders.py';
+
+## EIA Pipelines Downloader
+
+`EiaPipelinesDownloader` fetches the **crude oil** and **natural gas** pipeline lines of the U.S. Energy Information Administration (EIA) for a box. It writes one GeoJSON file for each. The source is two open ArcGIS FeatureServers on `geo.dot.gov`. The lines are the major pipelines as of January 2020.
+
+`EiaPipelinesDownloader` is new in GeoBrix 0.6.2.
+
+The helper is a preset of [`ArcGisFeatureDownloader`](./arcgis-downloader). It pages each layer, checks the paged total against the server's count, and writes each file whole.
+
+:::note Prerequisites
+- GeoBrix installed (the wheel includes `databricks.labs.gbx.sample`).
+- A Unity Catalog Volume, or a local folder, for the files.
+- No authentication: both layers are public.
+:::
+
+---
+
+## Call it
+
+<CodeFromTest code={energyEx} language="python" functionName="EIA_PIPELINES"
+  source="docs/tests/python/sample_data/energy_downloaders.py"
+  testFile="docs/tests/python/sample_data/test_energy_downloaders.py" />
+
+Read the lines with [`geojson_gbx`](../readers/geojson).
+
+<CodeFromTest code={energyEx} language="python" functionName="EIA_READ"
+  source="docs/tests/python/sample_data/energy_downloaders.py"
+  testFile="docs/tests/python/sample_data/test_energy_downloaders.py" />
+
+---
+
+## API Reference
+
+```python
+from databricks.labs.gbx.sample import EiaPipelinesDownloader
+
+EiaPipelinesDownloader().download(bbox, out_dir) -> dict
+```
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `bbox` | `tuple` | `(west, south, east, north)` in EPSG:4326 degrees. Another length, or west at or past east, or south at or past north, raises with a `Fix:`. |
+| `out_dir` | `str` | The folder that receives the files. It is made if it is missing. |
+
+The call writes `crude_oil_pipelines.geojson` and `natural_gas_pipelines.geojson`. It returns the feature count of each, for example `{"crude_oil_pipelines": 31, "natural_gas_pipelines": 1229}`.
+
+---
+
+## How It Works
+
+- The lines are LineString features in WGS84 longitude and latitude. The server keeps its own fields: `opername` and `pipename` for crude oil, `operator`, `typepipe` and `status` for natural gas.
+- A box with no pipeline writes an empty FeatureCollection, not an error.
+- A file is written whole or not at all. A failed run keeps an earlier file.
+- The natural gas layer holds gathering lines, and the crude oil layer leaves them out. The crude oil layer is not meant for viewing beyond about 1:1,000,000 scale.
+
+---
+
+## Licence
+
+Both layers name "U.S. Energy Information Administration" as the source and give this use terms:
+
+> None (public use). Users are advised to thoroughly review the metadata to understand the appropriate use and limitations of the data. These data and related graphics, if available, are not legal documents and are not intended to be used as such. The information contained in these data is dynamic and may change over time. The U.S. Energy Information Administration gives no warranty, expressed or implied, as to the accuracy, reliability, or completeness of these data.
+
+The services state "None (public use)". EIA's own site says its publications are in the public domain. The services sit on a DOT host, so read that statement as applying to them by inference. EIA asks for an acknowledgment with the publication date, such as "Source: U.S. Energy Information Administration (Jan 2020)".
+
+Serverless-safe: a driver-side fetch, with no runtime Spark-config mutation or JVM-bridge access.

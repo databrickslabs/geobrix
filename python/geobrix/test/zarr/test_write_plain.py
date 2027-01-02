@@ -442,3 +442,293 @@ def test_documents_of_arrays_are_written_together_and_the_root_group_last(
     assert order[-2:] == ["zarr.metadata.json", "zarr.json"]
     assert all((tmp_path / k).read_bytes() == b"{}" for k in docs)
     assert not [p for p in tmp_path.rglob(".*.tmp")]
+
+
+# --- 0-d variables from a dataset (a CF grid mapping, a scalar reading) -------------------------------------------
+
+
+def test_a_scalar_coordinate_is_written_and_read_back(spark_delta, tmp_path, no_hooks):
+    """A dataset with a 0-d coordinate (a CF ``spatial_ref``) writes it as a scalar array; an append keeps it."""
+    p = tmp_path / "s.zarr"
+    ds = _dataset(hours=24).assign_coords(
+        spatial_ref=(
+            (),
+            np.int32(0),
+            {"crs_wkt": "EPSG:4326", "note": "a grid mapping"},
+        )
+    )
+    gbx_zarr_write(
+        ds.isel(time=slice(0, 12)),
+        str(p),
+        transactional=False,
+        spark=spark_delta,
+        chunks=CHUNKS,
+    )
+    g = zarr.open_group(str(p), mode="r")
+    assert (
+        g["spatial_ref"].shape == ()
+        and g["spatial_ref"].attrs["note"] == "a grid mapping"
+    )
+    assert int(g["spatial_ref"][...]) == 0
+    later = ds.isel(time=slice(12, 24)).drop_vars("spatial_ref")
+    gbx_zarr_write(
+        later,
+        str(p),
+        mode="append",
+        append_dim="time",
+        transactional=False,
+        spark=spark_delta,
+    )
+    back = xr.open_zarr(str(p), consolidated=False)
+    assert back.sizes["time"] == 24 and "spatial_ref" in back.variables
+    assert back["spatial_ref"].attrs["crs_wkt"] == "EPSG:4326"
+
+
+def test_a_scalar_data_variable_is_written_and_read_back(
+    spark_delta, tmp_path, no_hooks
+):
+    p = tmp_path / "d.zarr"
+    ds = _dataset(hours=12)
+    ds["reading"] = ((), np.float32(271.5), {"units": "K"})
+    gbx_zarr_write(ds, str(p), transactional=False, spark=spark_delta, chunks=CHUNKS)
+    g = zarr.open_group(str(p), mode="r")
+    assert g["reading"].shape == () and g["reading"].dtype == np.float32
+    assert float(g["reading"][...]) == 271.5
+    back = xr.open_zarr(str(p), consolidated=False)
+    assert float(back["reading"]) == 271.5 and back["reading"].attrs["units"] == "K"
+    assert back["t2m"].shape == (12, 10, 12)  # the gridded variables are unchanged
+
+
+# --- attrs: the CF attributes of the arrays a tile create makes (since 0.6.2) --------------
+
+RUNS = [pd.Timestamp("2024-09-24T00"), pd.Timestamp("2024-09-25T00")]
+FORECAST_ATTRS = {
+    "init_time": {"standard_name": "forecast_reference_time"},
+    "lead_time": {"units": "hours", "standard_name": "forecast_period"},
+    "member": {"standard_name": "realization"},
+    "prmsl": {"units": "Pa", "long_name": "pressure reduced to mean sea level"},
+}
+FORECAST_COLS = {"init_time": "init_time", "lead_time": "lead_time", "member": "member"}
+
+
+def _forecast_tiles(spark, runs, leads=(0, 24), members=(0, 1)):
+    """Tiles of a forecast: one 3 x 4 tile per run, lead (integer hours) and member, holding
+    ``100000 + 1000 * day of the run + 10 * lead + member``, so a cell says where it came from.
+    """
+    from test.zarr.test_write_tiles import gtiff_tile
+
+    from pyspark.sql import types as T
+
+    from databricks.labs.gbx.pyrx.core.virtual_tile import V2_TILE_SCHEMA
+
+    rows, k = [], 0
+    for run in runs:
+        for lead in leads:
+            for member in members:
+                value = 100000.0 + 1000 * run.day + 10 * lead + member
+                tile = gtiff_tile(
+                    np.full((3, 4), value, "float32"), origin=(-90.0, 30.0), k=k
+                )
+                rows.append((tile, run.to_pydatetime(), int(lead), int(member)))
+                k += 1
+    schema = T.StructType(
+        [
+            T.StructField("tile", V2_TILE_SCHEMA),
+            T.StructField("init_time", T.TimestampType()),
+            T.StructField("lead_time", T.IntegerType()),
+            T.StructField("member", T.IntegerType()),
+        ]
+    )
+    return spark.createDataFrame(rows, schema)
+
+
+def _pairs(spark, path, valid):
+    """``{(run, lead hours): value}`` of the cell at 0 and 0 of member 0, for every (run, lead)
+    pair valid at ``valid``."""
+    from databricks.labs.gbx.zarr._read import gbx_zarr_read
+
+    got = gbx_zarr_read(spark, path, sel={"valid_time": valid}, output="table")
+    rows = got.where("member = 0").collect()
+    out = {}
+    for r in rows:
+        lead = pd.Timedelta(r["lead_time"]) / pd.Timedelta(
+            hours=1
+        )  # an interval: a timedelta
+        run = pd.Timestamp(r["init_time"])
+        assert run + pd.Timedelta(hours=lead) == pd.Timestamp(valid)
+        out.setdefault((run.isoformat()[:13], int(lead)), set()).add(r["prmsl"])
+    return {k: v.pop() for k, v in out.items() if len(v) == 1}
+
+
+def test_attrs_give_a_tile_create_the_forecast_axes_valid_time_reads(
+    spark_delta, tmp_path, no_hooks
+):
+    """Tiles with a run, an integer lead and a member: ``attrs`` makes the run a
+    ``forecast_reference_time`` and the lead a CF duration, so the valid time is run + lead.
+    """
+    out = tmp_path / "f.zarr"
+    gbx_zarr_write(
+        _forecast_tiles(spark_delta, RUNS),
+        str(out),
+        transactional=False,
+        variables="prmsl",
+        dim_cols=FORECAST_COLS,
+        attrs=FORECAST_ATTRS,
+        spark=spark_delta,
+    )
+    g = zarr.open_group(str(out), mode="r")
+    assert g["init_time"].attrs["standard_name"] == "forecast_reference_time"
+    assert (
+        " since " in g["init_time"].attrs["units"]
+    )  # the write still sets the CF time units
+    assert dict(g["lead_time"].attrs) == FORECAST_ATTRS["lead_time"]
+    assert list(g["lead_time"][...]) == [
+        0,
+        24,
+    ]  # the stored leads are the column's numbers
+    assert g["member"].attrs["standard_name"] == "realization"
+    assert g["prmsl"].attrs["units"] == "Pa"
+    back = xr.open_zarr(str(out), consolidated=False, decode_timedelta=True)
+    assert back["lead_time"].dtype.kind == "m"  # xarray reads a CF duration
+    # valid at 2024-09-25T00: the first run at lead 24 and the second at lead 0
+    assert _pairs(spark_delta, str(out), "2024-09-25T00") == {
+        ("2024-09-24T00", 24): 100000.0 + 1000 * 24 + 240,
+        ("2024-09-25T00", 0): 100000.0 + 1000 * 25,
+    }
+
+
+def test_an_append_of_the_next_run_places_its_tiles_by_their_lead_numbers(
+    spark_delta, tmp_path, no_hooks
+):
+    """The store's lead is a CF duration; the appended tiles give it as numbers in its units."""
+    out = tmp_path / "f.zarr"
+    gbx_zarr_write(
+        _forecast_tiles(spark_delta, RUNS),
+        str(out),
+        transactional=False,
+        variables="prmsl",
+        dim_cols=FORECAST_COLS,
+        attrs=FORECAST_ATTRS,
+        spark=spark_delta,
+    )
+    third = pd.Timestamp("2024-09-26T00")
+    gbx_zarr_write(
+        _forecast_tiles(spark_delta, [third]),
+        str(out),
+        transactional=False,
+        mode="append",
+        append_dim="init_time",
+        variables="prmsl",
+        dim_cols=FORECAST_COLS,
+        spark=spark_delta,
+    )
+    g = zarr.open_group(str(out), mode="r")
+    assert g["prmsl"].shape == (3, 2, 2, 3, 4)
+    assert g["init_time"].attrs["standard_name"] == "forecast_reference_time"
+    assert _pairs(spark_delta, str(out), "2024-09-26T00") == {
+        ("2024-09-25T00", 24): 100000.0 + 1000 * 25 + 240,
+        ("2024-09-26T00", 0): 100000.0 + 1000 * 26,
+    }
+
+
+def test_attrs_on_a_managed_create_and_its_append(spark_delta, tmp_path, no_hooks):
+    """The same forecast axes on a managed store: create with attrs, append the next run."""
+    from test.zarr.test_write import _table
+
+    table, root = _table("fc"), tmp_path / "root_fc"
+    try:
+        gbx_zarr_write(
+            _forecast_tiles(spark_delta, RUNS),
+            table,
+            root=str(root),
+            variables="prmsl",
+            dim_cols=FORECAST_COLS,
+            attrs=FORECAST_ATTRS,
+            spark=spark_delta,
+        )
+        gbx_zarr_write(
+            _forecast_tiles(spark_delta, [pd.Timestamp("2024-09-26T00")]),
+            table,
+            mode="append",
+            append_dim="init_time",
+            variables="prmsl",
+            dim_cols=FORECAST_COLS,
+            spark=spark_delta,
+        )
+        assert _pairs(spark_delta, table, "2024-09-26T00") == {
+            ("2024-09-25T00", 24): 100000.0 + 1000 * 25 + 240,
+            ("2024-09-26T00", 0): 100000.0 + 1000 * 26,
+        }
+    finally:
+        spark_delta.sql(f"DROP TABLE IF EXISTS {table}")
+
+
+@pytest.mark.parametrize(
+    "attrs, kw, match",
+    [
+        ({"lead_time": {"units": "hours"}}, {"mode": "append"}, "create"),
+        ({"level": {"units": "hPa"}}, {}, "level"),
+        ({"prmsl": {"_FillValue": 0}}, {}, "_FillValue"),
+        ({"prmsl": {"scale_factor": 0.1}}, {}, "scale_factor"),
+        ({"init_time": {"units": "hours since 2024-01-01"}}, {}, "units"),
+        ({"prmsl": "Pa"}, {}, "dict"),
+        (["prmsl"], {}, "dict"),
+        ({"prmsl": {"units": object()}}, {}, "JSON"),
+        ({"member": {"gbx:labels": ["gec00", "gep01"]}}, {}, "gbx:"),
+    ],
+)
+def test_attrs_refusals_name_a_fix(spark_delta, tmp_path, no_hooks, attrs, kw, match):
+    out = tmp_path / "f.zarr"
+    if kw.get("mode") == "append":
+        gbx_zarr_write(
+            _forecast_tiles(spark_delta, RUNS),
+            str(out),
+            transactional=False,
+            variables="prmsl",
+            dim_cols=FORECAST_COLS,
+            spark=spark_delta,
+        )
+    with pytest.raises(ValueError, match="Fix:") as e:
+        gbx_zarr_write(
+            _forecast_tiles(spark_delta, [pd.Timestamp("2024-09-26T00")]),
+            str(out),
+            transactional=False,
+            variables="prmsl",
+            dim_cols=FORECAST_COLS,
+            attrs=attrs,
+            spark=spark_delta,
+            **({"append_dim": "init_time"} if kw else {}),
+            **kw,
+        )
+    assert match in str(e.value)
+    if not kw:
+        assert not os.path.exists(out)  # refused before anything is written
+
+
+def test_attrs_give_an_xarray_create_its_attributes(spark_delta, tmp_path, no_hooks):
+    """attrs applies to any create: here a variable and a coordinate of an xarray input."""
+    out = tmp_path / "a.zarr"
+    _write_plain_store(
+        spark_delta, _dataset(hours=12), out, attrs={"t2m": {"long_name": "2 m temperature"},
+                                                     "latitude": {"axis": "Y"}},
+    )  # fmt: skip
+    g = zarr.open_group(str(out), mode="r")
+    assert (
+        g["t2m"].attrs["long_name"] == "2 m temperature"
+        and g["t2m"].attrs["units"] == "K"
+    )
+    assert g["latitude"].attrs["axis"] == "Y"
+
+
+def test_attrs_refuse_units_on_a_duration_the_write_encodes(
+    spark_delta, tmp_path, no_hooks
+):
+    """A timedelta variable's CF units are the write's, as a time's are: refused by name, before anything is written."""
+    ds = _dataset(hours=12)
+    ds["age"] = ("time", pd.to_timedelta(np.arange(12), unit="h").values)
+    out = tmp_path / "d.zarr"
+    with pytest.raises(ValueError, match=r"attrs for 'age' sets \['units'\].*Fix:"):
+        _write_plain_store(
+            spark_delta, ds, out, chunks={**CHUNKS}, attrs={"age": {"units": "hours"}}
+        )
+    assert not os.path.exists(out)

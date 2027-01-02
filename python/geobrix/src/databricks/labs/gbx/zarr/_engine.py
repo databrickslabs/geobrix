@@ -28,19 +28,26 @@ zarrs pipeline only ever decodes plain stores on a local path, which is where
 many times slower than tensorstore on the same shards, because it opens a file per
 chunk; the native engine is the answer.)
 
-``tensorstore`` is imported only when it is used, so importing this module stays light.
+``tensorstore`` and ``zarr`` are imported only when they are used, so importing this module stays
+light: a task that only reads the coordinates of a plain store through tensorstore never loads
+zarr-python (since 0.6.2: 1.5 s of a fresh Serverless task, 2.3 to 3 s the first time).
 """
 
 from __future__ import annotations
 
 import os
+import sys
 import threading
 from contextlib import contextmanager
+from typing import TYPE_CHECKING
 
 import numpy as np
-import zarr
 
 from databricks.labs.gbx.zarr.errors import ZarrError, ZarrUnsupported
+
+# zarr-python is imported where an array is opened, not here (see the module docstring)
+if TYPE_CHECKING:
+    import zarr
 
 __all__ = ["open_manifest_array", "open_plain_array", "read_box", "read_points"]
 
@@ -159,6 +166,8 @@ _CONFIG_GATE = _ConfigGate()
 
 @contextmanager
 def _zarrs_scope():
+    import zarr
+
     with _CONFIG_GATE.exclusive(), zarr.config.set({_PIPELINE_KEY: _ZARRS_PIPELINE}):
         yield
 
@@ -232,6 +241,8 @@ def _open_array(*args, **kwargs) -> zarr.Array:
     zarrs; holding the gate keeps the scopes and the plain opens apart, while plain opens
     still run alongside each other.
     """
+    import zarr
+
     with _CONFIG_GATE.shared():
         return zarr.open_array(*args, **kwargs)
 
@@ -319,6 +330,8 @@ def _open_native(store, array: str):
 
 
 def _open_in_store(store, array: str) -> zarr.Array:
+    import zarr
+
     try:
         return _open_array(store=store, path=array, mode="r")
     except (FileNotFoundError, KeyError, zarr.errors.NodeNotFoundError) as e:
@@ -465,13 +478,16 @@ def open_plain_array(
     pipeline: str = "auto",
     meta=None,
     budget: int | None = None,
+    documents=None,
 ) -> PlainArray:
     """The array ``array`` of the plain Zarr store at ``path`` (a local or FUSE path).
 
-    ``engine`` is ``"tensorstore"``, ``"zarr"`` (zarr-python) or ``"auto"`` (tensorstore,
-    falling back to zarr when it is not installed). Tensorstore was the fastest reader of
-    a whole array on a Volume, but regressed on the small per-task tile reads of a Spark
-    job (spike read results): those pass ``engine="zarr"``.
+    ``engine`` is ``"tensorstore"``, ``"zarr"`` (zarr-python) or ``"auto"``: tensorstore, and zarr-python
+    where tensorstore is not installed or does not read the array's codecs (``tensorstore_reads``, from
+    ``meta`` or ``documents`` when given; an open tensorstore refuses falls back too). The ``zarr_gbx`` blocks
+    and table tasks pass ``"auto"``: on Serverless tensorstore read a fresh task's 16 MiB unit in less time at
+    every chunk count measured (1 to 4096). The tile tasks pass ``"zarr"`` (a spike found tensorstore slower
+    on their small reads). ``engine="tensorstore"`` on an array it does not read raises ``ZarrUnsupported``.
 
     ``pipeline`` is how the zarr engine decodes: ``"zarrs"``, ``"default"`` (zarr's own)
     or ``"auto"`` (zarrs when it is installed). Naming one makes the automatic engine
@@ -481,7 +497,14 @@ def open_plain_array(
 
     ``meta`` (the ``ArrayMeta``) and ``budget`` (decoded bytes a task may hold) let the
     first zarrs open of a process size its thread pool for reads that wait on a Volume
-    (``plain_io_threads``); without them the pool keeps zarrs' own size.
+    (``plain_io_threads``); without them the pool keeps zarrs' own size. They size only: a
+    ``meta`` may be as old as a job, so it is never taken for what the store holds.
+
+    ``documents`` (an ``ArrayMeta``) is the other opt-in: with ``engine="tensorstore"``, the array's own
+    documents as the caller has just read them, which the open then does not read again (a Volume
+    request is 40-50 ms). Pass it only where those documents are milliseconds old (the coordinates a
+    plan has just parsed): a rewritten chunk grid or dtype under a stale one reads wrong values with
+    no error.
     """
     if engine not in _PLAIN_ENGINES:
         raise ValueError(f"engine must be one of {_PLAIN_ENGINES}, got {engine!r}")
@@ -494,11 +517,35 @@ def open_plain_array(
             f"pipeline={pipeline!r} applies to the zarr engine, not engine='tensorstore'"
         )
     root = os.path.join(path, array)
-    if engine == "auto":
-        use_ts = pipeline == "auto" and _tensorstore_importable()
+    auto = engine == "auto"
+    if auto:
+        known = documents if documents is not None else meta
+        use_ts = (
+            pipeline == "auto"
+            and (known is None or tensorstore_reads(known))
+            and _tensorstore_importable()
+        )
         engine = "tensorstore" if use_ts else "zarr"
+    if engine == "tensorstore" and auto:
+        try:
+            import tensorstore  # noqa: F401
+        except (
+            Exception
+        ):  # noqa: BLE001 - installed but broken on import: read around it, as when it is absent
+            engine = "zarr"
     if engine == "tensorstore":
-        return _open_tensorstore(root, path, array)
+        try:
+            return _open_tensorstore(root, path, array, documents)
+        except (
+            ValueError
+        ) as e:  # a spec tensorstore refuses (a codec or filter it lacks)
+            if not auto:
+                raise ZarrUnsupported(
+                    f"tensorstore cannot open the array {array!r} of {path} "
+                    f"({str(e).splitlines()[0][:200]})",
+                    fix="read it with engine='auto' or engine='zarr'",
+                ) from None
+            engine = "zarr"
     threads = (
         None
         if meta is None or budget is None
@@ -508,11 +555,14 @@ def open_plain_array(
 
 
 def _tensorstore_importable() -> bool:
+    """Whether tensorstore is installed, without importing it: a planner that only decides the engine does not pay
+    its import (27 MB, measured locally); the task that opens the array imports it."""
+    import importlib.util
+
     try:
-        import tensorstore  # noqa: F401
-    except ImportError:
+        return importlib.util.find_spec("tensorstore") is not None
+    except (ImportError, ValueError):
         return False
-    return True
 
 
 def _missing(path: str, array: str) -> ZarrError:
@@ -522,7 +572,15 @@ def _missing(path: str, array: str) -> ZarrError:
     )
 
 
-def _open_tensorstore(root: str, path: str, array: str) -> PlainArray:
+def _open_tensorstore(root: str, path: str, array: str, documents=None) -> PlainArray:
+    """The array at ``root`` through tensorstore.
+
+    With ``documents`` (the ``ArrayMeta`` the caller has just parsed from this array's own documents) the format is
+    known and tensorstore is handed the documents as they were read (``assume_metadata``), so the
+    open asks the store for no ``zarr.json`` / ``.zarray`` again: on a Volume each is a 40-50 ms
+    request, per coordinate, in every task's plan. Without ``documents`` the store is asked which format
+    it is, and for its documents. A spec tensorstore does not take falls back to that path.
+    """
     try:
         import tensorstore as ts
     except ImportError:
@@ -530,17 +588,92 @@ def _open_tensorstore(root: str, path: str, array: str) -> PlainArray:
             "the tensorstore engine needs the tensorstore package, which is not installed",
             fix=_INSTALL_FIX + ", or use engine='zarr'",
         ) from None
+    context = ts.Context({"file_io_concurrency": {"limit": _TENSORSTORE_FILE_IO}})
+    kvstore = {"driver": "file", "path": root + "/"}
+    known = _known_metadata(documents)
+    if known is not None:
+        driver, document = known
+        spec = {
+            "driver": driver,
+            "kvstore": kvstore,
+            "assume_metadata": True,
+            "metadata": document,
+        }
+        try:
+            return _TensorstorePlainArray(
+                ts.open(spec, context=context, read=True, write=False).result()
+            )
+        except ValueError:
+            pass  # a document tensorstore will not take as given: let it read the store's own
     if os.path.exists(os.path.join(root, "zarr.json")):
         driver = "zarr3"
     elif os.path.exists(os.path.join(root, ".zarray")):
         driver = "zarr"
     else:
         raise _missing(path, array)
-    spec = {"driver": driver, "kvstore": {"driver": "file", "path": root + "/"}}
-    context = ts.Context({"file_io_concurrency": {"limit": _TENSORSTORE_FILE_IO}})
+    spec = {"driver": driver, "kvstore": kvstore}
     return _TensorstorePlainArray(
         ts.open(spec, context=context, read=True, write=False).result()
     )
+
+
+# What tensorstore's zarr drivers decode (checked against tensorstore: a v2 ``filters`` list, and the v2 ``lz4``,
+# ``lzma`` and ``shuffle`` and v3 ``numcodecs.*`` codecs, are refused at open with FAILED_PRECONDITION).
+_TS_V2_COMPRESSORS = frozenset({"blosc", "zlib", "gzip", "bz2", "zstd"})
+_TS_V3_CODECS = frozenset(
+    {"bytes", "transpose", "blosc", "gzip", "zstd", "crc32c", "sharding_indexed"}
+)
+
+
+def _v3_codecs_read(codecs) -> bool:
+    for c in codecs or ():
+        if not isinstance(c, dict) or c.get("name") not in _TS_V3_CODECS:
+            return False
+        cfg = c.get("configuration") or {}
+        if c["name"] == "sharding_indexed" and not (
+            _v3_codecs_read(cfg.get("codecs"))
+            and _v3_codecs_read(cfg.get("index_codecs"))
+        ):
+            return False
+    return True
+
+
+def tensorstore_reads(meta) -> bool:
+    """Whether tensorstore's zarr driver decodes the array an ``ArrayMeta`` describes: a numeric or boolean
+    dtype, and only the codecs it implements (``_TS_V2_COMPRESSORS`` with no v2 ``filters``, ``_TS_V3_CODECS``
+    for v3). Read from the parsed documents, so choosing costs no request; a document without them is
+    taken as readable and the open itself is the check."""
+    try:
+        if np.dtype(meta.dtype).kind not in "biufc":
+            return False
+    except TypeError:
+        return False
+    doc = getattr(meta, "doc", None)
+    if not isinstance(doc, dict):
+        return True
+    if meta.zarr_format == 3:
+        return _v3_codecs_read(doc.get("codecs"))
+    zarray = doc.get(".zarray")
+    if not isinstance(zarray, dict):
+        return True
+    if zarray.get("filters"):
+        return False
+    comp = zarray.get("compressor")
+    return comp is None or (
+        isinstance(comp, dict) and comp.get("id") in _TS_V2_COMPRESSORS
+    )
+
+
+def _known_metadata(meta) -> tuple[str, dict] | None:
+    """``(driver, metadata document)`` of an ``ArrayMeta`` parsed from the array's own documents, or
+    ``None`` when there is none to hand over."""
+    doc = getattr(meta, "doc", None)
+    if not isinstance(doc, dict):
+        return None
+    if meta.zarr_format == 3:
+        return "zarr3", dict(doc)
+    zarray = doc.get(".zarray")
+    return ("zarr", dict(zarray)) if isinstance(zarray, dict) else None
 
 
 def _open_zarr(
@@ -552,6 +685,8 @@ def _open_zarr(
             fix=_INSTALL_FIX + ", or use pipeline='default'",
         )
     use_zarrs = pipeline == "zarrs" or (pipeline == "auto" and _zarrs_importable())
+    import zarr
+
     try:
         if use_zarrs:
             with _zarrs_scope(), _zarrs_pool(threads):
@@ -596,6 +731,12 @@ def _box(shape: tuple[int, ...], slices) -> list[tuple[int, int]]:
     return box
 
 
+def _is_zarr_array(arr) -> bool:
+    """Whether ``arr`` is a ``zarr.Array``. An object cannot be one before zarr-python is imported."""
+    module = sys.modules.get("zarr")
+    return module is not None and isinstance(arr, module.Array)
+
+
 def read_box(arr, slices) -> np.ndarray:
     """The box ``slices`` of ``arr`` (an array from either opener) as a ``numpy`` array.
 
@@ -604,7 +745,7 @@ def read_box(arr, slices) -> np.ndarray:
     """
     if isinstance(arr, PlainArray):
         return arr.read(slices)
-    if isinstance(arr, zarr.Array):
+    if _is_zarr_array(arr):
         box = _box(tuple(arr.shape), slices)
         return _native_order(np.asarray(arr[tuple(slice(a, b) for a, b in box)]))
     raise TypeError(
@@ -623,7 +764,7 @@ def read_points(arr, coords) -> np.ndarray:
     """
     if isinstance(arr, PlainArray):
         return arr.read_points(coords)
-    if isinstance(arr, zarr.Array):
+    if _is_zarr_array(arr):
         cells = _point_coords(tuple(arr.shape), coords)
         return _native_order(np.asarray(arr.vindex[tuple(cells)]))
     raise TypeError(

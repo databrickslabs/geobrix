@@ -51,6 +51,7 @@ Each checkout has its own dev container, so a command run in one never stops, re
 
 - `sample-data/Volumes` → `/Volumes` (Unity Catalog volumes; `GBX_DEV_VOLUMES_DIR` in `.gbx-local.env` changes the host directory)
 - Project root → `/root/geobrix`
+- **A linked worktree only:** the common git dir (`git rev-parse --git-common-dir`, `<main>/.git`) at the same absolute path in the container, read-write. A worktree's `.git` is a file pointing into `<main>/.git/worktrees/<name>`, so without this mount git fails in the container. Read-write because git's index, HEAD and lock files live there (status, add and commit write them). The main checkout mounts nothing extra: its `.git` directory is inside the project root.
 - Anything in `GBX_DEV_EXTRA_MOUNTS`
 - `scripts/docker/m2` → `/root/geobrix/scripts/docker/m2` (Maven cache)
 

@@ -83,6 +83,7 @@ from databricks.labs.gbx._gdal_policy import (
     open_bytes,
 )
 from databricks.labs.gbx.ds import _encode, _listing
+from databricks.labs.gbx.ds._options import _as_tile_size  # noqa: F401  (re-exported)
 from databricks.labs.gbx.pyrx import _env, _serde
 from databricks.labs.gbx.pyrx._env import open_raster
 from databricks.labs.gbx.pyrx.core import budget
@@ -160,14 +161,14 @@ def _whole_file_header(path: str) -> tuple:
 
     def read():
         try:
-            from databricks.labs.gbx.pyrx.core.crs import crs_to_canonical
+            from databricks.labs.gbx.core.crs import crs_to_exact_canonical
 
             size = os.path.getsize(path)
             with open_raster(path) as ds:
                 _refuse_subdatasets_only(ds, path)
                 return (
                     size,
-                    crs_to_canonical(ds.crs),
+                    crs_to_exact_canonical(ds.crs),
                     ds.width,
                     ds.height,
                     ds.driver,
@@ -780,27 +781,6 @@ def _as_geom_list(val) -> list:
             return [val]  # bare WKT/EWKT (not JSON) -> single geometry
         return list(parsed) if isinstance(parsed, list) else [val]
     return list(val)  # already a sequence of geometry inputs (programmatic)
-
-
-def _as_tile_size(val):
-    """Parse a tileSize option ("w,h" or bare "n" -> (n,n)) to (w,h) or None."""
-    if val is None or val == "":
-        return None
-    if isinstance(val, (tuple, list)) and len(val) == 2:
-        w, h = int(val[0]), int(val[1])
-    else:
-        parts = [p for p in str(val).split(",") if p.strip() != ""]
-        if len(parts) == 1:
-            w = h = int(parts[0])
-        elif len(parts) == 2:
-            w, h = int(parts[0]), int(parts[1])
-        else:
-            raise ValueError(
-                f"raster_gbx: 'tileSize' must be 'w,h' or a single int; got {val!r}"
-            )
-    if w <= 0 or h <= 0:
-        raise ValueError(f"raster_gbx: 'tileSize' must be positive; got {val!r}")
-    return (w, h)
 
 
 def _as_window_list(val) -> list:
@@ -1663,13 +1643,13 @@ class RasterGbxReader(DataSourceReader):
         if partition.clip_polygon is not None:
             from rasterio.io import MemoryFile
 
+            from databricks.labs.gbx.core.crs import crs_to_exact_canonical
             from databricks.labs.gbx.pyrx.core import _clip
-            from databricks.labs.gbx.pyrx.core.crs import crs_to_canonical
 
             with _staged_source(partition.file_path) as local_path:
                 with _env.capped_block_cache(budget.block_cache_bytes(self.strategy)):
                     with open_raster(local_path) as ds:
-                        tile_crs = crs_to_canonical(ds.crs)
+                        tile_crs = crs_to_exact_canonical(ds.crs)
                         _cellid, win_bytes, meta = _encode.encode_tile(
                             ds,
                             window=partition.window,
@@ -1713,10 +1693,10 @@ class RasterGbxReader(DataSourceReader):
         if partition.is_passthrough and not _env.sidecars_alter_open(
             partition.file_path
         ):
-            from databricks.labs.gbx.pyrx.core.crs import crs_to_canonical
+            from databricks.labs.gbx.core.crs import crs_to_exact_canonical
 
             with open_raster(partition.file_path) as ds:
-                tile_crs = crs_to_canonical(ds.crs)
+                tile_crs = crs_to_exact_canonical(ds.crs)
                 width, height = ds.width, ds.height
                 compression = str(ds.profile.get("compress") or "DEFLATE").upper()
             cellid, raster_bytes, meta = _encode.passthrough_tile(
@@ -1750,12 +1730,12 @@ class RasterGbxReader(DataSourceReader):
         # ------------------------------------------------------------------
         # Windowed / whole-image encode: stage source once, read one window.
         # ------------------------------------------------------------------
-        from databricks.labs.gbx.pyrx.core.crs import crs_to_canonical
+        from databricks.labs.gbx.core.crs import crs_to_exact_canonical
 
         with _staged_source(partition.file_path) as local_path:
             with _env.capped_block_cache(budget.block_cache_bytes(self.strategy)):
                 with open_raster(local_path) as ds:
-                    tile_crs = crs_to_canonical(ds.crs)
+                    tile_crs = crs_to_exact_canonical(ds.crs)
                     window = partition.window or (0, 0, ds.width, ds.height)
                     cellid, raster_bytes, meta = _encode.encode_tile(
                         ds,

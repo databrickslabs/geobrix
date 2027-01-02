@@ -531,9 +531,10 @@ class _FilesApi:
 
 
 def _on_databricks() -> bool:
-    return bool(os.environ.get("DATABRICKS_RUNTIME_VERSION")) and os.path.isdir(
-        "/Volumes"
-    )
+    """On a Databricks runtime that mounts Volumes (``_env_guard.on_databricks`` and ``/Volumes`` there)."""
+    from databricks.labs.gbx import _env_guard
+
+    return _env_guard.on_databricks() and os.path.isdir("/Volumes")
 
 
 def install_lines(vol_dir: str, wheel: str, arches, extras=()) -> str:

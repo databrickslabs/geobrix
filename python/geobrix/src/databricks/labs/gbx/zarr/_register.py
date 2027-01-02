@@ -27,14 +27,17 @@ the truth; consolidated metadata is compared against them and a disagreement is 
 
 from __future__ import annotations
 
+import contextvars
 import errno
 import json
 import logging
 import os
 import re
+import stat
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import numpy as np
@@ -64,6 +67,7 @@ from databricks.labs.gbx.zarr._manifest import (
 from databricks.labs.gbx.zarr._meta import (
     NODE_DOCS,
     ArrayMeta,
+    byte_probe,
     isolate_unreadable_groups,
     parse_v2,
     parse_v3,
@@ -110,7 +114,25 @@ _PLAIN_NAME = re.compile(r"[a-z0-9_]+")
 # the scale factor), and for one the consolidated metadata names.
 _PROBE_ATTEMPTS = 3
 _HINTED_ATTEMPTS = 6
-_WORKERS = 16
+# Nodes the metadata walk reads at once. Each is a Volume request of 40 to 50 ms, so a wide store
+# is read in rounds of this size: 64 planned a 270-array store about 2 s sooner on Serverless than 16.
+_WORKERS = 64
+# The walk's width in a read task that derives its plan (a plan too big to carry, a store changed since it
+# was planned). Several tasks of a node can do so at once, and a Volume serves about 800 to 1,100 stats a
+# second per node: eight tasks at 64 would queue 512 requests, at 16 they queue 128, as before 0.6.2.
+_TASK_WORKERS = 16
+_in_task = contextvars.ContextVar("gbx_zarr_walk_in_task", default=False)
+
+
+@contextmanager
+def task_walk():
+    """Walks started inside run at ``_TASK_WORKERS``: a read task's derivation of its plan."""
+    token = _in_task.set(True)
+    try:
+        yield
+    finally:
+        _in_task.reset(token)
+
 
 _ROW_SCHEMA = pa.schema(
     [
@@ -519,7 +541,9 @@ FROM VALUES ({lock}), ({commit}) AS v(kind, key, write_id, meta)
 """
 
 
-def _found_ledger(spark, root: str, claim_id: str, body: dict, table: str) -> bool:
+def _found_ledger(
+    spark, root: str, claim_id: str, body: dict, table: str, name: str = OWNER_LEDGER
+) -> bool:
     """Create the ledger of ``root``, which has none, with this claim in it: ``True`` when
     this call's statement landed. The claim and its commit row (what ``_manifest.commit``
     writes) are the table's first version, which Delta lets one creator write, so a claim
@@ -530,7 +554,7 @@ def _found_ledger(spark, root: str, claim_id: str, body: dict, table: str) -> bo
     (and may have landed all the same). The caller then claims through the
     ledger with the same ``claim_id``, which finds the winner, or this claim if it landed.
     """
-    if _ledger_state(spark, root) != "absent":
+    if _ledger_state(spark, root, name) != "absent":
         return False
     commit_meta = json.dumps({"mode": "claim", "table": table}, sort_keys=True)
     rows = (
@@ -541,7 +565,7 @@ def _found_ledger(spark, root: str, claim_id: str, body: dict, table: str) -> bo
     try:
         spark.sql(
             _FOUNDING_SQL.format(
-                table=_q(_ledger_table(root)), lock=lock, commit=commit_row
+                table=_q(_ledger_table(root, name)), lock=lock, commit=commit_row
             )
         )
         return True
@@ -556,9 +580,11 @@ def _found_ledger(spark, root: str, claim_id: str, body: dict, table: str) -> bo
         return False
 
 
-def _ledger_table(root: str) -> str:
-    """The Spark name of the ledger of ``root``: the Delta table at ``<root>/_gbx_owner``."""
-    path = os.path.join(root, OWNER_LEDGER)
+def _ledger_table(root: str, name: str = OWNER_LEDGER) -> str:
+    """The Spark name of the ledger ``name`` of ``root``: the Delta table at ``<root>/<name>`` (the ownership ledger,
+    ``_gbx_owner``, unless another is named: the append lease of a pyramid keeps its own).
+    """
+    path = os.path.join(root, name)
     return "delta.`" + path.replace("`", "``") + "`"
 
 
@@ -596,14 +622,14 @@ def _not_a_delta_table(e: BaseException) -> bool:
     return "is not a Delta table" in _error_text(e)
 
 
-def _ledger_state(spark, root: str) -> str:
+def _ledger_state(spark, root: str, name: str = OWNER_LEDGER) -> str:
     """What the ledger directory of ``root`` holds: ``"absent"`` (no directory, or an empty
     one), ``"delta"`` (Delta describes it: a ledger, whatever its log retention has kept) or
     ``"founding"`` (content, and Delta says it is not a Delta table: a founder's CREATE TABLE
     AS SELECT has written its data and not yet committed, or died before it did). A listing
     that fails for a reason other than a missing entry, and any other error from Delta, raise
     ``ZarrError``."""
-    path = os.path.join(root, OWNER_LEDGER)
+    path = os.path.join(root, name)
 
     def has_content() -> bool:
         try:
@@ -627,7 +653,7 @@ def _ledger_state(spark, root: str) -> str:
     if not content:
         return "absent"
     try:
-        spark.sql(f"DESCRIBE DETAIL {_q(_ledger_table(root))}").collect()
+        spark.sql(f"DESCRIBE DETAIL {_q(_ledger_table(root, name))}").collect()
         return "delta"
     except Exception as e:  # noqa: BLE001 - classified below
         if _not_a_delta_table(e):
@@ -650,16 +676,22 @@ class _StuckRoot(ZarrOwnershipError):
 _clock = time.time
 
 
-def _stuck(root: str, attempts: int, since: float = 0.0) -> ZarrOwnershipError:
+def _stuck(
+    root: str,
+    attempts: int,
+    since: float = 0.0,
+    name: str = OWNER_LEDGER,
+    calls: str = "create, register, write or maintenance call",
+) -> ZarrOwnershipError:
     """The error of a root whose ledger directory Delta still does not take for a table after
     the claim's whole jittered budget (``attempts`` looks: about 3 minutes, at most 4.5).
     """
-    ledger = os.path.join(root, OWNER_LEDGER)
+    ledger = os.path.join(root, name)
     err = _StuckRoot(
         f"{ledger} holds files that Delta does not take for a table, after waiting about 3 "
         f"minutes (at most 4.5; {attempts} looks): another call's claim is still creating "
-        "the ownership ledger of the root, or it stopped before it committed.",
-        fix=f"if no create, register, write or maintenance call on {root} is running, it is "
+        "the ledger of the root, or it stopped before it committed.",
+        fix=f"if no {calls} on {root} is running, it is "
         f"safe to delete the directory {ledger}: Delta holds no table there, so it holds no "
         "claim and no store owns the root by it; then try again. Otherwise wait for that "
         "call to end",
@@ -668,7 +700,9 @@ def _stuck(root: str, attempts: int, since: float = 0.0) -> ZarrOwnershipError:
     return err
 
 
-def _clear_dead_founder(spark, root: str, since: float) -> bool:
+def _clear_dead_founder(
+    spark, root: str, since: float, name: str = OWNER_LEDGER
+) -> bool:
     """After a claim waited out its whole budget on a founding directory: whether the root
     is no longer stuck. ``True`` when Delta now takes the directory for a table, or it is
     absent, or every file and folder in it is older than ``since`` (the start of the wait):
@@ -677,9 +711,9 @@ def _clear_dead_founder(spark, root: str, since: float) -> bool:
     removed, logged at WARNING with their ages. ``False`` (nothing is touched) when anything
     in it is newer: a founder may still be writing. A table Delta knows is never touched.
     """
-    if _ledger_state(spark, root) != "founding":
+    if _ledger_state(spark, root, name) != "founding":
         return True
-    path = os.path.join(root, OWNER_LEDGER)
+    path = os.path.join(root, name)
     files, dirs = [], []
     for here, subdirs, names in os.walk(path):
         dirs += [os.path.join(here, d) for d in subdirs]
@@ -722,7 +756,9 @@ def _ledger_exists(spark, ledger: str) -> bool:
         return False
 
 
-def _create_ledger(spark, ledger: str, root: str) -> None:
+def _create_ledger(
+    spark, ledger: str, root: str, name: str = OWNER_LEDGER, calls: str | None = None
+) -> None:
     """Create the ledger table if it is not there. Two claimers can create it at once: the
     one that loses its first commit finds the table made, which is what it wanted.
 
@@ -735,7 +771,7 @@ def _create_ledger(spark, ledger: str, root: str) -> None:
 
     failures, since = 0, None
     for attempt in range(_write._ATTEMPTS):
-        state = _ledger_state(spark, root)
+        state = _ledger_state(spark, root, name)
         if state == "delta":
             return
         if state == "founding":
@@ -748,7 +784,7 @@ def _create_ledger(spark, ledger: str, root: str) -> None:
         except Exception as e:
             if _ledger_exists(spark, ledger):
                 return
-            if _ledger_state(spark, root) == "founding":
+            if _ledger_state(spark, root, name) == "founding":
                 since = _clock() if since is None else since
                 _write._pause(_write._wait(attempt))
                 continue
@@ -760,7 +796,10 @@ def _create_ledger(spark, ledger: str, root: str) -> None:
                     fix="check that the root is on a Volume you can write to, then try again",
                 ) from e
             time.sleep(0.5 * failures)
-    raise _stuck(root, _write._ATTEMPTS, _clock() if since is None else since)
+    extra = {} if calls is None else {"calls": calls}
+    raise _stuck(
+        root, _write._ATTEMPTS, _clock() if since is None else since, name, **extra
+    )
 
 
 def _held(spark, ledger: str) -> list[dict]:
@@ -815,33 +854,72 @@ def _take_back(spark, ledger: str, write_id: str) -> None:
 
 
 def _make_ledger(
-    spark, root: str, ledger: str, claim_id: str, body: dict, table: str
+    spark,
+    root: str,
+    ledger: str,
+    claim_id: str,
+    body: dict,
+    table: str,
+    name: str = OWNER_LEDGER,
+    calls: str | None = None,
 ) -> bool:
     """Have a ledger at ``root``: ``True`` when founding it landed this call's claim. A root
     whose ledger Delta already describes needs neither founding nor creating, so it is asked
     about once."""
-    if _ledger_state(spark, root) == "delta":
+    if _ledger_state(spark, root, name) == "delta":
         return False
-    if _found_ledger(spark, root, claim_id, body, table):
+    extra = (
+        () if name == OWNER_LEDGER else (name,)
+    )  # the ownership ledger's calls are as they were
+    if _found_ledger(spark, root, claim_id, body, table, *extra):
         return True
     try:
-        _create_ledger(spark, ledger, root)
+        _create_ledger(spark, ledger, root, name, calls)
     except _StuckRoot as stuck:
         # a founding that failed after writing its files (this call's own, say) leaves them
         # without a table: once they are all older than the wait, they are cleared and the
         # founding is tried once more (the state is asked again first)
-        if not _clear_dead_founder(spark, root, stuck.since):
+        if not _clear_dead_founder(spark, root, stuck.since, name):
             raise
-        if _found_ledger(spark, root, claim_id, body, table):
+        if _found_ledger(spark, root, claim_id, body, table, *extra):
             return True
-        _create_ledger(spark, ledger, root)
+        _create_ledger(spark, ledger, root, name, calls)
     return False
 
 
 def _claim_ledger(spark, root: str, table: str, kind: str) -> bool:
     """Make ``table`` the owner of ``root`` in its ledger; ``True`` when this call did,
     ``False`` when the ledger already names this table and kind. Raises
-    ``ZarrOwnershipError`` when another table owns it.
+    ``ZarrOwnershipError`` when another table owns it. See ``claim_in_ledger`` for how.
+    """
+    won, _ = claim_in_ledger(
+        spark,
+        root,
+        OWNER_LEDGER,
+        {"table": table, "kind": kind, "format": FORMAT_VERSION},
+        table,
+        lambda owner: _owned_by(owner, root, table, kind),
+    )
+    return won
+
+
+def claim_in_ledger(
+    spark,
+    root: str,
+    name: str,
+    body: dict,
+    table: str,
+    owned,
+    calls: str | None = None,
+    claim_id: str | None = None,
+) -> tuple[bool, str]:
+    """``(won, claim id)``: put a claim ``body`` in the Delta ledger ``name`` of ``root`` (made if it has none) so
+    that exactly one claimer holds it. ``owned(owner)`` is called with the claim in the ledger when another is ahead
+    of this call's: it returns ``False`` (the claim is this caller's already) or raises. The ledger is the one the
+    ownership claim of a store root uses (``_gbx_owner``), or another named by ``name`` (the append lease of a
+    pyramid). ``calls`` words what may be creating the ledger in the Fix of a founding that is stuck. ``claim_id``
+    (since 0.6.2) is the id of the claim row, when the caller must know it before the call returns (to take the row
+    out if it is interrupted); by default one is made.
 
     A root with no ledger is claimed by founding it (``_found_ledger``). Otherwise one insert
     wins. A claimer that finds the row (before or after trying) is refused. A
@@ -852,11 +930,10 @@ def _claim_ledger(spark, root: str, table: str, kind: str) -> bool:
     """
     from databricks.labs.gbx.zarr import _write
 
-    ledger = _ledger_table(root)
-    claim_id = uuid.uuid4().hex
-    body = {"table": table, "kind": kind, "format": FORMAT_VERSION}
-    if _make_ledger(spark, root, ledger, claim_id, body, table):
-        return True
+    ledger = _ledger_table(root, name)
+    claim_id = claim_id or uuid.uuid4().hex
+    if _make_ledger(spark, root, ledger, claim_id, body, table, name, calls):
+        return True, claim_id
     row = {
         "kind": "lock",
         "key": _LEDGER_KEY,
@@ -871,8 +948,8 @@ def _claim_ledger(spark, root: str, table: str, kind: str) -> bool:
             if (
                 held[0]["write_id"] == claim_id
             ):  # the founding statement landed after all
-                return True
-            return _owned_by(held[0], root, table, kind)
+                return True, claim_id
+            return owned(held[0]), claim_id
         try:
             _manifest.commit(
                 spark,
@@ -915,11 +992,11 @@ def _claim_ledger(spark, root: str, table: str, kind: str) -> bool:
             )
         first = landed[0]
         if first["write_id"] == claim_id:
-            return True
+            return True, claim_id
         _unlock(spark, ledger, claim_id)
-        return _owned_by(first, root, table, kind)
+        return owned(first), claim_id
     raise ZarrOwnershipError(
-        f"GeoBrix could not claim {root} for {table!r}: the ownership ledger kept "
+        f"GeoBrix could not claim {root} for {table!r}: the ledger {name} kept "
         f"changing under {_write._ATTEMPTS} attempts.",
         fix="claim the root from one writer at a time, then try again",
     )
@@ -1000,9 +1077,213 @@ def _read_file(path: str) -> bytes:
         return f.read()
 
 
-def _list_dirs(path: str) -> list[str]:
+def _read_file_seen(path: str) -> tuple[bytes, tuple[int, int]]:
+    """The bytes of a document and its ``(size, mtime_ns)``, taken from the open file before it is read: a
+    rewrite during the read leaves the recorded state older than the bytes, which the next check sees as a
+    difference, never a baseline that hides the rewrite."""
+    with open(path, "rb") as f:
+        st = os.fstat(f.fileno())
+        return f.read(), (st.st_size, st.st_mtime_ns)
+
+
+def _list_entries(path: str) -> tuple[list[str], list[str]]:
+    """``(every name, the directories)`` of one listing."""
     with os.scandir(path) as it:
-        return sorted(e.name for e in it if e.is_dir())
+        entries = list(it)
+    return [e.name for e in entries], sorted(e.name for e in entries if e.is_dir())
+
+
+class ReadRecord:
+    """What a plan of a plain store read from it, as it read it (since 0.6.2), and which of that the plan's
+    decisions looked at.
+
+    Read: each metadata document with the ``(size, mtime_ns)`` it had when opened, each path the walk probed
+    and found absent (``None``), each group it listed with the names the listing held, and each chunk file of
+    a coordinate the plan read (``chunks``). ``read_base_metadata`` fills the first three at the one place
+    documents are read (``_Reader``); ``_read._read_coordinates`` the last, before it reads the values.
+
+    Looked at: a plan of a plain store reads the walk's results through ``_read._Watched`` maps, which note each
+    node (array, group or document path) a decision looks up, present or not (``use``), each group whose
+    children it scans (``use_children``), and anything that walks the whole store (``use_all``): the default
+    choice of variables does. ``identity()`` is the read entries of the nodes looked at (and of the groups
+    above them), so an array a plan with named ``variables`` never looked at is not in it, and everything the
+    walk read when the plan walked the whole store. A node looked up and not found, and a group scanned that the
+    walk did not list (a layout level the store does not hold yet), have the documents that would make them a
+    node in the identity, stat-ed when first looked at (so one that arrives later in the derivation is a
+    difference too), so their arrival is a difference.
+
+    ``zarr_gbx`` keeps the ``identity()`` with a worker's cached plan and takes it again
+    (``current_identity``) before serving a later task from it. A listing is kept as its names, not the
+    directory's mtime: on a Volume a directory is a key prefix of the object store, whose mtime need not
+    move when a child is added.
+
+    ``.zmetadata`` is left out: it only hints the walk (more child names to probe, read with fewer retries,
+    a disagreement logged), and the plan's documents are each node's own, which are recorded. A Zarr v3
+    store's ``consolidated_metadata`` is in its root ``zarr.json``, which is recorded.
+    """
+
+    _HINTS = frozenset({_ZMETADATA})
+
+    def __init__(self) -> None:
+        self.root = ""  # the store's local root, set by read_base_metadata
+        self.fmt = 0  # its Zarr format, set by read_base_metadata
+        self._seen: dict[tuple[str, str], object] = {}
+        self._node: dict[tuple[str, str], str] = {}  # each entry's node
+        self._used: set[str] = set()
+        self._scanned: set[str] = set()
+        self._all = False
+        self._docs_of: set[str] = set()  # the nodes with a document entry
+        # the would-be documents of each node looked at that the walk read none of, as of the first look
+        self._absent: dict[str, list[tuple[str, object]]] = {}
+
+    def _put(self, kind: str, rel: str, node: str, state) -> None:
+        self._seen[(kind, rel)] = state
+        self._node[(kind, rel)] = node
+        if kind == "doc":
+            self._docs_of.add(node)
+
+    def _look(self, node: str) -> None:
+        """Take the would-be documents of ``node`` now, the first time it is looked at with no document entry:
+        the baseline is the store as the decision saw it, not as it is at the end of the derivation.
+        """
+        if node in self._docs_of or node in self._absent:
+            return
+        names = ("zarr.json",) if self.fmt == 3 else (".zarray", ".zgroup")
+        rels = [f"{node}/{d}" if node else d for d in names]
+        self._absent[node] = list(zip(rels, _states_now(self.root, "doc", rels)))
+
+    def document(self, key: str, seen: tuple[int, int] | None) -> None:
+        if key not in self._HINTS:
+            self._put("doc", key, key.rpartition("/")[0], seen)
+
+    def listing(self, group: str, names) -> None:
+        self._put("dir", group, group, tuple(sorted(names)))
+
+    def chunks(self, node: str, meta) -> None:
+        """Each object (chunk or shard file) of the array ``meta`` at ``node``, stat-ed before the plan reads
+        its values: absent ones too (they read as the fill value)."""
+        import itertools
+        import math
+
+        grid = meta.shards or meta.chunks
+        counts = [math.ceil(n / g) if g else 0 for n, g in zip(meta.shape, grid)]
+        keys = [
+            meta.key_encoding.chunk_key(c)
+            for c in itertools.product(*(range(n) for n in counts))
+        ]
+        rels = [f"{node}/{k}" if node else k for k in keys]
+        for rel, state in zip(rels, _states_now(self.root, "chunk", rels)):
+            self._put("chunk", rel, node, state)
+
+    def files(self, node: str) -> None:
+        """Each file under the array at ``node`` (but its own documents, recorded by the walk) and the listing
+        of each directory there, before the plan reads its values: for a text coordinate whose layout GeoBrix
+        does not parse (``_meta.byte_probe``) though zarr-python reads it, so ``chunks`` cannot name its
+        objects. A chunk rewritten, added or removed is a difference."""
+        own = {*NODE_DOCS, ".zattrs"}
+        files, stack = [], [node]
+        while stack:
+            rel = stack.pop()
+            try:
+                names, dirs = _list_entries(os.path.join(self.root, rel))
+            except OSError:
+                names, dirs = None, []
+            self._put(
+                "list", rel, node, None if names is None else tuple(sorted(names))
+            )
+            for name in names or ():
+                child = f"{rel}/{name}"
+                if name in dirs:
+                    stack.append(child)
+                elif rel != node or name not in own:
+                    files.append(child)
+        for rel, state in zip(files, _states_now(self.root, "chunk", files)):
+            self._put("chunk", rel, node, state)
+
+    def use(self, node) -> None:
+        if isinstance(node, str) and node not in self._used:
+            self._used.add(node)
+            self._look(node)
+
+    def use_children(self, group: str) -> None:
+        if group not in self._scanned:
+            self._scanned.add(group)
+            if ("dir", group) not in self._seen:  # not a group the walk listed
+                self._look(group)
+
+    def use_all(self) -> None:
+        self._all = True
+
+    def identity(self) -> tuple:
+        """``(kind, store path, state)`` of what the plan's decisions depend on: ``kind`` is ``"doc"``
+        (state ``(size, mtime_ns)`` or ``None``), ``"chunk"`` (the same), ``"dir"`` (a group's sorted names)
+        or ``"list"`` (the sorted names of a directory inside an array, ``files``), sorted.
+        """
+        if self._all:
+            return tuple(sorted((k, r, v) for (k, r), v in self._seen.items()))
+        nodes = set()
+        for node in self._used | self._scanned:
+            parts = node.split("/") if node else []
+            nodes.update("/".join(parts[:i]) for i in range(len(parts) + 1))
+        out = {
+            (k, r): v
+            for (k, r), v in self._seen.items()
+            if (k == "dir" and r in self._scanned)
+            or (k != "dir" and self._node[(k, r)] in nodes)
+        }
+        have = {self._node[e] for e in out if e[0] == "doc"}
+        for node, docs in self._absent.items():
+            if node not in have:
+                out.update((("doc", r), v) for r, v in docs)
+        return tuple(sorted((k, r, v) for (k, r), v in out.items()))
+
+
+# Stats of one check issued at a time. Measured on Serverless env6 (/Volumes, 270-array default plans, 554 v2 / 280
+# v3 entries, medians of 8 per run, two runs): 64 threads 2.2-2.8 s / 1.4-3.1 s, 256 threads 2.0-3.1 s / 1.1-1.3 s,
+# 512 threads 12.8-17.6 s / 1.4-3.7 s. The Volume serves a few hundred stats a second whatever the pool, so more
+# threads past 256 only queue; a plan of named variables has ~15 entries and is one round trip.
+_CHECK_THREADS = 256
+
+
+def _state_now(root: str, kind: str, rel: str):
+    """The state of one ``ReadRecord`` entry as the store is now: one request."""
+    path = os.path.join(root, rel) if rel else root
+    if kind in ("dir", "list"):
+        try:
+            return tuple(sorted(os.listdir(path)))
+        except OSError:
+            return None
+    try:
+        st = os.stat(path)
+    # gone, or a transient error: either way a difference, and the plan is derived again
+    except OSError:
+        return None
+    return None if stat.S_ISDIR(st.st_mode) else (st.st_size, st.st_mtime_ns)
+
+
+def _states_now(root: str, kind: str, rels) -> list:
+    """``_state_now`` of each of ``rels``, issued together."""
+    rels = list(rels)
+    if len(rels) <= 1:
+        return [_state_now(root, kind, r) for r in rels]
+    with ThreadPoolExecutor(max_workers=min(_CHECK_THREADS, len(rels))) as pool:
+        return list(pool.map(lambda r: _state_now(root, kind, r), rels))
+
+
+def current_identity(root: str, identity: tuple) -> tuple:
+    """``identity`` (a ``ReadRecord.identity()`` of the store at ``root``) taken again now: one ``stat`` per
+    document or chunk and one listing per group, issued together (on a Volume each is a request of 40 to 50 ms,
+    up to ``_CHECK_THREADS`` at a time).
+    """
+
+    def one(entry):
+        kind, rel, _ = entry
+        return (kind, rel, _state_now(root, kind, rel))
+
+    if len(identity) <= 2:
+        return tuple(one(e) for e in identity)
+    with ThreadPoolExecutor(max_workers=min(_CHECK_THREADS, len(identity))) as pool:
+        return tuple(pool.map(one, identity))
 
 
 def _json(raw: bytes, key: str) -> dict:
@@ -1041,11 +1322,25 @@ class _Reader:
     starts with ``.`` or ``_``), and a store with no listing.
     """
 
-    def __init__(self, root: str, named=(), hinted=(), complete: bool = False):
+    def __init__(
+        self,
+        root: str,
+        named=(),
+        hinted=(),
+        complete: bool = False,
+        record: ReadRecord | None = None,
+        held: dict[str, bytes] | None = None,
+    ):
         self.root = root
         self.named = set(named)
         self.hinted = set(hinted)
         self.complete = complete
+        self.record = record  # every read and listing goes in it, when given
+        # documents read in place of the files (``_append_guard.pending_documents``): a pyramid's documents as they
+        # were before an append that has not finished. The file is still read, so it is recorded as it is.
+        self.held = held or {}
+        # a listing already taken (the root's, by ``_root_info``): ``dirs`` uses it instead of listing again
+        self.listed: dict[str, tuple[list[str], list[str]]] = {}
 
     def _attempts(self, key: str) -> int:
         """Reads of a document that is neither named nor hinted."""
@@ -1053,11 +1348,19 @@ class _Reader:
 
     def _read(self, key: str, attempts: int) -> bytes | None:
         path = os.path.join(self.root, key)
+        record = self.record
 
         def attempt() -> bytes | None:
             try:
-                return _read_file(path)  # a miss raises and is retried
+                if record is None:
+                    raw = _read_file(path)  # a miss raises and is retried
+                else:
+                    raw, seen = _read_file_seen(path)
+                    record.document(key, seen)
+                return self.held.get(key, raw)
             except (IsADirectoryError, NotADirectoryError):
+                if record is not None:
+                    record.document(key, None)
                 return None
             except PermissionError as e:  # waiting will not help
                 raise ZarrError(
@@ -1068,6 +1371,8 @@ class _Reader:
         try:
             return _retry_transient(attempt, attempts=attempts)
         except FileNotFoundError:
+            if record is not None:
+                record.document(key, None)
             return None
 
     def doc(self, key: str) -> bytes | None:
@@ -1119,26 +1424,33 @@ class _Reader:
     def dirs(self, group: str) -> list[str]:
         path = os.path.join(self.root, group) if group else self.root
         try:
-            return _retry_transient(lambda: _list_dirs(path), attempts=_PROBE_ATTEMPTS)
+            names, dirs = self.listed.pop(group, None) or _retry_transient(
+                lambda: _list_entries(path), attempts=_PROBE_ATTEMPTS
+            )
         except OSError as e:
             raise ZarrError(
                 f"cannot list {path} ({e}).",
                 fix="check that the Volume is mounted and readable, then register the "
                 "store again",
             ) from e
+        if self.record is not None:
+            self.record.listing(group, names)
+        return dirs
 
 
-def _root_info(root: str):
+def _root_info(root: str, record: ReadRecord | None = None, listed=None):
     """The format of the store at ``root`` (2 or 3) and its root documents.
 
-    Raises for anything that is not a group-rooted Zarr store, before any listing.
+    Raises for anything that is not a group-rooted Zarr store, before any listing. A listing of the root it
+    takes (a v2 store whose ``.zmetadata`` was not found) goes into ``listed`` (a dict, under ``""``), so that the
+    walk does not list the root again.
     """
     if not os.path.isdir(root):
         raise ZarrError(
             f"{root} is not a directory.",
             fix="pass the path of a Zarr store directory on a Volume",
         )
-    reader = _Reader(root)
+    reader = _Reader(root, record=record)
     names = ("zarr.json", ".zgroup", _ZMETADATA, ".zarray")
     seen: dict[str, bytes | None] = {}
 
@@ -1169,10 +1481,12 @@ def _root_info(root: str):
         # the directory shows one, it is read again (a listing is one call; a blind retry
         # would cost every store without consolidated metadata the full backoff)
         try:
-            listed = _ZMETADATA in os.listdir(root)
+            entries = _list_entries(root)
         except OSError:
-            listed = False
-        if listed:
+            entries = None
+        if entries is not None and listed is not None:
+            listed[""] = entries
+        if entries is not None and _ZMETADATA in entries[0]:
             found[_ZMETADATA] = reader._read(_ZMETADATA, _HINTED_ATTEMPTS)
     if found["zarr.json"] is not None:
         doc = _json(found["zarr.json"], "zarr.json")
@@ -1386,8 +1700,29 @@ def _disagreements_v3(metas, root_doc) -> list[str]:
     return out
 
 
+def _held_documents(root: str, fmt: int, found) -> dict[str, bytes]:
+    """The documents of a GeoBrix pyramid (a Zarr v3 root with ``gbx:cube``) as they were before an append to it that
+    has not finished (``_append_guard.pending_documents``), else ``{}``. Only a pyramid's root is asked for a journal,
+    so no other store pays the extra read."""
+    if fmt != 3 or found.get("zarr.json") is None:
+        return {}
+    try:
+        attrs = _json(found["zarr.json"], "zarr.json").get("attributes") or {}
+    except ZarrUnsupported:
+        return {}
+    if not isinstance(attrs, dict) or "gbx:cube" not in attrs:
+        return {}
+    from databricks.labs.gbx.zarr._append_guard import pending_documents
+
+    return pending_documents(root)
+
+
 def read_base_metadata(
-    path: str, *, listing: pa.Table | None = None, tolerant: bool = False
+    path: str,
+    *,
+    listing: pa.Table | None = None,
+    tolerant: bool = False,
+    record: ReadRecord | None = None,
 ) -> tuple[dict[str, bytes], dict[str, ArrayMeta], dict[str, str]]:
     """The metadata documents of the store at ``path``, its arrays, and the ones it cannot decode.
 
@@ -1418,9 +1753,19 @@ def read_base_metadata(
     missing key, a ``node_type`` that is neither group nor array) is listed in
     ``unsupported`` too, instead of failing the whole walk. Registering leaves it off, and
     refuses such a store: a structure that cannot be read at all should not be registered.
+
+    ``record``, when given, receives everything the walk read, as it read it (``ReadRecord``).
     """
     root = _local_root(path)
-    fmt, found = _root_info(root)
+    if record is not None:
+        record.root = root
+    listed: dict = {}
+    fmt, found = _root_info(root, record, listed)
+    if record is not None:
+        record.fmt = fmt
+    held = _held_documents(root, fmt, found)
+    if "zarr.json" in held:
+        found["zarr.json"] = held["zarr.json"]
     named: set[str] = set()
     hinted: set[str] = set()
     inner, problem = None, None
@@ -1431,9 +1776,18 @@ def read_base_metadata(
     if fmt == 2 and found[_ZMETADATA] is not None:
         inner, problem = _consolidated_v2(found[_ZMETADATA])
         hinted = set(inner or ())
-    reader = _Reader(root, named, hinted, complete=fmt == 3 and listing is not None)
+    reader = _Reader(
+        root,
+        named,
+        hinted,
+        complete=fmt == 3 and listing is not None,
+        record=record,
+        held=held,
+    )
+    reader.listed.update(listed)
 
-    with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
+    width = _TASK_WORKERS if _in_task.get() else _WORKERS
+    with ThreadPoolExecutor(max_workers=width) as pool:
         metas, arrays, unsupported = _walk(fmt, reader, pool, tolerant)
     if fmt == 3:
         metas["zarr.json"] = found["zarr.json"]
@@ -1484,19 +1838,8 @@ def _layout_of_unsupported(path: str, metas: dict[str, bytes]) -> _Layout | None
     """The layout of an array GeoBrix cannot decode, if its grid, key encoding and shard
     spec parse. They do not depend on the dtype, so the array is parsed again as bytes.
     """
-    try:
-        if f"{path}/zarr.json" in metas:
-            doc = json.loads(metas[f"{path}/zarr.json"])
-            probe = parse_v3(path, {**doc, "data_type": "uint8", "fill_value": 0})
-        else:
-            zarray = json.loads(metas[f"{path}/.zarray"])
-            zattrs = json.loads(metas.get(f"{path}/.zattrs", b"{}"))
-            probe = parse_v2(
-                path, {**zarray, "dtype": "|u1", "order": "C", "fill_value": 0}, zattrs
-            )
-    except (ZarrUnsupported, KeyError, TypeError, ValueError, IndexError):
-        return None
-    return _layout_of(probe)
+    probe = byte_probe(metas, path)
+    return None if probe is None else _layout_of(probe)
 
 
 def _metadata_rows(metas: dict[str, bytes], array_names, write_id: str) -> pa.Table:

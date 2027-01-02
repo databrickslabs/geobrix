@@ -162,3 +162,56 @@ def test_tile_extent_size_srid_epsg():
             result = _tile_extent_size_srid(src)
 
     assert result[-1] == 4326
+
+
+# ---------------------------------------------------------------------------
+# A near-match CRS (Dutch RD with a null datum shift, EPSG:28992 at PROJ's 70% match) keeps its identity in the
+# benchmark helpers: a footprint CRS, and the cross-level fingerprint, which must not hide a CRS difference.
+# ---------------------------------------------------------------------------
+
+_RD_NULL_SHIFT = (
+    "+proj=sterea +lat_0=52.15616055555555 +lon_0=5.38763888888889 +k=0.9999079 +x_0=155000 +y_0=463000 "
+    "+ellps=bessel +towgs84=0,0,0,0,0,0,0 +units=m +no_defs"
+)
+
+
+def _write_rd_raster(path, crs) -> None:
+    from rasterio.transform import from_origin
+
+    from databricks.labs.gbx.core.crs import resolve_crs
+
+    with open_raster(
+        str(path),
+        "w",
+        driver="GTiff",
+        count=1,
+        height=4,
+        width=4,
+        dtype="float32",
+        crs=resolve_crs(crs),
+        transform=from_origin(155000.0, 463000.0, 10.0, 10.0),
+    ) as dst:
+        dst.write(np.ones((1, 4, 4), dtype="float32"))
+
+
+def test_clip_geom_crs_str_of_a_near_match_is_that_crs(tmp_path):
+    from databricks.labs.gbx.bench.grouped_file import _clip_geom_from_source
+    from databricks.labs.gbx.core.crs import crs_equal
+
+    tif = tmp_path / "rd.tif"
+    _write_rd_raster(tif, _RD_NULL_SHIFT)
+    _, crs_str = _clip_geom_from_source(tif)
+    assert crs_equal(crs_str, _RD_NULL_SHIFT) and not crs_equal(crs_str, "EPSG:28992")
+    exact = tmp_path / "epsg.tif"
+    _write_rd_raster(exact, "EPSG:28992")
+    assert _clip_geom_from_source(exact)[1] == "EPSG:28992"
+
+
+def test_the_raster_fingerprint_tells_a_near_match_from_its_neighbour(tmp_path):
+    from databricks.labs.gbx.bench.value_fp import raster_fp
+
+    near, exact = tmp_path / "near.tif", tmp_path / "exact.tif"
+    _write_rd_raster(near, _RD_NULL_SHIFT)
+    _write_rd_raster(exact, "EPSG:28992")
+    assert raster_fp(near.read_bytes()) != raster_fp(exact.read_bytes())
+    assert raster_fp(exact.read_bytes()) == raster_fp(exact.read_bytes())

@@ -38,6 +38,7 @@ JAR=""
 SPARK_CONFS=()
 EXTRAS=""
 EXTRA_DEPS=""
+RUN_ENV=()
 WS_DIR=""
 RUN_NAME=""
 DRY_RUN=false
@@ -71,7 +72,11 @@ ${BOLD}OPTIONS:${NC}
     --spark-conf K=V     With --new-cluster: a Spark config set on the cluster before its first session (repeatable),
                          for example spark.sql.session.timeZone=America/New_York.
     --extras CSV         With --serverless: geobrix extras to install (the runner's default is stac,vizx), for example zarr,vizx.
-    --extra-deps CSV     With --serverless: more pip requirements, added after pytest (which is always installed).
+    --extra-deps CSV     More pip requirements. Serverless: added after pytest (which is always installed). A classic
+                         cluster (--new-cluster, --cluster-id): a first %pip cell installs them on every node.
+    --env K=V            Set an environment variable in the notebook before pytest starts (repeatable), for example
+                         GBX_ZARR_E2E_KEEP=<schema> to keep a suite's tables. The value is written as text into the
+                         notebook that is uploaded to the workspace: never pass a secret this way.
     --ws-dir WSPATH      Workspace folder of the generated notebook (one per run when runs overlap).
     --run-name LABEL     Label added to the job run's name (gbx-nb:gbx_dbr_docs_tests [LABEL]), to tell runs apart.
     --profile NAME       Databricks CLI profile for a Databricks run (required with it; never chosen for you)
@@ -178,6 +183,14 @@ while [[ $# -gt 0 ]]; do
             EXTRA_DEPS="$2"
             shift 2
             ;;
+        --env)
+            if [[ "${2:-}" != ?*=* ]]; then
+                echo -e "${RED}❌ --env needs K=V (a name, '=', then the value); got '${2:-}'. Fix: pass --env NAME=value${NC}"
+                exit 1
+            fi
+            RUN_ENV+=("$2")
+            shift 2
+            ;;
         --ws-dir)
             WS_DIR="$2"
             shift 2
@@ -223,8 +236,8 @@ if [ "$TARGETS" -gt 1 ]; then
     echo -e "${RED}❌ Pass one of --cluster-id, --new-cluster, --serverless${NC}"
     exit 1
 fi
-if { [ -n "$EXTRAS" ] || [ -n "$EXTRA_DEPS" ]; } && [ "$SERVERLESS" != true ]; then
-    echo -e "${RED}❌ --extras and --extra-deps go with --serverless (a classic cluster installs from the notebook's %pip cells)${NC}"
+if [ -n "$EXTRAS" ] && [ "$SERVERLESS" != true ]; then
+    echo -e "${RED}❌ --extras goes with --serverless (on a classic cluster pass the extra's requirements with --extra-deps: a first %pip cell installs them)${NC}"
     exit 1
 fi
 if [ -n "$JAR" ] && [ -z "$NEW_CLUSTER" ]; then
@@ -246,6 +259,8 @@ if [ "$TARGETS" -eq 1 ]; then
     fi
     GEN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gbx-dbr-tests.XXXXXX")"
     NOTEBOOK="$GEN_DIR/gbx_dbr_docs_tests.ipynb"
+    GBX_RUN_ENV="$(printf '%s\n' ${RUN_ENV[@]+"${RUN_ENV[@]}"})" \
+    GBX_CLASSIC_DEPS="$([ "$SERVERLESS" = true ] || echo "$EXTRA_DEPS")" \
     python3 - "$PROJECT_ROOT/docs/tests-dbr" "$NOTEBOOK" "$TEST_PATH" "$MARKERS" "$VERBOSE" "$RUN_NAME" "$TIMEOUT_MIN" <<'PY'
 import base64, io, json, sys, zipfile
 from pathlib import Path
@@ -259,11 +274,15 @@ with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc":
             zf.write(p, "tests-dbr/" + p.relative_to(root).as_posix())
     # a Databricks test that loads its doc-test twin reads it at tests/python/... beside tests-dbr (parents[3] of the test file)
-    twin = root.parent / "tests" / "python" / "api" / "native_spatial_types_examples.py"
-    if twin.is_file():
-        zf.write(twin, "tests/python/api/native_spatial_types_examples.py")
+    twins = [
+        t
+        for t in ("native_spatial_types_examples.py", "zarr_cube_sql_examples.py")
+        if (root.parent / "tests" / "python" / "api" / t).is_file()
+    ]
+    for t in twins:
+        zf.write(root.parent / "tests" / "python" / "api" / t, "tests/python/api/" + t)
     packed = zf.namelist()
-print(f"PACKED: {len(packed)} files" + ("; twin: tests/python/api/native_spatial_types_examples.py" if twin.is_file() else ""))
+print(f"PACKED: {len(packed)} files" + "".join(f"; twin: tests/python/api/{t}" for t in twins))
 blob = base64.b64encode(buf.getvalue()).decode()
 # --path takes one path, or several separated by commas
 args = ["python/" + p for p in test_path.split(",") if p] if test_path else ["python/"]
@@ -272,6 +291,26 @@ if markers:
 if verbose == "true":
     args.append("-vv")
 args.append("--tb=short")
+import os, shlex
+env_pairs = [kv for kv in os.environ.get("GBX_RUN_ENV", "").splitlines() if "=" in kv]
+import re
+
+
+def split_deps(csv):
+    """Split on commas outside brackets: a specifier keeps its commas (a>=1,<2,b is two requirements)
+    and so does an extras list (pkg[a,b] is one)."""
+    out, depth, cur = [], 0, ""
+    for i, ch in enumerate(csv):
+        depth += (ch == "[") - (ch == "]" and depth > 0)
+        if ch == "," and depth == 0 and re.match(r"\s*(?:[A-Za-z]|--)", csv[i + 1 :]):
+            out.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    return [d.strip() for d in out + [cur] if d.strip()]
+
+
+classic_deps = split_deps(os.environ.get("GBX_CLASSIC_DEPS", ""))
 src = [
     f"# What: run the Databricks doc tests ({', '.join(args)}{' -m ' + markers if markers else ''}) on this compute. Run: {run_name or 'unnamed'}.\n",
     "# Expected: pytest exits 0; every test passes or skips with its reason (a missing product function skips only off-cluster).\n",
@@ -281,6 +320,7 @@ src = [
     f"BLOB = {blob!r}\n",
     "ROOT = '/tmp/gbx_dbr_tests'\n",
     "zipfile.ZipFile(io.BytesIO(base64.b64decode(BLOB))).extractall(ROOT)\n",
+    *[f"os.environ[{k!r}] = {v!r}\n" for k, _, v in (kv.partition("=") for kv in env_pairs)],
     "import subprocess\n",
     "try:\n",
     "    import pytest  # noqa: F401\n",
@@ -295,8 +335,13 @@ src = [
     f"rc = pytest.main({args!r})\n",
     "assert rc == 0, f'pytest exited {int(rc)}'\n",
 ]
+cells = [{"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": src}]
+if classic_deps:  # a classic cluster keeps %pip cells: they install on every node, which a data source's tasks need
+    pip = {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [],
+           "source": ["%pip install -q " + " ".join(shlex.quote(d) for d in classic_deps) + "\n"]}
+    cells.insert(0, pip)
 nb = {
-    "cells": [{"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [], "source": src}],
+    "cells": cells,
     "metadata": {"language_info": {"name": "python"}},
     "nbformat": 4,
     "nbformat_minor": 5,

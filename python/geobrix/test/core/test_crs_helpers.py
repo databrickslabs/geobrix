@@ -301,3 +301,25 @@ def test_get_operation_transformer_takes_one_operation_both_ways():
     assert -0.2 < lon < -0.05 and 51.4 < lat < 51.6
     e, n = t.transform(lon, lat, direction="INVERSE")
     assert abs(e - 530000.0) < 1e-3 and abs(n - 180000.0) < 1e-3
+
+
+def test_importing_the_crs_module_loads_no_rasterio_until_a_crs_is_built():
+    """``core.crs`` is imported by readers that may build no rasterio CRS (a zarr_gbx blocks read task): rasterio
+    and its GDAL load at the first CRS this module builds, with PROJ's data made findable first.
+    """
+    import subprocess
+    import sys
+
+    code = (
+        "import sys\n"
+        "from databricks.labs.gbx.core import crs\n"
+        "assert 'rasterio' not in sys.modules\n"
+        "c = crs.resolve_crs(4326)\n"
+        "assert 'rasterio' in sys.modules and isinstance(c, crs.CRS)\n"
+        "from rasterio.crs import CRS\n"
+        "assert crs.CRS is CRS and crs.crs_to_canonical(c) == 'EPSG:4326'\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr

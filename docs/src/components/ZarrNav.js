@@ -22,6 +22,13 @@ const ROWS = [
     ],
   },
   {
+    label: 'Cubes',
+    items: [
+      ['pyramids', 'Pyramids and GeoZarr', '/docs/api/zarr-pyramids'],
+      ['sampling', 'Sampling at assets', '/docs/api/zarr-sampling'],
+    ],
+  },
+  {
     label: 'How-to',
     items: [
       ['reader', 'Reader', '/docs/readers/zarr'],
@@ -33,6 +40,7 @@ const ROWS = [
     items: [
       ['notebook', 'Weather features notebook', '/docs/notebooks/zarr-weather-features'],
       ['sizeladder', 'Zarr at scale notebook', '/docs/notebooks/zarr-size-ladder'],
+      ['cubenotebooks', 'Data cubes notebooks', '/docs/notebooks/data-cubes'],
     ],
   },
 ];

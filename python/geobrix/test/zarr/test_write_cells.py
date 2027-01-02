@@ -1455,3 +1455,22 @@ def test_a_merged_block_is_the_unit_array_itself_not_a_copy_of_it():
         v = b.column("variable")[0].as_py()
         assert b.column("data").buffers()[2].address == addr[v]
         assert tuple(b.column("shape")[0].as_py()) == m.shape
+
+
+def test_attrs_give_a_cells_create_its_attributes(
+    spark_delta, drop, tmp_path, no_hooks
+):
+    """attrs on a create from a table of cells: a variable and a dim_cols coordinate."""
+    ds = _dataset(hours=24)
+    table, root, _ = _create(
+        spark_delta, drop, tmp_path, _cells(spark_delta, ds), label="attrs", dim_cols=DIM_COLS,
+        attrs={"t2m": {"long_name": "2 m temperature"}, "latitude": {"axis": "Y"}},
+    )  # fmt: skip
+    from databricks.labs.gbx.zarr._read import gbx_zarr_read
+
+    got = {r["variable"]: r["attrs"] for r in gbx_zarr_read(spark_delta, table, variables=["t2m", "latitude"])
+           .select("variable", "attrs").dropDuplicates(["variable"]).collect()}  # fmt: skip
+    import json
+
+    assert json.loads(got["t2m"])["long_name"] == "2 m temperature"
+    assert json.loads(got["latitude"])["axis"] == "Y"

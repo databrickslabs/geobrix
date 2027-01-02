@@ -1,7 +1,7 @@
 ---
 title: Breaking changes in 0.6.2
 sidebar_label: Breaking
-description: The vector tile time properties that 0.6.2 writes as numbers, with what to do for a client that filtered on the old text.
+description: What breaks in 0.6.2 and what to do. Vector tile time properties are numbers, a Zarr forecast lead is an interval, a multiscale Zarr store reads its finest level by default, and a CRS that only resembles an EPSG code is given as WKT.
 ---
 
 # Breaking changes in 0.6.2
@@ -17,3 +17,32 @@ Each entry says what is different in 0.6.2 and what to do. [New in 0.6.2](./new.
   - To migrate, change a filter on the text to a filter on a number of epoch milliseconds. Convert the number in the client when you show a date.
   - Tiles you wrote before 0.6.2 keep their text. Write them again to get numbers, or keep the old filter for those archives.
   - `gbx_st_asmvt_array` and the Unity Catalog pyramid take JSON text and write a time as the JSON holds it. To get epoch milliseconds there, pass `unix_millis(t)` for that field.
+
+## Zarr cubes {#zarr-cubes}
+
+### A forecast lead is an interval {#forecast-lead}
+
+- **A CF `forecast_period` coordinate reads as `INTERVAL DAY TO SECOND`, not as its stored number.**
+  - Before, the `lead` column held the stored number. A filter such as `lead = 24` no longer matches.
+  - To migrate, compare the column with an interval, such as `lead = INTERVAL '24' HOUR`.
+  - `sel` takes an ISO 8601 duration such as `"PT24H"`, or a `datetime.timedelta`.
+  - A duration coordinate with neither `standard_name: forecast_period` nor a `timedelta64` type reads as before.
+
+### A multiscale store reads its finest level {#multiscale-default}
+
+- **A store with GeoZarr multiscales reads its finest level by default.**
+  - Before, a default read returned each level's arrays as separate variables, and a default sample was refused.
+  - To read another level, pass `level=`. To keep the old shape of a read, name the arrays by path.
+  - A reader that expected one variable for each level finds the finest level's variables only.
+
+## CRS names {#crs-strings}
+
+### A CRS that only resembles an EPSG code is given as WKT {#crs-strings-wkt}
+
+- **A tile `crs`, `rst_crs`, `rst_setcrs` and the CRS of a raster or file written name an EPSG code only where that code is the same CRS.**
+  - Before, a CRS close to a registry CRS got the code of the CRS it resembles. Dutch RD with a null datum shift got `EPSG:28992`, which places points about 180 m away.
+  - Now such a CRS is given as WKT, so a query that compares the value with `'EPSG:28992'` no longer matches it.
+  - To migrate, compare the CRS by meaning, not by text. For example, parse both with `pyproj.CRS.from_user_input` and compare the results.
+  - A CRS that is a code under another spelling keeps the code.
+  - Files and tables you wrote before 0.6.2 keep the code they hold.
+

@@ -296,9 +296,9 @@ def _build_raster_tile_df(spark, raster_path: str):
     with open_data(raster_path) as ds:
         w, h = ds.width, ds.height
         crs = ds.crs
-        from databricks.labs.gbx.core.crs import crs_to_canonical
+        from databricks.labs.gbx.core.crs import crs_to_exact_canonical
 
-        crs_str = crs_to_canonical(crs) if crs else None
+        crs_str = crs_to_exact_canonical(crs) if crs else None
 
     # Build a 1-row virtual tile struct pointing at the raster
     window_struct_type = StructType(

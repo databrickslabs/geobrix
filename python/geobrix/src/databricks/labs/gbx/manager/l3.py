@@ -17,8 +17,10 @@ _TYPES = {
 
 def _return_type(name: str):
     """A manifest `returns` value -> what `spark.udf.register` takes: the pyspark type of a word in `_TYPES` or
-    `bng_chips` (imported here, so the manifest stays pyspark-free), else the value as it is, a DDL type string
-    such as ``array<bigint>``."""
+    `bng_chips` (imported here, so the manifest stays pyspark-free), else of a DDL type string such as ``array<bigint>``,
+    built here (``_native_out.parse_type``). A UDF registered with the string has it parsed by the server on Spark
+    Connect: two requests per function at every registration (measured on Serverless).
+    """
     from pyspark.sql import types as T
 
     if (
@@ -29,7 +31,7 @@ def _return_type(name: str):
         return T.ArrayType(BNG_CHIP_SCHEMA)
     if name in _TYPES:
         return getattr(T, _TYPES[name])()
-    return name
+    return _native_out.parse_type(name)
 
 
 def l3_variant(fn) -> Tuple[str, Optional[str]]:

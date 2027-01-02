@@ -39,16 +39,21 @@ def test_sample_package_all():
     assert hasattr(sample, "run_essential_bundle")
     assert hasattr(sample, "run_complete_bundle")
     assert set(sample.__all__) == {
+        "AisDownloader",
         "ArcGisFeatureDownloader",
         "ArcoEra5Downloader",
         "CsbDownloader",
         "DemDownloader",
+        "EiaPipelinesDownloader",
         "EmitDownloader",
         "FetchFailed",
         "FirePerimeterDownloader",
+        "GefsDownloader",
         "GraceDaDownloader",
         "GridmetDownloader",
+        "HRRR_CRS",
         "HlsDownloader",
+        "HrrrZarrDownloader",
         "NaipDownloader",
         "NasaNexDownloader",
         "NclimgridDownloader",

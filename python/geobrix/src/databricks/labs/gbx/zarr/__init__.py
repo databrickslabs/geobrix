@@ -30,6 +30,14 @@ _EXPORTS = {
     "gbx_zarr_register": ("databricks.labs.gbx.zarr.functions", "gbx_zarr_register"),
     "gbx_zarr_read": ("databricks.labs.gbx.zarr.functions", "gbx_zarr_read"),
     "gbx_zarr_sample": ("databricks.labs.gbx.zarr.functions", "gbx_zarr_sample"),
+    "gbx_zarr_zonal_stats": (
+        "databricks.labs.gbx.zarr.functions",
+        "gbx_zarr_zonal_stats",
+    ),
+    "gbx_zarr_sample_lines": (
+        "databricks.labs.gbx.zarr.functions",
+        "gbx_zarr_sample_lines",
+    ),
     "gbx_zarr_sync": ("databricks.labs.gbx.zarr.functions", "gbx_zarr_sync"),
     "gbx_zarr_write": ("databricks.labs.gbx.zarr.functions", "gbx_zarr_write"),
     "gbx_zarr_optimize": ("databricks.labs.gbx.zarr.functions", "gbx_zarr_optimize"),
@@ -39,7 +47,13 @@ _EXPORTS = {
     "gbx_zarr_history": ("databricks.labs.gbx.zarr.functions", "gbx_zarr_history"),
     "gbx_zarr_restore": ("databricks.labs.gbx.zarr.functions", "gbx_zarr_restore"),
     "gbx_zarr_export": ("databricks.labs.gbx.zarr.functions", "gbx_zarr_export"),
+    "gbx_zarr_pyramid": ("databricks.labs.gbx.zarr.functions", "gbx_zarr_pyramid"),
     "BLOCKS_SCHEMA": ("databricks.labs.gbx.zarr.functions", "BLOCKS_SCHEMA"),
+    "CURRENT_BUILD_SQL": ("databricks.labs.gbx.zarr._catalog", "CURRENT_BUILD_SQL"),
+    "CURRENT_BUILD_PORTABLE_SQL": (
+        "databricks.labs.gbx.zarr._catalog",
+        "CURRENT_BUILD_PORTABLE_SQL",
+    ),
     "block_to_numpy": ("databricks.labs.gbx.zarr.functions", "block_to_numpy"),
     "block_to_xarray": ("databricks.labs.gbx.zarr.functions", "block_to_xarray"),
 }

@@ -6,9 +6,9 @@ GeoBrix 0.6.x. This skill has no SQL function of its own. The sections below lis
 
 ## Zarr data cubes: read, write, version and maintain Zarr stores
 
-Read and write Zarr arrays as tables, register stores in Unity Catalog and write them transactionally. Covers versions, time travel, tags, retention, optimize and performance limits.
+Read and write Zarr arrays as tables, register stores in Unity Catalog and write them transactionally. Covers versions, time travel, tags, retention, optimize and performance limits. Build GeoZarr web map pyramids with gbx_zarr_pyramid and list them in a catalog table. Sample a cube at points, tracks, lines and zones with gbx_zarr_sample, gbx_zarr_sample_lines and gbx_zarr_zonal_stats.
 
-Read more: [Zarr Reader](https://databrickslabs.github.io/geobrix/docs/readers/zarr), [Zarr Writer](https://databrickslabs.github.io/geobrix/docs/writers/zarr), [Zarr Function Reference](https://databrickslabs.github.io/geobrix/docs/api/zarr-functions), [Zarr Stores: Concepts and Store Kinds](https://databrickslabs.github.io/geobrix/docs/api/zarr-stores).
+Read more: [Zarr Reader](https://databrickslabs.github.io/geobrix/docs/readers/zarr), [Data Cubes](https://databrickslabs.github.io/geobrix/docs/data-cubes), [Zarr Writer](https://databrickslabs.github.io/geobrix/docs/writers/zarr), [Zarr Function Reference](https://databrickslabs.github.io/geobrix/docs/api/zarr-functions).
 
 This guide has no SQL function.
 

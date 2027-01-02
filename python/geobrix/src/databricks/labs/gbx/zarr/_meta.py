@@ -6,7 +6,12 @@ shard shape when the array is sharded, dimension names, attributes and the chunk
 encoding. ``ArrayMeta.doc`` keeps the raw document (``zarr.json`` for v3; ``.zarray`` and
 ``.zattrs`` for v2), and that is what ``doc_bytes`` writes back.
 
-CF decoding (scale/offset, missing values, time units) is delegated to xarray.
+CF decoding is numpy-only where it can be: integer times in a plain ``<unit> since <ISO date>``
+form decode with numpy (``_decode_integer_times``), and an array with no mask, scale, offset or
+reinterpretation to apply is returned as stored (``cf_decode``), so a fresh task that reads only
+those does not import xarray and pandas. Everything else (scale/offset, missing values, other
+time units and calendars) is delegated to xarray, and a differential test pins the two paths
+to the same result.
 """
 
 from __future__ import annotations
@@ -16,6 +21,7 @@ import copy
 import dataclasses
 import json
 import math
+import re
 import struct
 import warnings
 from dataclasses import dataclass
@@ -262,6 +268,26 @@ def parse_v2(name: str, zarray: dict, zattrs: dict) -> ArrayMeta:
         key_encoding=encoding_for(2, zarray),
         doc={".zarray": zarray, ".zattrs": zattrs},
     )
+
+
+def byte_probe(metas: dict, path: str) -> ArrayMeta | None:
+    """The array at ``path`` parsed as bytes, whatever its dtype, or ``None`` when its grid, key encoding
+    or shard spec do not parse.
+
+    The grid, the key encoding and the shard spec do not depend on the dtype, so an array GeoBrix cannot
+    decode (text, say) has its layout, and a ``ManifestStore`` can route its chunk rows.
+    """
+    try:
+        if f"{path}/zarr.json" in metas:
+            doc = json.loads(metas[f"{path}/zarr.json"])
+            return parse_v3(path, {**doc, "data_type": "uint8", "fill_value": 0})
+        zarray = json.loads(metas[f"{path}/.zarray"])
+        zattrs = json.loads(metas.get(f"{path}/.zattrs", b"{}"))
+        return parse_v2(
+            path, {**zarray, "dtype": "|u1", "order": "C", "fill_value": 0}, zattrs
+        )
+    except (ZarrUnsupported, KeyError, TypeError, ValueError, IndexError):
+        return None
 
 
 def with_shape(meta: ArrayMeta, shape: tuple[int, ...]) -> ArrayMeta:
@@ -604,6 +630,78 @@ def _require_scalar_fill(meta: ArrayMeta, fill) -> None:
         )
 
 
+# Attributes whose presence sends an array through xarray's CF decoding: a mask, a scale, an offset,
+# an integer reinterpretation, a boolean reading. With none of them (and no fill that masks) there
+# is nothing for xarray to do.
+_CF_DECODING_ATTRS = (
+    "missing_value",
+    "scale_factor",
+    "add_offset",
+    "_Unsigned",
+    "dtype",
+)
+
+
+def _cf_has_nothing_to_decode(values: np.ndarray, attrs: dict) -> bool:
+    """True when xarray's CF decoding would return ``values`` unchanged: a number array with no
+    ``missing_value``, scale, offset, ``_Unsigned`` or ``dtype`` attribute, and either no ``_FillValue``
+    or, for floats, a NaN one (a NaN stays NaN). Anything else is xarray's to decode."""
+    if values.dtype.kind not in "iuf" or any(k in attrs for k in _CF_DECODING_ATTRS):
+        return False
+    if "_FillValue" not in attrs:
+        return True
+    fill = attrs["_FillValue"]
+    return values.dtype.kind == "f" and isinstance(fill, float) and math.isnan(fill)
+
+
+def _cf_mask_only(values: np.ndarray, attrs: dict) -> np.ndarray | None:
+    """xarray's CF decoding of a float array whose only CF attribute is a number ``_FillValue`` (a Zarr v2
+    store's ``fill_value`` of 0, say): the cells equal to it become NaN, in the array's own float type. The
+    cells are compared with the fill in float64, as xarray compares them, so a float32 cell of -999.9 (which is
+    -999.900024) is not the fill -999.9 and stays. ``None`` for anything else, which xarray decodes.
+    ``test_cf_decode_equals_xarrays_for_every_attribute_set`` compares the two, fills a float32 cannot hold
+    included.
+    """
+    if values.dtype.kind != "f" or any(k in attrs for k in _CF_DECODING_ATTRS):
+        return None
+    fill = attrs.get("_FillValue")
+    if isinstance(fill, bool) or not isinstance(fill, (int, float)) or math.isnan(fill):
+        return None
+    return np.where(values == np.float64(fill), values.dtype.type(np.nan), values)
+
+
+def fill_decodes_missing(meta: ArrayMeta, use_zarr_fill_value_as_mask=None) -> bool:
+    """True when a cell holding the array's ``fill_value`` decodes to a missing cell (NaN) by CF masking alone:
+    a number array whose only CF decoding is a ``_FillValue`` equal to that ``fill_value``. xarray's mask coder
+    makes such a cell NaN (an integer array becomes floats), so a caller that only needs that one cell (a block's
+    fill) need not import xarray and pandas, which cost a fresh Serverless task 1.0 to 1.7 s and about 90 MB.
+    The cell is compared with the fill in float64, as xarray compares it. Anything else is xarray's to decode
+    (``cf_decode``); ``test_a_fill_that_decodes_missing_is_what_xarray_decodes`` compares the two.
+    """
+    fill = meta.fill_value
+    if np.dtype(meta.dtype).kind not in "iuf" or isinstance(fill, bool):
+        return False
+    if not isinstance(fill, (int, float)) or (
+        isinstance(fill, float) and math.isnan(fill)
+    ):
+        return False
+    attrs = _cf_attrs(meta, use_zarr_fill_value_as_mask)
+    if any(k in attrs for k in _CF_DECODING_ATTRS):
+        return False
+    masked = attrs.get("_FillValue")
+    if isinstance(masked, bool) or not isinstance(masked, (int, float)):
+        return False
+    try:
+        stored = np.full((), fill, dtype=np.dtype(meta.dtype))
+    except (
+        OverflowError,
+        ValueError,
+    ):  # a fill the type cannot hold: the caller's own probe says so
+        return False
+    # in float64, as xarray compares: the stored float32(-999.9) is not the fill -999.9 (``_cf_mask_only``)
+    return bool(stored == np.float64(masked))
+
+
 def cf_decode(
     values: np.ndarray, meta: ArrayMeta, *, use_zarr_fill_value_as_mask=None
 ) -> np.ndarray:
@@ -612,7 +710,29 @@ def cf_decode(
     Times are not decoded here; see ``decode_coord``. ``values`` may be any block of the array.
     ``use_zarr_fill_value_as_mask`` is xarray's option of that name: ``None`` masks on the
     array ``fill_value`` for Zarr v2 only (see ``_cf_attrs``).
+
+    An array with nothing to decode (since 0.6.2: the latitude of a plain ERA5 store) is returned as it is,
+    without importing xarray and pandas, which cost a fresh Serverless task 1.0 to 1.7 s. It is
+    the same object that comes in (xarray returned its input too when it had nothing to do), so a
+    caller must not write into the result. A float array whose only CF attribute is a number ``_FillValue``
+    is masked with numpy, as xarray masks it (``_cf_mask_only``).
     """
+    stored = _native_values(values)
+    attrs = _cf_attrs(meta, use_zarr_fill_value_as_mask)
+    if _cf_has_nothing_to_decode(stored, attrs):
+        return stored
+    masked = _cf_mask_only(stored, attrs)
+    if masked is not None:
+        return masked
+    return _cf_decode_xarray(
+        stored, meta, use_zarr_fill_value_as_mask=use_zarr_fill_value_as_mask
+    )
+
+
+def _cf_decode_xarray(
+    values: np.ndarray, meta: ArrayMeta, *, use_zarr_fill_value_as_mask=None
+) -> np.ndarray:
+    """``cf_decode`` by xarray's own CF coders."""
     from xarray import Variable
     from xarray.conventions import decode_cf_variable
 
@@ -707,7 +827,12 @@ def cf_reinterpret(
 
 
 def _mask_of(values: np.ndarray, attrs: dict) -> np.ndarray | None:
-    """Cells of ``values`` that equal a fill value in ``attrs``; ``None`` for no mask."""
+    """Cells of ``values`` that equal a fill value in ``attrs``; ``None`` for no mask.
+
+    A floating-point array is compared with each fill in float64, as xarray compares, so a fill
+    the array's type cannot hold (-999.9 in a float32 array) masks nothing. An integer array is
+    compared exactly. The parity test checks the cells against xarray's, those fills included.
+    """
     if values.dtype.kind == "b":
         return None
     fills = []
@@ -723,8 +848,12 @@ def _mask_of(values: np.ndarray, attrs: dict) -> np.ndarray | None:
             continue
         if isinstance(fill, float) and math.isnan(fill):
             hit = np.isnan(values) if values.dtype.kind in "fc" else None
+        elif values.dtype.kind in "fc":
+            # in float64, as xarray compares (its fills are NumPy scalars, from np.ravel): a cell of
+            # float32(-999.9) is not the fill -999.9. A Python number would compare at float32 under NumPy 2.
+            hit = values == np.float64(fill)
         else:
-            hit = values == fill
+            hit = values == fill  # integers: exact at any size
         if hit is not None:
             mask = hit if mask is None else mask | hit
     return mask
@@ -943,10 +1072,218 @@ def is_time_coord(meta: ArrayMeta) -> bool:
     return isinstance(units, str) and " since " in units
 
 
+_DURATION_UNITS = {
+    "days": 86_400_000_000,
+    "hours": 3_600_000_000,
+    "minutes": 60_000_000,
+    "seconds": 1_000_000,
+}
+
+
+def _duration_unit(meta: ArrayMeta) -> int | None:
+    """Microseconds in the array's CF duration unit (days, hours, minutes or seconds, as written or singular), else ``None``."""
+    units = meta.attrs.get("units")
+    if not isinstance(units, str) or " since " in units:
+        return None
+    unit = units.strip().lower()
+    return _DURATION_UNITS.get(unit if unit.endswith("s") else unit + "s")
+
+
+def is_duration_coord(meta: ArrayMeta) -> bool:
+    """A CF duration: a time unit with no ``since``, and ``standard_name`` ``forecast_period`` or xarray's timedelta marker.
+
+    The unit alone is not enough: ``hours`` on a plain integer array is a count of hours, and stays a number.
+    """
+    if _duration_unit(meta) is None:
+        return False
+    return meta.attrs.get("standard_name") == "forecast_period" or str(
+        meta.attrs.get("dtype", "")
+    ).startswith("timedelta64")
+
+
+def _decode_duration(
+    values: np.ndarray, meta: ArrayMeta, use_zarr_fill_value_as_mask
+) -> np.ndarray:
+    """``timedelta64[ns]`` of a CF duration coordinate; a missing value is ``NaT``."""
+    stored = np.asarray(values)
+    values, attrs = cf_reinterpret(
+        stored, meta, use_zarr_fill_value_as_mask=use_zarr_fill_value_as_mask
+    )
+    mask = None
+    if "scale_factor" in attrs or "add_offset" in attrs:
+        values = cf_decode(
+            stored, meta, use_zarr_fill_value_as_mask=use_zarr_fill_value_as_mask
+        )
+        mask = np.isnan(values) if values.dtype.kind == "f" else None
+    else:
+        mask = _mask_of(values, attrs)
+    if values.dtype.kind == "f":
+        nan = np.isnan(values)
+        mask = nan if mask is None else mask | nan
+    if mask is not None and mask.any():
+        values = np.where(mask, np.zeros((), dtype=values.dtype), values)
+    factor = _duration_unit(meta)
+    # timedelta64[ns] spans about 292 years (9.2e15 microseconds)
+    if values.size and np.abs(values.astype(np.float64) * factor).max() >= 9.2e15:
+        raise ZarrUnsupported(
+            f"durations of coordinate {meta.name!r} ({meta.attrs.get('units')}) fall outside "
+            "the range of timedelta64[ns], about 292 years",
+            fix="pass decode=False to read the raw numbers",
+        )
+    if values.dtype.kind == "f":
+        micros = np.rint(values * factor).astype(np.int64)
+    else:
+        micros = values.astype(np.int64) * factor
+    out = micros.astype("timedelta64[us]").astype("timedelta64[ns]")
+    if mask is not None:
+        out[mask] = np.timedelta64("NaT")
+    return out
+
+
+_V3_TEXT_TYPES = ("string", "str")
+
+
+# Object codecs a text array may name: they decode to str/bytes and run nothing else. Every other object
+# codec is refused before zarr-python opens the array: numcodecs' Pickle (and msgpack2, json2,
+# vlen-array) decode with whatever the store's bytes say, so reading an untrusted store could run code.
+_SAFE_TEXT_CODECS = ("vlen-utf8", "vlen-bytes")
+_UNSAFE_OBJECT_CODECS = ("pickle", "msgpack2", "json2", "vlen-array")
+
+
+def _v3_codec_names(codecs) -> list[str]:
+    """Every codec name of a v3 chain, looking inside ``sharding_indexed``."""
+    names = []
+    for c in codecs if isinstance(codecs, (list, tuple)) else ():
+        if not isinstance(c, dict):
+            continue
+        names.append(str(c.get("name")))
+        if c.get("name") == "sharding_indexed":
+            names += _v3_codec_names((c.get("configuration") or {}).get("codecs"))
+    return names
+
+
+def _text_codecs(metas: dict, path: str) -> list[str] | None:
+    """The codec ids of the text array at ``path`` (``None`` when its documents do not say it is text).
+
+    v3: every codec name of the chain. v2: the ids of ``filters`` then the ``compressor``; for a
+    ``<U`` array that holds no object codec, for ``|O`` the object codec is among the filters.
+    """
+    try:
+        if f"{path}/zarr.json" in metas:
+            doc = json.loads(metas[f"{path}/zarr.json"])
+            if (
+                doc.get("node_type") != "array"
+                or doc.get("data_type") not in _V3_TEXT_TYPES
+            ):
+                return None
+            return _v3_codec_names(doc.get("codecs"))
+        if f"{path}/.zarray" in metas:
+            zarray = json.loads(metas[f"{path}/.zarray"])
+            if np.dtype(zarray["dtype"]).kind not in "OU":
+                return None
+            chain = [*(zarray.get("filters") or ()), zarray.get("compressor")]
+            return [str(c.get("id")) for c in chain if isinstance(c, dict)]
+    except (KeyError, TypeError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def text_codec_refusal(metas: dict, path: str) -> str | None:
+    """Why a text array (by its dtype) is not read, or ``None`` when it is not text or its codec is safe.
+
+    Only ``vlen-utf8`` and ``vlen-bytes`` decode text with no code from the store: an array that names
+    ``pickle``, ``msgpack2``, ``json2``, ``vlen-array`` or any other object codec is refused here, before
+    anything opens it.
+    """
+    codecs = _text_codecs(metas, path)
+    if codecs is None:
+        return None
+    bad = [c for c in codecs if c in _UNSAFE_OBJECT_CODECS]
+    if bad:
+        return (
+            f"its codec {bad[0]!r} can run code from the store; GeoBrix reads text only through "
+            f"{' or '.join(_SAFE_TEXT_CODECS)}"
+        )
+    is_v2 = f"{path}/.zarray" in metas
+    if is_v2 and np.dtype(json.loads(metas[f"{path}/.zarray"])["dtype"]).kind == "U":
+        return None  # fixed-width unicode: no object codec
+    if not any(c in _SAFE_TEXT_CODECS for c in codecs):
+        return "it names no vlen-utf8 or vlen-bytes codec, the only ones GeoBrix reads text through"
+    if is_v2:
+        other = [
+            f["id"]
+            for f in (json.loads(metas[f"{path}/.zarray"]).get("filters") or ())
+            if isinstance(f, dict) and f.get("id") not in _SAFE_TEXT_CODECS
+        ]
+        if other:
+            return f"its filter {other[0]!r} is not one GeoBrix runs on text"
+    return None
+
+
+def is_text_document(metas: dict, path: str) -> bool:
+    """Whether the documents of the array at ``path`` (``metas``, keyed by store key) say its values are
+    text that GeoBrix reads.
+
+    Decided from the documents alone, so it holds for an array GeoBrix cannot decode as numbers: a v3
+    ``string`` data type, or a v2 unicode (``<U``) or object (``|O``) dtype, and in both its codec is
+    one that runs no code from the store (``text_codec_refusal``).
+    """
+    return (
+        _text_codecs(metas, path) is not None
+        and text_codec_refusal(metas, path) is None
+    )
+
+
+def is_text_coord(meta: ArrayMeta) -> bool:
+    """Whether a coordinate's labels are text: a string array, or an integer index with a ``gbx:labels`` list.
+
+    A string array has no ``ArrayMeta`` (GeoBrix cannot decode it as numbers: it is read by
+    ``is_text_document`` and zarr-python); the index is a normal integer array whose
+    ``gbx:labels`` attribute names each of its values.
+    """
+    return np.dtype(meta.dtype).kind in "iu" and isinstance(
+        meta.attrs.get("gbx:labels"), list
+    )
+
+
+def text_labels(values: np.ndarray, meta: ArrayMeta | None = None) -> np.ndarray:
+    """The labels of a text coordinate as an object array of ``str``.
+
+    An integer index with ``gbx:labels`` maps each value to the label at that position; a value
+    outside the list raises ``ZarrUnsupported``. Text values are decoded to ``str``.
+    """
+    values = np.asarray(values)
+    labels = None if meta is None else meta.attrs.get("gbx:labels")
+    if labels is not None and values.dtype.kind in "iu":
+        names = np.asarray([str(x) for x in labels], dtype=object)
+        bad = (values < 0) | (values >= len(names))
+        if bad.any():
+            raise ZarrUnsupported(
+                f"index {int(values[bad].flat[0])} of coordinate "
+                f"{meta.name if meta else ''!r} has no label: gbx:labels lists "
+                f"{len(names)}",
+                fix="correct the gbx:labels attribute, or the index values",
+            )
+        out = np.empty(values.shape, dtype=object)
+        out[...] = names[values]
+        return out
+    out = np.empty(values.shape, dtype=object)
+    flat = out.reshape(-1)
+    for i, x in enumerate(values.reshape(-1).tolist()):
+        if not isinstance(x, (str, bytes)):
+            raise ZarrUnsupported(
+                f"coordinate {meta.name if meta else ''!r} holds {type(x).__name__} values, not text",
+                fix="read the other arrays, or rewrite this one with a string dtype",
+            )
+        flat[i] = x.decode() if isinstance(x, bytes) else x
+    return out
+
+
 def decode_coord(
     values: np.ndarray, meta: ArrayMeta, *, use_zarr_fill_value_as_mask=None
 ) -> np.ndarray:
-    """Decode a coordinate: CF time units become ``datetime64[ns]``, anything else is returned as is.
+    """Decode a coordinate: CF time units become ``datetime64[ns]``, a CF duration (``forecast_period``)
+    ``timedelta64[ns]``, anything else is returned as is.
 
     A missing value (a ``_FillValue`` or ``missing_value``, a NaN, or the array ``fill_value``
     where ``use_zarr_fill_value_as_mask`` applies) decodes to ``NaT``, as in xarray. Integer
@@ -955,6 +1292,10 @@ def decode_coord(
     ones, a unit that is not a CF time unit, a reference date that is not a date, and times
     outside what ``datetime64[ns]`` holds (the years 1678 to 2262).
     """
+    if is_duration_coord(meta):
+        return _decode_duration(values, meta, use_zarr_fill_value_as_mask)
+    if np.asarray(values).dtype.kind == "m":  # stored as time differences already
+        return np.asarray(values).astype("timedelta64[ns]")
     if not is_time_coord(meta):
         return values
     units = meta.attrs["units"]
@@ -964,9 +1305,6 @@ def decode_coord(
             f"calendar {calendar!r} of coordinate {meta.name!r} is not supported",
             fix="pass decode=False to read the raw time numbers",
         )
-    from pandas.errors import OutOfBoundsDatetime, OutOfBoundsTimedelta
-    from xarray.coding.times import decode_cf_datetime
-
     fix = "pass decode=False to read the raw time numbers"
     # The stored integers are reinterpreted first (_Unsigned), as xarray does. Missing times
     # are then found on them and put back as NaT afterwards, so an integer coordinate
@@ -985,6 +1323,12 @@ def decode_coord(
         mask = _mask_of(values, attrs)
         if mask is not None and mask.any():
             values = np.where(mask, np.zeros((), dtype=values.dtype), values)
+    decoded = _decode_integer_times(values, units)
+    if decoded is not None:
+        return _put_back_nat(decoded, mask)
+    from pandas.errors import OutOfBoundsDatetime, OutOfBoundsTimedelta
+    from xarray.coding.times import decode_cf_datetime
+
     try:
         decoded = decode_cf_datetime(values, units, calendar, use_cftime=False)
     except KeyError as e:  # xarray looks the unit up by name
@@ -1008,10 +1352,63 @@ def decode_coord(
             "datetime64[ns], the years 1678 to 2262",
             fix=fix,
         ) from None
-    decoded = np.array(decoded).astype("datetime64[ns]")
+    return _put_back_nat(np.array(decoded).astype("datetime64[ns]"), mask)
+
+
+def _put_back_nat(decoded: np.ndarray, mask) -> np.ndarray:
     if mask is not None:
         decoded[mask] = np.datetime64("NaT")
     return decoded
+
+
+# The CF time units an integer coordinate decodes by with numpy alone, in nanoseconds.
+_TIME_STEP_NS = {
+    "days": 86_400_000_000_000,
+    "hours": 3_600_000_000_000,
+    "minutes": 60_000_000_000,
+    "seconds": 1_000_000_000,
+    "milliseconds": 1_000_000,
+    "microseconds": 1_000,
+    "nanoseconds": 1,
+}
+_PLAIN_TIME_UNITS = re.compile(
+    r"(days|hours|minutes|seconds|milliseconds|microseconds|nanoseconds) since "
+    r"(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?))?"
+)
+_INT64_LIMIT = 2**63
+
+
+def _decode_integer_times(values: np.ndarray, units: str) -> np.ndarray | None:
+    """``values`` as ``datetime64[ns]`` when they are integers and ``units`` is a plain
+    ``<unit> since <date>[ <time>]``, computed exactly in int64 without importing xarray and pandas
+    (since 0.6.2); ``None`` for anything else, and for any time that does not fit ``datetime64[ns]``,
+    which xarray then decodes or refuses as before. A Serverless read task is a new Python process,
+    so those two imports cost it 1.0 to 1.7 s each time.
+    """
+    if values.dtype.kind not in "iu" or values.size == 0:
+        return None
+    plain = _PLAIN_TIME_UNITS.fullmatch(units)
+    if plain is None:
+        return None
+    unit, date, clock = plain.groups()
+    # datetime64[ns] holds 1678 to 2262: xarray decides the edges
+    if not 1679 <= int(date[:4]) <= 2261:
+        return None
+    try:
+        reference = np.datetime64(f"{date}T{clock or '00:00:00'}", "ns")
+    except (ValueError, OverflowError):
+        return None
+    if np.isnat(reference):
+        return None
+    step, origin = _TIME_STEP_NS[unit], int(reference.astype("int64"))
+    low, high = int(values.min()) * step, int(values.max()) * step
+    if not (-_INT64_LIMIT < low <= high < _INT64_LIMIT):
+        return None
+    if not (-_INT64_LIMIT < origin + low and origin + high < _INT64_LIMIT):
+        return None
+    return (
+        (values.astype("int64") * step + origin).astype("int64").view("datetime64[ns]")
+    )
 
 
 def _reference_problem(units: str) -> str | None:
@@ -1032,3 +1429,76 @@ def _reference_problem(units: str) -> str | None:
     except (ValueError, TypeError, OverflowError):
         return reference
     return None
+
+
+# --- dimension roles (since 0.6.2) ---------------------------------------------------
+
+ROLES = (
+    "time",
+    "init",
+    "lead",
+    "member",
+    "scenario",
+    "percentile",
+    "return_period",
+    "level",
+    "dimension",
+)
+_MEMBER_NAMES = {"number", "member", "ensemble", "ensemble_member"}
+
+
+def dimension_roles(dims, coords, roles=None) -> dict:
+    """The role of each of ``dims`` (since 0.6.2): from the CF ``standard_name`` and units of its coordinate
+    (``forecast_reference_time`` is ``init``, ``forecast_period`` or a duration ``lead``, a time unit ``time``,
+    ``realization`` or a name such as ``number`` ``member``), else ``dimension``; ``roles`` (dimension to role)
+    overrides what the attributes say.
+
+    ``coords`` maps a dimension to the ``ArrayMeta`` of its coordinate, or ``None`` when it has none.
+    """
+    dims = tuple(dims)
+    roles = dict(roles or {})
+    unknown = [d for d in roles if d not in dims]
+    if unknown:
+        raise ValueError(
+            f"roles names {unknown!r}, which are not dimensions here ({list(dims)}). "
+            "Fix: name only these dimensions."
+        )
+    bad = {d: r for d, r in roles.items() if r not in ROLES}
+    if bad:
+        d, r = next(iter(bad.items()))
+        raise ValueError(
+            f"role {r!r} of {d!r} is not a role. Fix: use one of {', '.join(ROLES)}."
+        )
+    out = {}
+    for d in dims:
+        meta = coords.get(d)
+        sn = meta.attrs.get("standard_name") if meta is not None else None
+        if d in roles:
+            out[d] = roles[d]
+        elif sn == "forecast_reference_time":
+            out[d] = "init"
+        elif sn == "forecast_period" or (
+            meta is not None
+            and (is_duration_coord(meta) or np.dtype(meta.dtype).kind == "m")
+        ):
+            out[d] = "lead"
+        elif meta is not None and is_time_coord(meta) and len(meta.shape) == 1:
+            out[d] = "time"
+        elif sn == "realization" or d.lower() in _MEMBER_NAMES:
+            out[d] = "member"
+        else:
+            out[d] = "dimension"
+    return out
+
+
+def time_role_dim(roles) -> str | None:
+    """The dimension that is the cube's time axis: the ``init`` one if any, else the ``time`` one, else ``None``."""
+    inits = [d for d, r in roles.items() if r == "init"]
+    times = [d for d, r in roles.items() if r == "time"]
+    pick = inits or times
+    if len(pick) > 1:
+        raise ValueError(
+            f"{pick} could each be the time axis, and no roles= says which. "
+            "Fix: pass roles= so only one has the role 'time' or 'init'."
+        )
+    return pick[0] if pick else None

@@ -5524,7 +5524,8 @@ def rst_separatebands(
     Returns:
         One row per tile, with the columns of a tile. A NULL tile gives no rows. An
         error tile comes out as itself. A tile that cannot be read is one error tile.
-        Each tile records its band number in its metadata.
+        Each tile records its band number in its metadata. Each tile holds its pixels as
+        GTiff bytes in `raster`, with no `path`, also for a virtual input tile.
 
     SQL: ``gbx_rst_separatebands(tile)``
     """

@@ -102,27 +102,38 @@ class Period:
         return (f"P{days}D" if days else "P") + (f"T{clock}" if clock else "")
 
 
-def parse_period(text: Any) -> Period:
-    """An ISO 8601 duration (``PT1S`` ... ``P1Y``, ``P1W``, ``PT0.25S``) as a :class:`Period`."""
-    if isinstance(text, Period):
-        return text
+def _iso_core(text: Any, noun: str, fix: str) -> Tuple[int, int]:
+    """The one reader of ISO 8601 duration text: ``(months, micros)``, years counted as 12 months.
+
+    Both :func:`parse_period` and :func:`parse_duration` read through here, so a text is valid for one only because of
+    what that one then refuses (a zero period, calendar months in a duration), never because the grammar differs.
+    ``noun`` and ``fix`` word the refusal of text that is not a duration at all.
+    """
     s = text.strip() if isinstance(text, str) else ""
     m = _PERIOD.match(s)
     if m is None or s in ("P", "PT") or s.endswith("T"):
-        raise _refuse(
-            f"period {text!r} is not an ISO 8601 duration",
-            "pass one such as PT1H, P1D, P1M or P1Y, with numbers of up to 7 digits",
-        )
+        raise _refuse(f"{noun} {text!r} is not an ISO 8601 duration", fix)
     y, mo, w, d, h, mi, sec, frac = m.groups()
 
     def n(g: Optional[str]) -> int:
         return int(g) if g else 0
 
-    months = n(y) * 12 + n(mo)
     micros = (
         (n(w) * 7 + n(d)) * 86_400 + n(h) * 3_600 + n(mi) * 60 + n(sec)
     ) * 1_000_000
     micros += int(frac.ljust(6, "0")) if frac else 0
+    return n(y) * 12 + n(mo), micros
+
+
+def parse_period(text: Any) -> Period:
+    """An ISO 8601 duration (``PT1S`` ... ``P1Y``, ``P1W``, ``PT0.25S``) as a :class:`Period`."""
+    if isinstance(text, Period):
+        return text
+    months, micros = _iso_core(
+        text,
+        "period",
+        "pass one such as PT1H, P1D, P1M or P1Y, with numbers of up to 7 digits",
+    )
     if months and micros:
         raise _refuse(
             f"period {text!r} mixes calendar months with days or time",
@@ -133,6 +144,51 @@ def parse_period(text: Any) -> Period:
             f"period {text!r} is zero", "pass a period above zero, for example PT1H"
         )
     return Period(months, micros)
+
+
+def parse_duration(value: Any) -> int:
+    """An exact duration in microseconds, for a lead (forecast hour) axis.
+
+    ISO 8601 text (``PT0S``, ``PT6H``, ``P1D``), a ``datetime.timedelta`` or a :class:`Period` without months. Zero is
+    allowed (the f000 lead); calendar years and months are not, as they have no fixed length. The text grammar is
+    :func:`parse_period`'s.
+    """
+    if isinstance(value, dt.timedelta):
+        us = (value.days * 86_400 + value.seconds) * 1_000_000 + value.microseconds
+        if us < 0:
+            raise _refuse(
+                f"duration {value!r} is negative", "pass a duration of zero or more"
+            )
+        return us
+    if isinstance(value, Period):
+        if value.months:
+            raise _refuse(
+                f"duration {value.iso()} is in calendar months",
+                "pass days or hours, such as P30D or PT720H",
+            )
+        return value.micros
+    months, micros = _iso_core(
+        value,
+        "duration",
+        "pass one such as PT0S, PT6H or P1D, or a datetime.timedelta",
+    )
+    if months:
+        raise _refuse(
+            f"duration {value!r} is in calendar years or months",
+            "pass days or hours, such as P30D or PT720H",
+        )
+    return micros
+
+
+def duration_iso(micros: int) -> str:
+    """ISO 8601 text of a duration in microseconds: ``PT0S`` for zero (``Period.iso`` has no zero), else ``Period``'s form."""
+    us = int(micros)
+    if us < 0:
+        raise _refuse(
+            f"duration of {us} microseconds is negative",
+            "pass a duration of zero or more",
+        )
+    return "PT0S" if us == 0 else Period(micros=us).iso()
 
 
 def _unit_of(period: Any) -> str:

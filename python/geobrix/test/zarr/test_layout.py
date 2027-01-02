@@ -2,6 +2,7 @@
 
 import math
 
+import numpy as np
 import pytest
 
 from databricks.labs.gbx.zarr._layout import (
@@ -130,3 +131,47 @@ def test_rr1_m5_a_shard_holds_at_most_4096_inner_chunks():
     with pytest.raises(ValueError, match="4100 inner chunks") as e:
         _write._new_meta(spec, shards={"time": 12 * 1025}, **kw)
     assert "Fix:" in str(e.value) and "4096" in str(e.value)
+
+
+@pytest.mark.parametrize(
+    "dtype, nbytes",
+    [("float32", 256 << 10), ("float64", 512 << 10), ("uint8", 64 << 10)],
+)
+def test_web_is_one_256_tile_for_every_dtype(dtype, nbytes):
+    chunks, shards = chunk_layout((1000, 1000), ("y", "x"), dtype, "web")
+    assert chunks == (256, 256) and 256 * 256 * np.dtype(dtype).itemsize == nbytes
+    assert all(s % c == 0 for s, c in zip(shards, chunks))
+
+
+@pytest.mark.parametrize(
+    "shape, dims, want",
+    [
+        ((100, 300), ("y", "x"), (100, 256)),  # clipped to the length
+        ((744, 721, 1440), ("time", "latitude", "longitude"), (1, 256, 256)),
+        (
+            (2, 31, 21, 361, 720),
+            ("init", "member", "lead", "latitude", "longitude"),
+            (1, 1, 1, 256, 256),
+        ),
+    ],
+)
+def test_web_leading_dimensions_are_one_step(shape, dims, want):
+    assert chunk_layout(shape, dims, "float32", "web")[0] == want
+
+
+def test_web_shards_hold_the_caps():
+    from databricks.labs.gbx.zarr._layout import SHARD_CAP_BYTES, SHARD_MAX_CHUNKS
+
+    shape = (8760, 2048, 2048)
+    chunks, shards = chunk_layout(shape, ("time", "y", "x"), "float32", "web")
+    n = math.prod(s // c for s, c in zip(shards, chunks))
+    assert n <= SHARD_MAX_CHUNKS and math.prod(shards) * 4 <= SHARD_CAP_BYTES
+
+
+def test_web_with_a_dict_override_and_the_refusal_lists_it():
+    assert (
+        chunk_layout((10, 512, 512), ("time", "y", "x"), "float32", {"time": 4})[0][0]
+        == 4
+    )
+    with pytest.raises(ValueError, match="'web'"):
+        chunk_layout((10, 10), ("y", "x"), "float32", "tiny")

@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 from pyspark.sql import Column
 from pyspark.sql import functions as f
-from pyspark.sql.functions import pandas_udf, udf, udtf
+from pyspark.sql.functions import pandas_udf
 from pyspark.sql.types import (
     ArrayType,
     BinaryType,
@@ -33,6 +33,8 @@ from pyspark.sql.types import (
     StructField,
     StructType,
 )
+
+from databricks.labs.gbx._arrow_default import udf, udtf
 
 from . import _bng, _cellfill, _custom
 from . import _h3 as _h3mod

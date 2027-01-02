@@ -231,30 +231,103 @@ def _mapping_crs(attrs: dict) -> str | None:
     return None
 
 
-def _grid_crs(meta, mapping: dict | None, geographic: bool) -> str:
-    """The canonical CRS of the grid: its ``grid_mapping``, else EPSG:4326 for a regular
-    latitude/longitude grid."""
-    from databricks.labs.gbx.core.crs import crs_to_canonical, resolve_crs
+def resolve_grid_crs(grid_crs):
+    """``grid_crs`` as a CRS, or ``None`` for ``None``: the one place the argument is resolved. A value GeoBrix
+    cannot resolve is a ``ValueError`` (a bad argument)."""
+    if grid_crs is None:
+        return None
+    from databricks.labs.gbx.core.crs import resolve_crs
 
+    try:
+        return resolve_crs(grid_crs)
+    except (
+        Exception
+    ) as e:  # noqa: BLE001 - whatever the resolver raises is the same refusal
+        raise ValueError(
+            f"grid_crs={grid_crs!r} is not a CRS GeoBrix can read ({type(e).__name__}: {e}). "
+            "Fix: pass an authority code such as 'EPSG:5070', or WKT."
+        ) from None
+
+
+def check_grid_crs(grid_crs):
+    """``grid_crs`` as given, or ``None``; a value GeoBrix cannot resolve is a ``ValueError`` (a bad argument)."""
+    resolve_grid_crs(grid_crs)
+    return grid_crs
+
+
+def _refuse_contradiction(override, given, stored) -> None:
+    """The one check that ``grid_crs`` never contradicts the store (since 0.6.2): given next to the CRS its
+    ``grid_mapping`` names it must be the same CRS (``crs_equal``, axis order aside, as a longitude/latitude grid
+    has either), or it is a ``ValueError``. Both sides are named by their exact identity, so a near-match is never
+    called by its neighbour's code."""
+    from databricks.labs.gbx.core.crs import crs_equal, crs_to_exact_canonical
+
+    if (
+        given is None
+        or stored is None
+        or crs_equal(given, stored, ignore_axis_order=True)
+    ):
+        return
+    raise ValueError(
+        f"grid_crs={override!r} differs from the store. "
+        f"Fix: drop grid_crs; the store's grid_mapping says {crs_to_exact_canonical(stored)}."
+    )
+
+
+def check_grid_crs_against(grid_crs, mapping: dict | None) -> None:
+    """Refuse a ``grid_crs`` that contradicts the CRS of the store's ``grid_mapping`` (since 0.6.2); it is
+    checked for every output, as it is the store's CRS the caller means to fill in. A store with no
+    ``grid_mapping`` (or one that names no CRS GeoBrix can read) has nothing to contradict.
+    """
+    from databricks.labs.gbx.core.crs import resolve_crs
+
+    given = resolve_grid_crs(grid_crs)
+    text = None if given is None or mapping is None else _mapping_crs(mapping)
+    if text is None:
+        return
+    try:
+        stored = resolve_crs(text)
+    except (
+        Exception
+    ):  # noqa: BLE001 - an unreadable mapping is reported where a CRS is needed
+        return
+    _refuse_contradiction(grid_crs, given, stored)
+
+
+def _grid_crs(meta, mapping: dict | None, geographic: bool, override=None) -> str:
+    """The CRS of the grid, as its exact identity (``crs_to_exact_canonical``: an authority string only where PROJ
+    matches it at 100%, else its WKT): its ``grid_mapping``, else ``override`` (``grid_crs``, since 0.6.2), else
+    EPSG:4326 for a regular latitude/longitude grid.
+
+    ``override`` fills a gap and never contradicts the store (``_refuse_contradiction``).
+    """
+    from databricks.labs.gbx.core.crs import crs_to_exact_canonical, resolve_crs
+
+    given = resolve_grid_crs(override)
     if mapping is not None:
         text = _mapping_crs(mapping)
         if text is None:
-            raise ZarrUnsupported(
-                f"the grid_mapping of array {meta.name!r} names no CRS GeoBrix can read "
-                "(it has no crs_wkt, spatial_ref or epsg_code)",
-                fix='add a crs_wkt or an epsg_code attribute to it, or use output="blocks"',
-            )
+            if given is None:
+                raise ZarrUnsupported(
+                    f"the grid_mapping of array {meta.name!r} names no CRS GeoBrix can read "
+                    "(it has no crs_wkt, spatial_ref or epsg_code)",
+                    fix='add a crs_wkt or an epsg_code attribute to it, give grid_crs, or use output="blocks"',
+                )
+            text = None  # the store names none, so grid_crs fills the gap
+    elif given is not None:
+        text = None
     elif geographic:
         text = "EPSG:4326"
     else:
         raise ZarrUnsupported(
             f"array {meta.name!r} has projected x/y axes and no grid_mapping, so its tiles "
             "would have no CRS",
-            fix="add a grid_mapping variable with a crs_wkt or an epsg_code, or use "
+            fix="add a grid_mapping variable with a crs_wkt or an epsg_code, pass grid_crs, or use "
             'output="blocks"',
         )
     try:
-        return crs_to_canonical(resolve_crs(text))
+        stored = None if text is None else resolve_crs(text)
+        named = crs_to_exact_canonical(stored if stored is not None else given)
     except (
         Exception
     ) as e:  # noqa: BLE001 - whatever the resolver raises is the same refusal
@@ -262,6 +335,8 @@ def _grid_crs(meta, mapping: dict | None, geographic: bool) -> str:
             f"the CRS of array {meta.name!r} cannot be resolved ({type(e).__name__}: {e})",
             fix='correct its grid_mapping, or use output="blocks"',
         ) from None
+    _refuse_contradiction(override, given, stored)
+    return named
 
 
 # --- the array spec: what a task needs to decode ----------------------------------------
@@ -431,6 +506,8 @@ class TilePlan:
     band: _Dim | None  # the dimension stacked as bands
     chunk_rows: dict  # chunk key -> manifest row (unsharded chunks, and overrides)
     shard_rows: dict  # shard key -> manifest row
+    # (z, x0, y0): the level is a tile-matrix level (``gbx:tms``) and each tile is one web tile (since 0.6.2)
+    xyz: tuple[int, int, int] | None = None
 
     @property
     def n_windows(self) -> int:
@@ -487,7 +564,7 @@ def _label(value) -> str:
     """A coordinate value as tile metadata spells it (as the NetCDF reader does).
 
     A time is ISO 8601 UTC text with a ``Z`` (``2021-08-29T00:00:00Z``), so a cast to TIMESTAMP gives
-    the same instant in any session time zone.
+    the same instant in any session time zone. A duration is ISO 8601 text too (``PT6H``).
     """
     if isinstance(value, np.datetime64):
         from databricks.labs.gbx.ds._netcdf import utc_iso_text
@@ -498,6 +575,12 @@ def _label(value) -> str:
             ValueError
         ):  # NaT, or a year outside 1-9999: no instant to write, keep numpy's own text
             return str(value)
+    if isinstance(value, np.timedelta64):
+        if np.isnat(value):  # no duration to write, keep numpy's own text
+            return str(value)
+        from databricks.labs.gbx.tiles._time import duration_iso
+
+        return duration_iso(int(value.astype("timedelta64[us]").astype("int64")))
     if isinstance(value, np.generic):
         value = value.item()
     return str(float(value)) if isinstance(value, float) else str(value)
@@ -553,6 +636,8 @@ def plan_tiles(
     decode=True,
     flag=None,
     cap_bytes=None,
+    grid_crs=None,
+    xyz=None,
 ) -> TilePlan:
     """The plan of the tiles of one variable.
 
@@ -560,13 +645,17 @@ def plan_tiles(
     name (the two spatial ones are required); ``axes`` the selection along each dimension
     (``_select.resolve``); ``rows_by_shard`` the manifest rows of the shards it touches,
     keyed as ``_plan.unit_key`` (empty for a plain store); ``root`` and ``base_root`` where
-    the files are; ``table`` and ``version`` the pinned manifest ("" for a plain store).
+    the files are; ``table`` and ``version`` the pinned manifest ("" for a plain store; for a tag read, the version
+    the tag holds).
     ``tile_size`` is ``(width, height)`` in cells, or ``None`` for one inner chunk per tile;
     ``band_dim`` names a dimension to stack as bands. ``grid_mapping`` holds the attributes
     of the CF grid-mapping variable the array names, if any (the CRS comes from it; a
     latitude/longitude grid without one is EPSG:4326). ``coord_attrs`` are the attributes
     of each dimension's coordinate array. ``decode`` and ``flag`` are the CF decoding.
     ``cap_bytes`` is the largest tile a task may hold, decoded, as the driver measured it.
+    ``xyz`` (since 0.6.2) is ``(z, x0, y0)`` of a tile-matrix level: each tile is then one 256 x 256 chunk (or the
+    part of it a selection covers), and ``tile_xyz`` gives its web tile. ``tile_size`` of one chunk is accepted and
+    changes nothing; any other is refused.
 
     Raises ``ZarrUnsupported`` for a grid that is not regular, an array with no clear
     latitude and longitude, or a CRS it cannot determine.
@@ -621,6 +710,7 @@ def plan_tiles(
         grid_mapping,
         _is_geographic(ydim, coord_attrs.get(ydim))
         and _is_geographic(xdim, coord_attrs.get(xdim)),
+        override=grid_crs,
     )
 
     band = None
@@ -638,6 +728,21 @@ def plan_tiles(
         if p not in (y, x) and not (band and p == band.pos)
     )
 
+    if xyz is not None:
+        from databricks.labs.gbx.zarr._tms import TILE
+
+        if tile_wh not in (None, (TILE, TILE)):
+            raise ValueError(
+                f"a tile-matrix level reads one tile per {TILE} x {TILE} chunk. Fix: drop tile_size."
+            )
+        if flip_y or flip_x or (meta.chunks[y], meta.chunks[x]) != (TILE, TILE):
+            raise ZarrUnsupported(
+                f"array {meta.name!r} is not a north-up {TILE} x {TILE}-chunk tile-matrix level",
+                fix="read it by its path with a store that GeoBrix built, or without z, x and y",
+            )
+        # a tile_size of one chunk is no change, and it must not cut the windows by the cut's start: with xyz a window
+        # is always one whole chunk (or the part of it the selection covers), the tile z, x and y name
+        tile_wh = None
     tw, th = tile_wh if tile_wh else (None, None)
     row_pieces = tuple(
         itertools.chain.from_iterable(
@@ -666,7 +771,7 @@ def plan_tiles(
         root=str(root),
         base_root=str(base_root or ""),
         table=table or "",
-        version=str(version or ""),
+        version="" if version is None or version == "" else str(version),
         crs=crs,
         gt=gt,
         width=width,
@@ -677,6 +782,7 @@ def plan_tiles(
         band=band,
         chunk_rows=chunk_rows,
         shard_rows=shard_rows,
+        xyz=xyz,
     )
 
 
@@ -831,6 +937,17 @@ def tile_rows(plan: TilePlan, ids: Iterable[int]) -> list[dict]:
         w, s = divmod(i, n_slices)
         out.append(_tile_row(plan, spec, plan.window(w), s))
     return out
+
+
+def tile_xyz(plan: TilePlan, row: dict) -> tuple[int, int, int]:
+    """The web tile ``(z, x, y)`` of a tile row of a tile-matrix level (``plan.xyz``): the chunk its window
+    lies in, counted from the level's first tile (``_tms.tile_at``). Windows never cross a chunk.
+    """
+    from databricks.labs.gbx.zarr._tms import TILE, tile_at
+
+    z, x0, y0 = plan.xyz
+    w = row["window"]
+    return tile_at(z, x0, y0, w["row_off"] // TILE, w["col_off"] // TILE)
 
 
 def source_of(row: dict) -> str:

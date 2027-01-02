@@ -13,10 +13,9 @@ from shapely.geometry import box
 from databricks.labs.gbx import _native_out
 from databricks.labs.gbx._gdal_policy import open_data
 from databricks.labs.gbx._geom import write_ewkb
-from databricks.labs.gbx.core.crs import authority_srid_of
+from databricks.labs.gbx.core.crs import authority_srid_of, crs_to_exact_canonical
 from databricks.labs.gbx.pyrx.core._nodata import band_valid_mask, valid_mask
 from databricks.labs.gbx.pyrx.core.compression import write_gtiff
-from databricks.labs.gbx.pyrx.core.crs import crs_to_canonical
 
 # Rasterio/numpy dtype string -> GDAL data-type name (mirrors heavyweight rst_type).
 _NP_TO_GDAL = {
@@ -48,13 +47,13 @@ def srid(ds) -> Optional[int]:
 
 
 def crs(ds) -> Optional[str]:
-    """Return the canonical CRS string: authority string ('EPSG:4326'/'ESRI:54008') or WKT.
+    """Return the CRS identity: authority string ('EPSG:4326'/'ESRI:54008') where it names this CRS, else WKT.
 
     None-safe: returns None when ds.crs is None. Distinct from srid() which
     returns int/null; crs() preserves non-EPSG authority codes (ESRI, etc.)
     and falls back to WKT for authority-less projections.
     """
-    return crs_to_canonical(ds.crs)
+    return crs_to_exact_canonical(ds.crs)
 
 
 def pixelwidth(ds) -> float:

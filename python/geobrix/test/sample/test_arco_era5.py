@@ -311,3 +311,57 @@ def test_refusals(arco, tmp_path):
     with pytest.raises(ValueError, match="no grid point.*Fix:"):
         d.download(str(tmp_path), variables=["mean_sea_level_pressure"], start="2024-10-08T00:00",
                    end="2024-10-08T01:00", bbox=(1.0, 1.0, 2.0, 2.0))  # fmt: skip
+
+
+def test_the_files_are_published_a_pool_at_a_time_and_the_stamp_last(
+    arco, tmp_path, monkeypatch
+):
+    """A Volume write is slow per file (FUSE), and a cut is a file a variable and hour: the files go out in parallel,
+    the marker before them and the stamp after them."""
+    import threading
+    import time
+
+    lock, active, peak, order = threading.Lock(), [0], [0], []
+    real = mod.publish_file
+
+    def slow(src, dest, *a, **k):
+        with lock:
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+        time.sleep(0.02)
+        try:
+            return real(src, dest, *a, **k)
+        finally:
+            with lock:
+                active[0] -= 1
+                order.append(os.path.basename(dest))
+
+    monkeypatch.setattr(mod, "publish_file", slow)
+    out = ArcoEra5Downloader(_open=arco).download(
+        str(tmp_path / "vol"), variables=["mean_sea_level_pressure"], start="2024-10-08T00:00", end="2024-10-08T05:00",
+        name="p",
+    )  # fmt: skip
+    assert peak[0] > 1  # more than one file at a time
+    assert peak[0] <= mod._PUBLISH_THREADS
+    assert order[0] == mod.PARTIAL and order[-1] == mod.STAMP
+    assert xr.open_zarr(out, consolidated=True).sizes["time"] == 6
+
+
+def test_a_file_that_fails_to_land_leaves_no_stamp(arco, tmp_path, monkeypatch):
+    from databricks.labs.gbx.sample._volume_io import VolumeWriteError
+
+    real = mod.publish_file
+
+    def failing(src, dest, *a, **k):
+        if dest.endswith(os.path.join("mean_sea_level_pressure", "3.0.0")):
+            raise VolumeWriteError("not written whole")
+        return real(src, dest, *a, **k)
+
+    monkeypatch.setattr(mod, "publish_file", failing)
+    with pytest.raises(VolumeWriteError, match="not written whole"):
+        ArcoEra5Downloader(_open=arco).download(
+            str(tmp_path / "vol"), variables=["mean_sea_level_pressure"], start="2024-10-08T00:00",
+            end="2024-10-08T05:00", name="f",
+        )  # fmt: skip
+    out = tmp_path / "vol" / "f.zarr"
+    assert not (out / mod.STAMP).exists() and (out / mod.PARTIAL).exists()

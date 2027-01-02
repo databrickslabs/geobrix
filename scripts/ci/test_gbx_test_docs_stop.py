@@ -265,6 +265,8 @@ def _hand_started_server(docs: "DocsSandbox", tmp_path: Path):
     npm.chmod(0o755)
     cwd = docs.root / "docs"
     cwd.mkdir(parents=True, exist_ok=True)
+    # A real checkout has installed modules; the build refuses to run without them (see the test below).
+    (cwd / "node_modules").mkdir(exist_ok=True)
     port = _free_port()
     proc = subprocess.Popen(
         [str(fake), "start", "--port", str(port)],
@@ -316,6 +318,25 @@ def test_build_stops_and_relaunches_a_hand_started_server(docs, tmp_path):
             ["lsof", "-a", "-p", str(new[0]), "-d", "cwd", "-Fn"], capture_output=True, text=True
         ).stdout
         assert f"n{docs.root / 'docs'}" in cwd, "the relaunched server lost its working directory"
+    finally:
+        for pid in _listener_pids(port):
+            os.kill(pid, 9)
+
+
+@_NEEDS_LSOF
+def test_build_without_node_modules_stops_with_a_fix_and_relaunches_the_server(docs, tmp_path):
+    # A checkout that is not a linked worktree has no main checkout to borrow modules from: the build says
+    # to run `npm ci` and does not start. The server it stopped still comes back.
+    port, proc, bin_dir = _hand_started_server(docs, tmp_path)
+    (docs.root / "docs" / "node_modules").rmdir()
+    mark = tmp_path / "mark"
+    try:
+        res = _build(docs, bin_dir, port, mark)
+        out = res.stdout + res.stderr
+        assert res.returncode == 1, out
+        assert "PRECONDITION MISSING: docs/node_modules (run 'npm ci' in docs/)" in out
+        assert not mark.exists(), "the build ran without modules"
+        assert _wait(lambda: _listening(port)), "the server was not relaunched on its port\n" + out
     finally:
         for pid in _listener_pids(port):
             os.kill(pid, 9)

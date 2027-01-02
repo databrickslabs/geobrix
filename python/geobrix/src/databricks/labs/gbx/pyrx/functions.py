@@ -23,7 +23,7 @@ from typing import Optional
 import pandas as pd
 from pyspark.sql import Column
 from pyspark.sql import functions as f
-from pyspark.sql.functions import pandas_udf, udtf
+from pyspark.sql.functions import pandas_udf
 from pyspark.sql.types import (
     ArrayType,
     BinaryType,
@@ -38,6 +38,7 @@ from pyspark.sql.types import (
 )
 
 from databricks.labs.gbx import _gdal_policy, _native_out
+from databricks.labs.gbx._arrow_default import udf, udtf
 from databricks.labs.gbx._gdal_policy import (
     DriverPolicyError,
     carrying_call,
@@ -2636,12 +2637,12 @@ def _check_crs(*, crs_value, **_):
 def _setcrs_row(tile, crs_value, file_ref=None):
     """The ``rst_setcrs`` result: a virtual tile records a pending instruction and stays virtual; a
     materialized one is stamped now."""
-    from databricks.labs.gbx.pyrx.core.crs import crs_to_canonical, resolve_crs
+    from databricks.labs.gbx.core.crs import crs_to_exact_canonical, resolve_crs
 
     vt = ot._to_virtual_tile(tile)
     if vt.is_virtual():
         md = dict(vt.metadata or {})
-        md[ot.PENDING_CRS] = crs_to_canonical(resolve_crs(str(crs_value)))
+        md[ot.PENDING_CRS] = crs_to_exact_canonical(resolve_crs(str(crs_value)))
         # Remove any stale pending_srid so the canonical CRS string is sole authority.
         md.pop(ot.PENDING_SRID, None)
         vt.metadata = md
@@ -3447,7 +3448,7 @@ def _binpoints_udf(
     return _serde.build_tile(b, "GTiff", 0)
 
 
-@f.udf(
+@udf(
     StructType(
         [
             StructField("col", IntegerType(), True),
@@ -7122,7 +7123,7 @@ def _light_rst_custom_rasterize_agg(
 # ---------------------------------------------------------------------------
 
 
-@f.udf(_BBOX_SCHEMA)
+@udf(_BBOX_SCHEMA)
 def _h3_cell_bbox_udf(cellid, srid=4326, mode="centroids", kring_pad=0, out_crs=None):
     """Return STRUCT<xmin,ymin,xmax,ymax> for one H3 cell in the output CRS.
 

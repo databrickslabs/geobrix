@@ -46,7 +46,7 @@ def rasterize_geom(
     output declared in another is correct — not garbage (Rule-2 reprojection).
     """
     from databricks.labs.gbx.pyrx.core.crs import (
-        crs_to_canonical,
+        crs_to_exact_canonical,
         get_transformer,
         resolve_crs,
         resolve_source_crs,
@@ -92,7 +92,7 @@ def rasterize_geom(
         height=height_px,
         count=1,
         dtype="float64",
-        crs=crs_to_canonical(tgt_crs),  # None -> CRS-less output
+        crs=crs_to_exact_canonical(tgt_crs),  # None -> CRS-less output
         transform=transform,
         nodata=_NODATA,
     )

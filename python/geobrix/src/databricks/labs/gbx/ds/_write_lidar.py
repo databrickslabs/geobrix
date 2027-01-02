@@ -142,7 +142,7 @@ def _swap_ext(target: str, real: str) -> str:
 def _infer_crs_from_parts(inputs: List[str]) -> Optional[str]:
     """Return the canonical CRS string inferred from the first input file's header.
 
-    Reads the LAS/LAZ VLR CRS, routes it through ``resolve_crs`` + ``crs_to_canonical``
+    Reads the LAS/LAZ VLR CRS, routes it through ``resolve_crs`` + ``crs_to_exact_canonical``
     so ESRI/OGC authorities are preserved (e.g. ESRI:54008 stays 'ESRI:54008' rather
     than falling back to a raw WKT blob). Returns None when no CRS can be inferred.
     """
@@ -151,11 +151,11 @@ def _infer_crs_from_parts(inputs: List[str]) -> Optional[str]:
     try:
         import laspy
 
-        from databricks.labs.gbx.core.crs import crs_to_canonical, resolve_crs
+        from databricks.labs.gbx.core.crs import crs_to_exact_canonical, resolve_crs
 
         _parsed = laspy.read(inputs[0]).header.parse_crs()
         if _parsed is not None:
-            return crs_to_canonical(resolve_crs(_parsed.to_wkt()))
+            return crs_to_exact_canonical(resolve_crs(_parsed.to_wkt()))
     except Exception:  # noqa: BLE001
         pass
     return None

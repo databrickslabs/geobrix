@@ -1,0 +1,92 @@
+---
+sidebar_position: 23
+title: HRRR Downloader
+---
+
+import CodeFromTest from '@site/src/components/CodeFromTest';
+import energyEx from '!!raw-loader!../../tests/python/sample_data/energy_downloaders.py';
+
+## HRRR Downloader
+
+`HrrrZarrDownloader` stages a time range and area of the **NOAA HRRR** analysis as one Zarr cube on a Unity Catalog Volume. HRRR is NOAA's hourly, 3 km weather model over the contiguous United States. The source is the public `hrrrzarr` archive on AWS, run by the University of Utah.
+
+`HrrrZarrDownloader` is new in GeoBrix 0.6.2.
+
+The archive keeps one Zarr store for each hour. Each variable sits three groups deep, and its coordinates sit two groups above it. No single reader opens a week of hours as a cube. The helper reads each hour, cuts your box, and writes one plain Zarr v3 cube with `time`, `y` and `x` dimensions. The cube is north-up.
+
+:::note Prerequisites
+- The env6 wheel with the `zarr` extra (DBR 19 or Serverless environment 6). See [Installation](../installation#env-wheel).
+- A Spark session. The cube is written through `gbx_zarr_write`.
+- A Unity Catalog Volume to hold the cube.
+- No authentication: the bucket is public and read anonymously.
+:::
+
+---
+
+## Call it
+
+<CodeFromTest code={energyEx} language="python" functionName="HRRR_CUBE"
+  source="docs/tests/python/sample_data/energy_downloaders.py"
+  testFile="docs/tests/python/sample_data/test_energy_downloaders.py" />
+
+Read the cube with [`zarr_gbx`](../readers/zarr), or with any Zarr reader.
+
+<CodeFromTest code={energyEx} language="python" functionName="HRRR_READ"
+  source="docs/tests/python/sample_data/energy_downloaders.py"
+  testFile="docs/tests/python/sample_data/test_energy_downloaders.py" />
+
+---
+
+## API Reference
+
+```python
+from databricks.labs.gbx.sample import HrrrZarrDownloader, HRRR_CRS
+
+HrrrZarrDownloader(bucket="hrrrzarr", *, variables=DEFAULT_VARIABLES).download(
+    out_dir, *, start, end, bbox=None, name="hrrr_cube.zarr", spark=None
+) -> str
+```
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `variables` | `tuple` of `(level, variable)` | The arrays to take, as the archive names them. Default: 2 m temperature `TMP`, and the 10 m wind components `UGRD` and `VGRD`. Each cube variable takes the second name, so two pairs may not share it. |
+| `out_dir` | `str` | The Volume folder that receives the cube. |
+| `start`, `end` | `datetime` | Whole UTC hours, both ends inclusive. A `datetime` with a zone is converted to UTC. `end` before `start` raises with a `Fix:`. |
+| `bbox` | `tuple` or `None` | `(west, south, east, north)` in degrees. `None` takes the whole grid, 1059 by 1799 cells. A box with no cell on the grid raises with a `Fix:`. |
+| `name` | `str` | The cube folder name. Default `hrrr_cube.zarr`. |
+| `spark` | `SparkSession` or `None` | Default: the active session. Without one the call raises before it reads anything. |
+
+Returns the path `<out_dir>/<name>`.
+
+`HrrrZarrDownloader.hour_path(t)` gives the source store of an hour, such as `s3://hrrrzarr/sfc/20210213/20210213_06z_anl.zarr`. `HRRR_CRS` is the grid's Lambert conformal CRS as PROJ text.
+
+---
+
+## How It Works
+
+- The cube holds each variable as `time, y, x`. The `y` and `x` labels are the grid's own projection coordinates in metres.
+- The cube is north-up: `y` falls from north to south, and the GeoZarr transform says so, so viewers and QGIS draw it upright. The archive lists `y` from south to north, and the helper flips it. A cube from an earlier version keeps its own order, and appends follow it.
+- The CRS is the HRRR Lambert conformal projection on a sphere of radius 6371229 m. The cube carries it in a CF `spatial_ref` variable, and each array's `grid_mapping` names it. GeoZarr `proj:` and `spatial:` attributes are written too.
+- The box is in longitude and latitude. The helper projects its edges to the grid and takes the rectangle around them. It keeps every cell whose 3 km footprint touches that rectangle, so the cube reaches a little past the box.
+- The helper reads the hours on a pool of 8 threads, because each read waits on the network. It writes a batch of hours at a time, sized from the task memory budget. A week over a county-sized box is one write.
+- The first batch creates the cube, with its `spatial_ref` and CRS attributes. Later batches append. The helper prints a progress line for each 24 hours read.
+- A rerun reads no hour that the cube holds. Ask for a longer range and it appends the new hours after the last one. Hours before the cube's first hour are refused.
+- A cube is reused only for the same box and variables. A different box or variable set raises with a `Fix:`. Any other folder of that name is refused and left alone.
+- An hour the archive lacks stops the run with the hour named. The hours already written stay, and a rerun starts after them.
+- The archive stores float16 until 2024-06-01 and float32 after. A range that spans the change is stored as float32, which loses nothing, and the helper prints one line to say so. It reads the type at each end of the range. It takes the end's type from the last hour the archive holds. So a gap at the end does not stop the run before it writes.
+- A float16 cube refuses float32 hours, with a `Fix:`. A cube cannot change type in place, so pass another name.
+- Run one writer for each name at a time.
+
+---
+
+## Licence
+
+The archive is listed in the AWS Registry of Open Data as a resource of the NOAA HRRR entry. The entry gives this licence:
+
+> NOAA data disseminated through NODD are open to the public and can be used as desired. [...] NOAA requests attribution for the use or dissemination of unaltered NOAA data. However, it is not permissible to state or imply endorsement by or affiliation with NOAA. If you modify NOAA data, you may not state or imply that it is original, unaltered NOAA data.
+
+The Utah pages state no terms of their own. The NOAA terms on the registry entry apply to the Utah copy.
+
+A cube from this helper is cut to a box, so it is modified data. Credit NOAA HRRR and the University of Utah MesoWest archive, and do not call the cube unaltered.
+
+Serverless-safe: driver-side reads, with no runtime Spark-config mutation or JVM-bridge access.

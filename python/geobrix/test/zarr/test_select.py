@@ -312,8 +312,9 @@ def test_regional_and_projected_axes_never_wrap():
     assert lon_ranges(metres, slice(5000, 0), "x") == ()
     almost = np.arange(0.0, 351.0, 1.0)  # 0..350: span + step is 351, not a full circle
     assert lon_ranges(almost, slice(340, 10), "lon") == ()
-    # a descending axis is never periodic: the slice follows the axis order
-    assert lon_ranges(np.arange(360.0)[::-1], slice(-10, 10), "lon") == ()
+    # a regional descending axis follows the axis order and never wraps
+    assert lon_ranges(np.arange(100.0, 251.0)[::-1], slice(-10, 120), "lon") == ()
+    assert lon_ranges(np.arange(100.0, 251.0)[::-1], slice(120, 100), "lon") == ((130, 151),)  # fmt: skip
 
 
 def test_longitude_like_by_attributes_and_not_by_name():
@@ -783,3 +784,41 @@ def test_huge_ints_on_a_periodic_axis_follow_the_reach_rule():
         lon_ranges(LON, slice(big, 10))
     with pytest.raises(ValueError, match="too far from longitude"):
         lon_ranges(LON, big)
+
+
+def _labels_of(coord, ranges):
+    return sorted(float(v) for a, b in ranges for v in coord[a:b])
+
+
+def test_a_slice_across_the_seam_of_a_descending_global_longitude_wraps_as_the_ascending_one_does():
+    up = 0.5 + np.arange(360.0)  # 0.5 .. 359.5
+    down = up[::-1]
+    around = sorted(
+        list(np.arange(0.5, 10.5)) + list(np.arange(350.5, 360.0))
+    )  # 20 cells
+    # ascending: the east-going arc from -10 to 10; descending: the west-going arc from 10 to -10, the same cells
+    assert _labels_of(up, lon_ranges(up, slice(-10, 10))) == around
+    got = lon_ranges(down, slice(10, -10))
+    assert _labels_of(down, got) == around and sum(b - a for a, b in got) == 20
+    assert len(got) == 2  # two ranges, as across the ascending seam
+    # in the slice's own walk: 9.5 down to 0.5, then across the seam 359.5 down to 350.5 (the first range holds the
+    # higher indices, as it does on the ascending axis), so the longitudes of a read are continuous
+    walk = [float(v) for a, b in got for v in down[a:b]]
+    assert walk == list(np.arange(9.5, 0, -1)) + list(np.arange(359.5, 350, -1))
+    assert got == ((350, 360), (0, 10))
+    ahead = [float(v) for a, b in lon_ranges(up, slice(-10, 10)) for v in up[a:b]]
+    assert ahead == list(np.arange(350.5, 360)) + list(
+        np.arange(0.5, 10)
+    )  # the ascending mirror
+    # the same for a -180..180 frame stored east to west, and for a float32 axis
+    west = (-179.5 + np.arange(360.0))[::-1]
+    assert sum(b - a for a, b in lon_ranges(west, slice(-175, 175))) == 10
+    assert sum(b - a for a, b in lon_ranges(down.astype("f4"), slice(10, -10))) == 20
+    # in range it is the axis order, and a reversed slice is the long way round, as it is on the ascending axis
+    assert lon_ranges(down, slice(20.0, 10.0)) == ((340, 350),)
+    assert sum(b - a for a, b in lon_ranges(down, slice(10.0, 20.0))) == 350
+    assert lon_ranges(down, slice(400, -400)) == (
+        (0, 360),
+    )  # 360 degrees or more: the whole axis
+    # open ends do not wrap
+    assert lon_ranges(down, slice(None, 340.0)) == ((0, 20),)

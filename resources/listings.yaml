@@ -23,7 +23,7 @@
 #   repo_paths     folders of the repository that belong to the guide (optional)
 # assets[]
 #   Entries the catalog syncs from `resources/catalog/sage/assets.yaml` instead of from a report. They are not part
-#   of the 37 reports. `gbx:sage:gen --write` writes the manifest from the entries with `managed: true`.
+#   of the 39 reports. `gbx:sage:gen --write` writes the manifest from the entries with `managed: true`.
 #   external_ref        kebab-case, unique, never renamed
 #   managed             true to list the entry in the manifest; false (the default) keeps it out
 #   name                the asset name
@@ -251,6 +251,46 @@ examples:
       - Network access to the public ARCO-ERA5 store on Google Cloud Storage. The copy is about 3 MB at the default size.
       - A SQL warehouse that you can use, for the last step of notebook 02. The taxi notebooks read the public trip files in `/databricks-datasets`.
     tags: [era5, weather, time-series, pmtiles, tile-tables, raster-tiles, vector-tiles, mvt, geojson, h3, taxi, map-slider, unity-catalog]
+  data-cubes:
+    tagline: "Read weather and forecast cubes at wells, pipelines, fields, ships and ports as SQL tables"
+    what:
+      - >-
+        A self-contained notebook that copies 192 hourly NOAA HRRR analyses of Winter Storm Uri over the Permian Basin
+        from the public hrrrzarr archive and writes them as one Zarr data cube on a Volume. It registers the cube as a
+        Unity Catalog table and tags the version.
+      - >-
+        It samples the cube at 28,753 University Lands wells for every hour with the bilinear method, and along 1,475 pipeline segments
+        cell by cell, with the cube version on every row. Two SQL recipes then find the wells below minus 10 degrees
+        Celsius for six hours or more, and the mean temperature along each pipeline.
+      - >-
+        It reads one archive hour in place and checks that it agrees with the cube. It builds a native pyramid and a
+        web map pyramid of the cube, and draws each on a map with a slider for the hours.
+      - >-
+        A second notebook takes the 2024 corn fields of Story County, Iowa, from the USDA Crop Sequence Boundaries. It
+        reads a year of daily gridMET temperature and vapour pressure deficit from NetCDF into one managed Zarr store.
+        It computes per-field zonal statistics for every day from April to October, and a SQL recipe counts each
+        field's heat-stress days.
+      - >-
+        A third notebook takes five days of AIS positions of cargo ships and tankers in the Gulf of Mexico during Hurricane
+        Helene, 508,043 positions of 1,270 ships. It copies hourly ERA5 wind and wave height as one Zarr cube and reads it
+        at each position at its own time, linear in time and bilinear in space. A SQL query counts the ships that met seas over each height from 2 m to 6 m.
+      - >-
+        A fourth notebook builds the NOAA GEFS ensemble forecast of Hurricane Helene as one cube, by run, lead and member.
+        It fetches only the GRIB messages it needs as byte ranges, 4.8% of the whole files, and reads them with raster_gbx
+        into one managed Zarr store with CF forecast axes. It draws the cube with a slider for each axis, samples seven Gulf
+        ports, keeps the latest run for each valid hour in SQL, and appends the next run.
+    reuse: needs adaptation
+    reuse_note: Change the box, the hours, the county and the asset tables in the settings cells. Any cube GeoBrix reads works the same way.
+    business_user: No. A data engineer or analyst runs the notebook.
+    prerequisites:
+      - Serverless environment 6 on Python 3.12, with no JAR. The install cell adds the `zarr` and `vizx` extras of the environment 6 wheel.
+      - GeoBrix 0.6.2. The install cell takes the wheel from the GitHub release.
+      - A catalog you can write to. The notebook creates a schema and a Volume named `data` if they are missing, and writes two Unity Catalog tables and a cube.
+      - Network access to the public `hrrrzarr` bucket on AWS, and to the ArcGIS services of the wells and the pipelines. The cube is 8.1 MB at the default size, and the two pyramids add 43.7 MB.
+      - For the second notebook, network access to the USDA NASS and gridMET servers. It copies the 3.8 GB national field zip and two gridMET files of about 290 MB.
+      - For the third notebook, network access to the NOAA AIS files on `noaaocm.blob.core.windows.net` and to the public `gcp-public-data-arco-era5` bucket. It reads about 42 million AIS reports, and the cube is 4.5 MB at the default size.
+      - For the fourth notebook, network access to the public `noaa-gefs-pds` bucket on AWS. It reads 92 MB of each run's 1.9 GB of GEFS files, and the store is 3.8 MB before the append, at the default size.
+    tags: [zarr, data-cube, hrrr, gridmet, weather, wells, pipelines, crop-fields, oil-and-gas, agriculture, time-series, sampling, zonal-stats, pyramid, unity-catalog, ais, era5, shipping, moving-points, gefs, forecast, ensemble, grib]
   bigdata-formats:
     tagline: "Take open GeoParquet to governed tables, fast spatial queries and map tiles"
     what:
@@ -309,11 +349,11 @@ guides:
     tagline: "Join rasters to vector data by summarizing them per H3, BNG, Quadbin or custom cell"
     terms: [raster to H3, raster to BNG, Quadbin, custom grid, tessellate raster, per-cell raster statistics]
   geobrix-guide-imagery-data-sources:
-    tagline: "Find and download satellite imagery and open datasets from STAC and Earthdata"
-    terms: [STAC, Sentinel-2, NAIP, 3DEP elevation, NASA Earthdata, HLS, EMIT, Overture, WorldPop, LiDAR download]
+    tagline: "Find and download imagery, weather cubes and open datasets with STAC and the downloaders"
+    terms: [STAC, Sentinel-2, NAIP, 3DEP elevation, NASA Earthdata, HLS, EMIT, Overture, WorldPop, LiDAR download, HRRR, EIA pipelines, AIS ship positions, GEFS]
   geobrix-guide-zarr-data-cubes:
-    tagline: "Query and update weather and climate data cubes in Zarr as Unity Catalog tables"
-    terms: [Zarr, data cube, weather and climate data, time travel, version tags, transactional write]
+    tagline: "Query, sample and publish weather and climate data cubes in Zarr as GeoZarr pyramids"
+    terms: [Zarr, data cube, weather and climate data, GeoZarr, pyramid, sample a cube at wells, zonal statistics, time travel, version tags, transactional write]
   geobrix-guide-geo-ai-rasters:
     tagline: "Find objects in imagery with GeoSAM and build orthomosaics from drone photos"
     terms: [GeoSAM, segmentation, model serving, orthomosaic, structure from motion, drone imagery, Serverless GPU]
@@ -617,7 +657,7 @@ assets:
       Find and download satellite imagery and open datasets from STAC and Earthdata. Search STAC catalogs and download
       imagery and elevation data, or pull NASA Earthdata products. The sample downloaders fetch open datasets for the
       examples: Overture buildings, NAIP, 3DEP elevation, LiDAR, Sentinel-5P, EMIT, HLS, WorldPop, gridded weather,
-      Texas wells and any ArcGIS feature layer. The sample data bundles are in the get-started guide. Search terms:
+      University Lands wells and any ArcGIS feature layer. The sample data bundles are in the get-started guide. Search terms:
       STAC, Sentinel-2, NAIP, 3DEP elevation, NASA Earthdata, HLS, EMIT, Overture, WorldPop, LiDAR download. This is a
       guide to one area of GeoBrix. It names every Python package that covers the area, with links to the docs pages
       that describe them.

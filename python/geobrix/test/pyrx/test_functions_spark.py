@@ -277,6 +277,37 @@ def test_separatebands_stamps_band_marker(spark):
     assert all(r["w"] is None for r in rows)
 
 
+@pytest.mark.parametrize("window", [None, (1, 1, 2, 3)])
+def test_separatebands_returns_the_pixels_of_a_virtual_tile_not_a_path(
+    spark, tmp_path, window
+):
+    # a caller can write the band tiles without opening the source again: each holds its pixels as GTiff bytes
+    from pyspark.sql.types import StructField, StructType
+
+    from databricks.labs import gbx
+    from databricks.labs.gbx.pyrx.core.virtual_tile import V2_TILE_SCHEMA
+
+    gbx.register(spark)
+    src = tmp_path / "three.tif"
+    src.write_bytes(make_geotiff_bytes(width=4, height=4, count=3))
+    tile = {
+        "cellid": 7, "raster": None, "path": str(src), "path_mode": None,
+        "window": None if window is None else dict(zip(("col_off", "row_off", "width", "height"), window)),
+        "clip_polygon": None, "clip_crs": None, "crs": None, "metadata": {},
+    }  # fmt: skip
+    df = spark.createDataFrame(
+        [{"tile": tile}], StructType([StructField("tile", V2_TILE_SCHEMA)])
+    )
+    rows = rx.rst_separatebands(df, "tile").collect()
+    assert len(rows) == 3
+    w, h = (4, 4) if window is None else window[2:]
+    for r in rows:
+        assert r["path"] is None and r["raster"] is not None
+        assert bytes(r["raster"][:4]) in (b"II*\x00", b"MM\x00*")  # a GTiff
+        with MemoryFile(bytes(r["raster"])) as m, m.open() as ds:
+            assert (ds.count, ds.width, ds.height) == (1, w, h)
+
+
 # --- web-mercator XYZ tiling (rst_tilexyz / rst_xyzpyramid) -----------------
 
 

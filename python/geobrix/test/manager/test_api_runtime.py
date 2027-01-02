@@ -462,6 +462,37 @@ def test_the_first_failure_in_manifest_order_is_the_one_raised(monkeypatch):
     ]
 
 
+def test_an_install_starts_once_its_own_imports_are_done(monkeypatch):
+    """The imports of a full registration take about 3 s on a cold Serverless driver: the installs do not wait for
+    all of them. Each install still starts after its own item's imports, and every import runs on the calling thread.
+    """
+    import threading
+
+    from databricks.labs.gbx.manager import _each
+
+    _serverless(monkeypatch)
+    caller = threading.current_thread()
+    prepared, started_before_last = set(), []
+
+    def prepare(i):
+        assert threading.current_thread() is caller
+        if i == 7:
+            done.wait(5)  # the last item's imports wait for the first install
+        prepared.add(i)
+
+    done = threading.Event()
+
+    def work(i):
+        assert i in prepared, f"item {i} installed before its imports"
+        if 7 not in prepared:
+            started_before_last.append(i)
+        done.set()
+        return i
+
+    assert _each(ConnectStub(), list(range(8)), work, prepare=prepare) == list(range(8))
+    assert started_before_last, "every install waited for the last item's imports"
+
+
 def test_register_family_at_a_level_names_the_functions_that_have_none():
     # an unknown name (a typo) raises before any session is touched, so a leg pinned to a level never falls back
     with pytest.raises(ValueError) as err:
@@ -626,3 +657,33 @@ def test_only_the_derivedband_sources_are_str_only():
         ("gbx_rst_derivedband", "python_func"),
         ("gbx_rst_derivedband_agg", "python_func"),
     }
+
+
+def test_no_install_thread_imports_a_geobrix_module():
+    """The installs of a full registration overlap the imports of the items' modules (``_each``): every GeoBrix
+    module an install uses is imported on the calling thread first (``_INSTALL_MODULES``), so no install thread
+    imports one. A fresh interpreter, so that nothing is imported already."""
+    import subprocess
+    import sys
+
+    code = (
+        "import os, sys, threading\n"
+        "os.environ['DATABRICKS_RUNTIME_VERSION'] = 'client.4.0'\n"
+        "seen = []\n"
+        "def hook(event, args):\n"
+        "    if event == 'import' and threading.current_thread() is not threading.main_thread():\n"
+        "        if args[0].startswith('databricks.labs.gbx') and args[0] not in sys.modules:\n"
+        "            seen.append(args[0])\n"
+        "sys.addaudithook(hook)\n"
+        "from databricks.labs.gbx import manager\n"
+        "from test.manager.connect_stub import ConnectStub\n"
+        "assert len(manager.register(ConnectStub())) > 200\n"
+        "assert not seen, sorted(set(seen))\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        cwd=str(__import__("pathlib").Path(__file__).resolve().parents[2]),
+    )
+    assert done.returncode == 0, done.stderr[-2000:]

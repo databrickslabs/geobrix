@@ -7,7 +7,7 @@ title: Crop Sequence Boundaries Downloader
 
 `CsbDownloader` fetches the **USDA NASS Crop Sequence Boundaries (CSB)** 2018-2025 and clips one US state. It stages the state's field polys as a GeoPackage in a Unity Catalog Volume.
 
-CSB field polys carry the Cropland Data Layer crop code of each year, `CDL2018` to `CDL2025`. Corn is code 1. The national file is one zip of a FileGDB, about 3.76 GB, in Albers equal-area (EPSG:5070). It is public domain.
+CSB field polys carry the Cropland Data Layer crop code of each year, `CDL2018` to `CDL2025`. Corn is code 1. The national file is one zip of a FileGDB, about 3.76 GB, in Albers equal-area (EPSG:5070). Its [metadata](https://www.nass.usda.gov/research-and-science/crop-sequence-boundaries/metadata-crop-sequence-boundaries-2025) calls it public domain and free to redistribute.
 
 :::note Prerequisites
 - GeoBrix installed (the env wheel for the runtime). See [Installation](../installation#env-wheel).
@@ -21,11 +21,16 @@ CSB field polys carry the Cropland Data Layer crop code of each year, `CDL2018` 
 
 ## How It Works
 
-The zip's main table is compressed, so a range read does not help. `download(out_dir, state_fips)` runs on the driver in three steps:
+The zip's main table is compressed, so the clip cannot read a part of the zip in place. `download(out_dir, state_fips)` runs on the driver in three steps:
 
-1. It copies the zip once to `<out_dir>/_source`. The server sends no ETag, so later calls reuse the copy while its size and the server's `Last-Modified` match. If the server cannot be reached, the cached copy is used with a warning.
+1. It copies the zip once to `<out_dir>/_source`. Later calls reuse the copy while its size and the server's `Last-Modified` match. If the server cannot be reached, the cached copy is used with a warning.
 2. It copies the zip to the driver's local disk and extracts it there. It never extracts on a Volume or on a Spark worker.
 3. It clips one state in a single streaming pass with an OGR attribute filter. The result is `<out_dir>/csb_<state>.gpkg`.
+
+_Changed in 0.6.2:_ two steps are faster.
+
+- The zip comes down as byte ranges, eight at a time. One stream from the server gave 22 MB/s on Serverless, and eight gave 103 MB/s. The ranges go to the driver's local disk, and are then written to the Volume in order. Parts of two versions of the file are refused.
+- The clip first reads each state poly's interior point, `INSIDE_X` and `INSIDE_Y`, without the geometries. It then reads only the state's box, padded by 50 km, through the file's spatial index. The national layer holds about 16 million polys, so this reads far less. If the box misses a poly, the counts differ and the clip reads the whole layer again. For Iowa the output is the same 628,672 polys.
 
 The GeoPackage has the layer `csb` in EPSG:5070, and its geometry column is always `geom`. The clip is written on local disk, then copied to the Volume and renamed into place. A failed call leaves no partial file.
 

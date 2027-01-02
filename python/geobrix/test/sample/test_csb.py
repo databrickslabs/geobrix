@@ -38,8 +38,12 @@ def _no_local_disk_floor(monkeypatch):
     monkeypatch.setattr(C, "MIN_LOCAL_FREE_BYTES", 0)
 
 
-def _tiny_national(tmp_path):
-    """A GeoPackage with the CSB layer name and fields: 3 Iowa polys, 2 Illinois, zipped like the national file."""
+def _tiny_national(tmp_path, inside=None, gdb=False):
+    """A GeoPackage with the CSB layer name and fields: 3 Iowa polys, 2 Illinois, zipped like the national file.
+
+    ``inside``: the ``INSIDE_X`` of each poly (its ``INSIDE_Y`` is 50), or None for a layer without the fields.
+    ``gdb``: a FileGDB, as the national file is, in place of the GeoPackage.
+    """
     import pyogrio
     import shapely
 
@@ -55,21 +59,28 @@ def _tiny_national(tmp_path):
     ]
     fields += [np.array([1, 5, 1, 1, 1], dtype=np.int32) for _ in range(8)]
     names = ["CSBID", "STATEFIPS", "CNTYFIPS"] + [f"CDL{y}" for y in range(2018, 2026)]
-    gpkg = str(tmp_path / "national.gpkg")
+    if inside is not None:
+        fields += [np.asarray(inside, dtype=np.float64), np.full(5, 50.0)]
+        names += ["INSIDE_X", "INSIDE_Y"]
+    gpkg = str(tmp_path / ("national.gdb" if gdb else "national.gpkg"))
     pyogrio.raw.write(
         gpkg,
         geom,
         fields,
         names,
         layer=C.LAYER,
-        driver="GPKG",
+        driver="OpenFileGDB" if gdb else "GPKG",
         crs="EPSG:5070",
         geometry_type="MultiPolygon",
         layer_options={"GEOMETRY_NAME": "shape"},
     )  # as the FileGDB's SHAPE
     z = str(tmp_path / "NationalCSB_tiny.zip")
     with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.write(gpkg, "CSB_tiny/national.gpkg")
+        if gdb:
+            for f in sorted(os.listdir(gpkg)):
+                zf.write(os.path.join(gpkg, f), f"CSB_tiny/national.gdb/{f}")
+        else:
+            zf.write(gpkg, "CSB_tiny/national.gpkg")
     return z
 
 
@@ -182,6 +193,84 @@ def test_clip_counts(tmp_path):
     assert n == 2 and pyogrio.read_info(str(tmp_path / "il.gpkg"))["features"] == 2
 
 
+def _clip_spy(monkeypatch):
+    """The bbox of each streaming pass of ``clip_gdb_to_state``, in order."""
+    import pyogrio
+
+    passes = []
+    real = pyogrio.raw.open_arrow
+
+    def open_arrow(*args, **kw):
+        passes.append(kw.get("bbox"))
+        return real(*args, **kw)
+
+    monkeypatch.setattr(pyogrio.raw, "open_arrow", open_arrow)
+    return passes
+
+
+def _extract_tiny(tmp_path, gdb=False, **kw):
+    z = _tiny_national(tmp_path, gdb=gdb, **kw)
+    with zipfile.ZipFile(z) as zf:
+        zf.extractall(tmp_path / "x")
+    name = "national.gdb" if gdb else "national.gpkg"
+    return str(tmp_path / "x" / "CSB_tiny" / name)
+
+
+@pytest.mark.parametrize("gdb", [False, True], ids=["gpkg", "filegdb"])
+def test_clip_reads_only_the_state_box_when_the_layer_has_interior_points(
+    tmp_path, monkeypatch, gdb
+):
+    """The national layer is 16 million polys: the clip reads the state's box through the spatial index.
+
+    The FileGDB row matters: that driver applies no filter on a field the read skips, so the interior points are
+    read with the state field."""
+    import pyogrio
+
+    src = _extract_tiny(tmp_path, gdb=gdb, inside=[50, 150, 250, 350, 450])
+    passes = _clip_spy(monkeypatch)
+    n = C.clip_gdb_to_state(src, C.LAYER, "19", str(tmp_path / "ia.gpkg"))
+    assert n == 3 and pyogrio.read_info(str(tmp_path / "ia.gpkg"))["features"] == 3
+    pad = C.BBOX_PAD_M
+    assert passes == [
+        (50 - pad, 50 - pad, 250 + pad, 50 + pad)
+    ]  # one pass, cut to the state's interior points
+
+
+def test_a_poly_with_no_interior_point_keeps_the_box(tmp_path, monkeypatch):
+    """A null interior point is left out of the box, not spread to it as NaN: the box still covers the rest."""
+    import pyogrio
+
+    src = _extract_tiny(tmp_path, inside=[50, float("nan"), 250, 350, 450])
+    passes = _clip_spy(monkeypatch)
+    n = C.clip_gdb_to_state(src, C.LAYER, "19", str(tmp_path / "ia.gpkg"))
+    assert n == 3 and pyogrio.read_info(str(tmp_path / "ia.gpkg"))["features"] == 3
+    pad = C.BBOX_PAD_M
+    assert passes == [(50 - pad, 50 - pad, 250 + pad, 50 + pad)]
+
+
+def test_clip_reads_everything_again_when_the_box_misses_a_poly(tmp_path, monkeypatch):
+    """Polys whose interior points lie far from them are missed by the box: the counts differ and a full pass runs."""
+    import pyogrio
+
+    far = 10 * C.BBOX_PAD_M
+    src = _extract_tiny(
+        tmp_path, inside=[far, far + 100, far + 200, 350, 450]
+    )  # Iowa's points are off by far
+    passes = _clip_spy(monkeypatch)
+    n = C.clip_gdb_to_state(src, C.LAYER, "19", str(tmp_path / "ia.gpkg"))
+    assert n == 3 and pyogrio.read_info(str(tmp_path / "ia.gpkg"))["features"] == 3
+    assert len(passes) == 2 and passes[1] is None
+
+
+def test_clip_reads_everything_when_the_layer_has_no_interior_points(
+    tmp_path, monkeypatch
+):
+    src = _extract_tiny(tmp_path)
+    passes = _clip_spy(monkeypatch)
+    assert C.clip_gdb_to_state(src, C.LAYER, "19", str(tmp_path / "ia.gpkg")) == 3
+    assert passes == [None]
+
+
 def test_a_new_last_modified_fetches_the_zip_again(spark, tmp_path):
     z = _tiny_national(tmp_path)
     f = _Fetch(z)
@@ -208,6 +297,18 @@ def test_a_new_last_modified_fetches_the_zip_again(spark, tmp_path):
     assert not any(
         n.endswith(".d") for n in os.listdir(os.path.join(out, "_source"))
     )  # no extract on the Volume
+
+
+def test_the_national_zip_comes_down_as_byte_ranges(spark, tmp_path, monkeypatch):
+    """One stream of the NASS server is slow (22 MB/s on Serverless): the zip is fetched as ranges on threads."""
+    z = _tiny_national(tmp_path)
+    spy = _Fetch(z)
+    monkeypatch.setattr(_http, "download_ranges", spy)
+    dl = CsbDownloader(
+        href="https://www.nass.usda.gov/x/NationalCSB_tiny.zip", _probe=_probe(z)
+    )
+    assert dl.download(str(tmp_path / "csb"), spark=spark).first()["is_out_file_valid"]
+    assert spy.calls == 1
 
 
 def test_download_refuses_inside_a_spark_task(tmp_path, monkeypatch):

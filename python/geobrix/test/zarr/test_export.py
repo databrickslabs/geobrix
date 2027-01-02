@@ -304,10 +304,11 @@ def test_copy_target_must_be_empty(spark_delta, drop, tmp_path, monkeypatch):
     _assert_readers(empty, want, 3)
 
     # a copy that fails midway leaves no half-written target behind
-    def boom():
+    def boom(*args, **kwargs):
         raise RuntimeError("stop after the objects")
 
-    monkeypatch.setattr(_export, "_AFTER_OBJECTS", boom)
+    # the documents are written after every object
+    monkeypatch.setattr(_export, "_write_documents", boom)
     new, existing = tmp_path / "new", tmp_path / "existing"
     existing.mkdir()
     for target in (new, existing):
@@ -319,7 +320,7 @@ def test_copy_target_must_be_empty(spark_delta, drop, tmp_path, monkeypatch):
     # arguments are checked before any store is read
     for kwargs, match in [
         ({"to": None}, "needs a target"),
-        ({"to": str(tmp_path / "x"), "method": "zip"}, "method must be"),
+        ({"to": str(tmp_path / "x"), "method": "tar"}, "method must be"),
         ({"to": str(tmp_path / "x"), "access": "fuse"}, "access"),
         ({"to": str(tmp_path / "x"), "source": "/Volumes/c/s/v/store.zarr"}, "table"),
     ]:

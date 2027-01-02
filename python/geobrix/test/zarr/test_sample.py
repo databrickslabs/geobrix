@@ -18,10 +18,7 @@ from test.zarr import _helpers as H  # noqa: E402
 
 from databricks.labs.gbx.zarr import _sample  # noqa: E402
 from databricks.labs.gbx.zarr._sample import gbx_zarr_sample  # noqa: E402
-from databricks.labs.gbx.zarr.errors import (  # noqa: E402
-    ZarrAccessUnavailable,
-    ZarrUnsupported,
-)
+from databricks.labs.gbx.zarr.errors import ZarrAccessUnavailable  # noqa: E402
 
 N_POINTS = 50
 T0 = np.datetime64("2023-01-01T00:00", "us")
@@ -369,10 +366,9 @@ def test_ewkb_srid_wins(tmp_path):
     assert table.column("v").to_pylist() == [None]
 
 
-def test_bilinear_unsupported():
-    with pytest.raises(ZarrUnsupported) as e:
-        gbx_zarr_sample(None, None, "/nowhere", method="bilinear")
-    assert e.value.fix == 'use method="nearest"; bilinear is planned'
+def test_unknown_method_and_direct_access_on_a_plain_store():
+    with pytest.raises(ValueError, match=r"'cubic' is not a sampling method.*Fix: "):
+        gbx_zarr_sample(None, None, "/nowhere", method="cubic")
     with pytest.raises(
         ZarrAccessUnavailable
     ) as e:  # a plain store has no direct access
@@ -408,6 +404,128 @@ def test_sample_checks_its_arguments(spark_delta, era5_v3_sharded):
     with pytest.raises(ValueError, match="POINT geometries.*Fix: "):
         sample(line).collect()
     assert sample(sel={"time": slice("2030-01-01", "2030-01-02")}).count() == 0
+
+
+@pytest.mark.parametrize("method", ["nearest", "bilinear"])
+def test_a_refusal_raised_in_the_planning_tasks_comes_back_as_a_value_error(
+    spark_delta, era5_v3_sharded, monkeypatch, method
+):
+    """Above the point limit executors map the points; a polygon among them reaches the caller as the
+    ``ValueError`` it was, with its message and its Fix line."""
+    monkeypatch.setattr(_sample, "_POINT_LIMIT", 0)
+    poly = spark_delta.createDataFrame(
+        [("POLYGON ((0 0, 1 0, 1 1, 0 0))",)], "geom STRING"
+    )
+    with pytest.raises(
+        ValueError,
+        match=r"^gbx_zarr_sample takes POINT geometries; got .* Fix: pass points",
+    ):
+        gbx_zarr_sample(
+            spark_delta, poly, str(era5_v3_sharded), method=method
+        ).collect()
+
+
+class _Wrapped(Exception):
+    """Stands for the Spark error a task's exception arrives as (its type and its text format differ by session)."""
+
+
+def _arrives_as(exc: BaseException, then: str = "") -> _Wrapped:
+    """What the driver sees of ``exc`` raised in a ``_marks_refusals`` task: ``str(exc)`` inside some traceback text."""
+    return _Wrapped(
+        "An exception was thrown from the Python worker.\nTraceback (most recent call last):\n"
+        f'  File "t.py", line 3, in run\n{type(exc).__name__}: {exc}\n{then}'
+    )
+
+
+def _raised_by_a_task(exc: BaseException) -> BaseException:
+    @_sample._marks_refusals
+    def task(batches):
+        raise exc
+        yield  # a generator, as a mapInArrow function is
+
+    with pytest.raises(BaseException) as e:  # noqa: B017 - whatever the task lets out
+        list(task([]))
+    return e.value
+
+
+def test_a_refusal_marked_in_a_task_is_raised_with_the_spark_error_as_its_cause():
+    """The task marks its own argument refusals (a ``ValueError`` that ends in ``Fix:``); the driver recognises the mark,
+    not the text around it, and raises the ValueError with the Spark error chained as its cause.
+    """
+    out = _raised_by_a_task(ValueError("no polygons here. Fix: pass points."))
+    assert isinstance(out, ValueError) and _sample._MARK_OPEN in str(out)
+    wrapped = _arrives_as(out)
+    with pytest.raises(
+        ValueError, match=r"^no polygons here\. Fix: pass points\.$"
+    ) as e:
+        with _sample._refusals_as_value_errors():
+            raise wrapped
+    assert e.value.__cause__ is wrapped and "Traceback" in str(e.value.__cause__)
+
+
+def test_a_refusal_in_any_text_format_is_still_a_refusal():
+    """No reliance on line starts or on the traceback's shape: the mark carries the refusal (a message of several lines
+    too), wherever and however the session puts the error text."""
+    msg = _raised_by_a_task(ValueError("two\nlines. Fix: do it."))
+    for text in (
+        f"JVM wrapper -> {msg} <- end",
+        f"  {msg}",
+        f"Error from server: {msg}\n\tat org.apache.spark",
+    ):
+        with pytest.raises(ValueError, match=r"^two\nlines\. Fix: do it\.$"):
+            with _sample._refusals_as_value_errors():
+                raise _Wrapped(text)
+
+
+def test_a_marked_refusal_converts_whatever_text_follows_the_mark():
+    """The mark decides, not the text around it: a traceback (or any trailer) printed after it does not make the
+    refusal another error."""
+    msg = _raised_by_a_task(ValueError("bad. Fix: do it."))
+    for text in (
+        f"{msg}\nTraceback (most recent call last):\n  File x, line 1\nValueError: again",
+        f"Traceback (most recent call last):\n  File x\n{msg}\nTraceback (most recent call last):\n",
+    ):
+        with pytest.raises(ValueError, match=r"^bad\. Fix: do it\.$") as got:
+            with _sample._refusals_as_value_errors():
+                raise _Wrapped(text)
+        assert got.value.__cause__ is not None
+
+
+def test_a_store_error_a_runtime_error_and_a_plain_value_error_surface_as_themselves():
+    from databricks.labs.gbx.zarr.errors import ZarrGridMismatch, ZarrUnsupported
+
+    cases = [
+        # a ZarrError subclass is not an argument error: the task lets it out unmarked, whatever its text quotes
+        _arrives_as(
+            _raised_by_a_task(
+                ZarrUnsupported("store said ValueError: no. Fix: yes.", fix="f")
+            )
+        ),
+        _arrives_as(_raised_by_a_task(ZarrGridMismatch("grids differ", fix="f"))),
+        _arrives_as(
+            _raised_by_a_task(RuntimeError("boom. ValueError: nope. Fix: yes."))
+        ),
+        # a ValueError that is not a refusal (no Fix:) is not marked
+        _arrives_as(_raised_by_a_task(ValueError("bad shape"))),
+    ]
+    for wrapped in cases:
+        with pytest.raises(_Wrapped) as e:
+            with _sample._refusals_as_value_errors():
+                raise wrapped
+        assert e.value is wrapped
+    assert isinstance(_raised_by_a_task(ZarrUnsupported("a", fix="b")), ZarrUnsupported)
+    assert type(_raised_by_a_task(RuntimeError("c"))) is RuntimeError
+
+
+def test_an_executor_error_that_is_not_an_argument_error_reaches_the_caller_unchanged(
+    spark_delta, era5_v3_sharded, monkeypatch
+):
+    """A geometry GEOS cannot read fails in the planning task: not a ``ValueError``, and its own text arrives."""
+    monkeypatch.setattr(_sample, "_POINT_LIMIT", 0)
+    junk = spark_delta.createDataFrame([("not a geometry",)], "geom STRING")
+    with pytest.raises(Exception, match="ParseException") as e:
+        gbx_zarr_sample(spark_delta, junk, str(era5_v3_sharded)).collect()
+    assert not isinstance(e.value, ValueError)
 
 
 def _points_df(spark, xs, ys):

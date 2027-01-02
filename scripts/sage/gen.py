@@ -5,7 +5,7 @@
   `resources/catalog/sage/assets.yaml` (the entries of `resources/listings.yaml` marked `managed: true`).
 - `--check`: exit 1 when a block, a skill resource or the catalog manifest is missing or out of date. With `--out`, also when the listing
   files in that folder differ from what would be written.
-- `--out DIR`: write `DIR/listings/<id>.md` and `<id>.json` for each of the 37 listings, and `DIR/README.md`. The folder is
+- `--out DIR`: write `DIR/listings/<id>.md` and `<id>.json` for each of the 39 listings, and `DIR/README.md`. The folder is
   not part of this repository; with `--check` it is only read.
 """
 

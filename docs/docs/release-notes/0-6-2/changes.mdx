@@ -1,7 +1,7 @@
 ---
 title: Changes in 0.6.2
 sidebar_label: Changes
-description: Behavior in GeoBrix 0.6.2 that differs from 0.6.1 — the time coordinate of the NetCDF reader, the time label of Zarr tiles, the time of a tile table, the time properties of vector tiles, the first call of a Python function, the Zarr store on a PySpark 4.0.0 Spark Connect session, sum resampling in a VRT mosaic and LAZ files with damaged GPS-time data.
+description: Behavior in GeoBrix 0.6.2 that differs from 0.6.1 — the time coordinate of the NetCDF reader, the time label of Zarr tiles, Zarr leads, text labels, levels and the Zarr read engine, the read of a store with many small arrays, GeoZarr attributes on plain Zarr writes, Zarr sampling at the seam, the sample downloaders' retries and Volume copies, the national CSB download, the time of a tile table, the time properties of vector tiles, the name of a CRS, the first call of a Python function, the Zarr store on a PySpark 4.0.0 Spark Connect session, sum resampling in a VRT mosaic and LAZ files with damaged GPS-time data.
 ---
 
 # Changes in 0.6.2
@@ -26,6 +26,52 @@ This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0
   - An example is `2023-01-01T00:00:00Z`. Before, the text had no zone and nine fraction digits.
   - A cast to TIMESTAMP now gives the same instant in any session time zone.
   - The band labels of a `band_dim` stack on a time, `bandCoords` and `bandDescriptions`, use the same text.
+- **[`zarr_gbx`](../../readers/zarr.mdx#the-zarr_gbx-datasource) opens a `blocks` or `table` read with tensorstore by default.**
+  - The default `engine="auto"` meant zarr-python in 0.6.1. It now means tensorstore, which read a fresh Serverless task faster.
+  - An array whose codecs or filters tensorstore does not decode is read with zarr-python, as before. Examples are a Zarr v2 filter, `lz4` or `lzma`, or a `numcodecs.*` codec in Zarr v3.
+  - `engine="zarr"` keeps zarr-python for every array. `engine="tensorstore"` on an array it does not decode raises `ZarrUnsupported` with a `Fix:`.
+- **A [`zarr_gbx`](../../readers/zarr.mdx#the-zarr_gbx-datasource) read of a store with many small arrays runs in fewer tasks.**
+  - Up to 16 small arrays share a task and are read eight at a time. A store of large arrays keeps one task for each unit.
+  - A `blocks` task checks only its own arrays, their coordinates and the group for changes since the plan.
+  - Read tasks use the plan the driver made, and do not read the store's metadata again.
+  - Planning reads the metadata of up to 64 arrays at once. [Performance and limits](../../api/zarr-performance.mdx#reads) has the measured times.
+
+## Zarr cubes: reads {#zarr-cubes}
+
+- **A CF `forecast_period` coordinate reads as `INTERVAL DAY TO SECOND` instead of its stored number.** [Breaking](./breaking.mdx#forecast-lead) says what to do. A duration coordinate with neither `standard_name: forecast_period` nor a `timedelta64` type reads as before.
+- **A dimension labelled by text reads as a `STRING` column with its labels, and `sel` takes the labels.** Before, such a dimension had no readable labels. A number for it is now refused as "not a text label": pass the label as a string.
+- **A dimension's coordinate is found in the nearest ancestor group, not only the array's own group and the root.** It differs only for a store with a 1-D array of the same name in a group between. The public HRRR archive now reads at its root.
+- **A store with GeoZarr multiscales reads its finest level by default.** [Breaking](./breaking.mdx#multiscale-default) says what to do.
+- **New options `level`, `resolution`, `bbox`, `bboxCrs`, `gridCrs` and `validTime` on `zarr_gbx`, and the same parameters on `gbx_zarr_read` and the sampling functions.** A tile-matrix pyramid level read as tiles adds `z`, `x` and `y` columns. Other reads keep their columns. See [Levels, areas and forecasts](../../readers/zarr.mdx#levels-areas-and-forecasts).
+- **A tag read of `zarr_gbx` (`version_as_of="tag:<name>"`) reports the store version the tag holds in the tile metadata `zarr_version`.** Before, it held the latest manifest version, so a re-read at that version returned the live data, not the tag's. `gbx_zarr_read(output="tiles")` changes the same way. A tile's data was always the tag's; only the label was wrong.
+- **A `sel` slice across the seam of a descending global longitude wraps, as it does on an ascending one.** On an axis from 359.5 down to 0.5, `slice(10, -10)` is the 20 labels across the seam. Before, it read one side only. `slice(-10, 10)` is now the long way round, 340 labels, where before it read nothing.
+
+## Zarr cubes: writes and sampling {#zarr-cubes-writes}
+
+- **Plain Zarr writes and export copies carry GeoZarr 1.0 `proj:` and `spatial:` attributes (Zarr v3 only).** Pass `geozarr=False` for the previous output. An `append` to a plain store made before 0.6.2 adds them. See [GeoZarr metadata](../../api/zarr-pyramids.mdx#geozarr-metadata).
+- **`gbx_zarr_write` writes an `xarray.Dataset` with a 0-d variable or coordinate**, such as a CF `spatial_ref` grid mapping. Before, the write failed in a task.
+- **`gbx_zarr_write` takes `attrs`** for the arrays a `create` makes. It refuses the attributes the write sets itself, attributes named `gbx:`, and any mode but `create`, each with a `Fix:`.
+- **`gbx_zarr_sample` takes `method="bilinear"`, `key_col`, `at_cols`, `at_method`, `at_tolerance` and `version_col`.** `method="nearest"` is the default and reads as before.
+- **A nearest tie goes to the label stored first, for `sel` and for sampling alike.** On an ascending global longitude, a point exactly between the last cell and the first now reads the first cell, index 0. Before, it read the last.
+- **A single `at_method="previous"` on a mix of time and text dimensions is refused.** Text has no order. Give a dict with `"previous"` for the time and `"exact"` or `"nearest"` for the text.
+- **Pyramid values are fixed per chunk.** A pyramid's coarse levels come from a warp of one chunk at a time, at the level's own scale. So `bilinear` and `average` edge values, and `sum` at cells that lie exactly on an edge, can differ from one whole-raster `gdalwarp`. The per-chunk warp causes this. It is not an error. The values are the same on any cluster and memory budget. The `sum` difference on a projected source is a GDAL defect ([GDAL issue 15413](https://github.com/OSGeo/gdal/issues/15413), partly fixed in GDAL 3.14 by [GDAL issue 15847](https://github.com/OSGeo/gdal/issues/15847)).
+
+## Sample downloaders {#sample-downloaders}
+
+- **The sample downloaders try a dropped connection again.** A connection that drops or times out is tried 3 times in all, after pauses of 0.5 s and then 1 s. A dropped connection to a proxy is tried again too.
+  - A refused host, an HTTP error status (a proxy's 407 among them), a TLS failure and a failed size check are not tried again.
+  - The STAC downloads and the Overture asset fetches keep their own retry loops.
+- **[`CsbDownloader`](../../sample-data/csb-downloader.mdx) fetches the national zip as byte ranges, eight at a time, and clips the state through its box.** The clip reads only the state's box through the file's spatial index, and reads the whole layer again if the counts differ.
+  - A part that is longer than its range, or sent with a `Content-Encoding` other than identity, is refused before it is written.
+  - A server that answers a range with the whole file falls back to one download, capped at the probed size.
+- **The [ERA5](../../sample-data/arco-era5-downloader.mdx) and [GEFS](../../sample-data/gefs-downloader.mdx) helpers copy each file to its final name in place.** They skip the scratch folder and the rename, two slow Volume steps for each file. A marker or a stamp, written after the files, says which files are whole. See [Robust Volume writes](../../sample-data/overview.mdx#robust-volume-writes).
+
+## CRS names {#crs-names}
+
+- **A CRS that only resembles an EPSG code is named as itself, not by that code.**
+  - Now a code is named only where that code is the same CRS. Otherwise the CRS is given as WKT. [Breaking](./breaking.mdx#crs-strings) says what to do.
+  - This covers a tile `crs`, `rst_crs`, `rst_setcrs`, and the CRS of a raster or file written.
+  - A CRS that is a code under another spelling keeps the code. Examples are `+proj=longlat +datum=WGS84 +no_defs` and an ESRI WKT of `EPSG:3035`.
 
 ## Tile tables {#tile-tables}
 

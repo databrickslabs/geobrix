@@ -41,14 +41,14 @@ def raster_fp(raster) -> int:
     import numpy as np
 
     from databricks.labs.gbx._gdal_policy import open_bytes
-    from databricks.labs.gbx.core.crs import crs_to_canonical
+    from databricks.labs.gbx.core.crs import crs_to_exact_canonical
 
     with open_bytes(bytes(raster)) as ds:
         arr = ds.read(masked=True)
         tr = np.round(np.array(ds.transform[:6], dtype="float64"), _COORD_DECIMALS)
         dtypes = str(ds.dtypes)
         nodata = repr(ds.nodata)
-        crs = str(crs_to_canonical(ds.crs))
+        crs = str(crs_to_exact_canonical(ds.crs))
     mask = np.ma.getmaskarray(arr)
     data = (
         np.round(arr.filled(0).astype("float64"), _PIXEL_DECIMALS) + 0.0

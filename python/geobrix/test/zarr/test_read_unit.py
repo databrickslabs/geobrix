@@ -761,14 +761,25 @@ def test_parse_documents_keeps_a_corrupt_group_out_of_the_arrays():
 
 def test_an_undecodable_array_is_a_coordinate_only_if_it_is_one_dimensional(tmp_path):
     names = np.array(["a", "bb"], dtype=object)
-    # a string array of the dimension's own name and dims: labels that cannot be read
+    # a string array of the dimension's own name and dims: its text is the dimension's labels
     one_d = _group(
         tmp_path / "one.zarr",
         v=((2,), ("x",), "f4", 1),
         x=((2,), ("x",), str, names),
     )
+    cfg, table = _table(one_d, variables=["v"])
+    assert dict(cfg.columns) == {"x": "string", "v": "float"}
+    assert sorted(table.column("x").to_pylist()) == ["a", "bb"]
+    # one of another unreadable type has labels nobody can read
+    other = _group(
+        tmp_path / "other.zarr",
+        v=((2,), ("x",), "f4", 1),
+        x=((2,), ("x",), str, names),
+    )
+    doc = other / "x" / "zarr.json"
+    doc.write_text(doc.read_text().replace('"string"', '"r16"'))
     with pytest.raises(ZarrUnsupported, match="no labels for 'x'"):
-        _plan(one_d, output="table")
+        _plan(other, output="table")
     # the same name on a 2-D array is not a coordinate of x: x is labelled by position
     two_d = _group(
         tmp_path / "two.zarr",
@@ -1330,7 +1341,7 @@ def test_stale_consolidated_metadata_is_never_served(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("source", ["path", "registered"])
-def test_an_undecodable_array_raises_only_when_it_is_decoded(
+def test_a_text_coordinate_labels_and_a_text_variable_is_refused(
     tmp_path, monkeypatch, caplog, source
 ):
     path = H.store_with_a_string_coordinate(tmp_path / "st.zarr")
@@ -1343,21 +1354,44 @@ def test_an_undecodable_array_raises_only_when_it_is_decoded(
         rows = H.read_blocks(src)  # the rest reads
     got, seen = H.assemble(rows, "v", (3,))
     assert seen.all() and list(got) == [1, 2, 3]
-    assert rows[0]["coord_start"] == [None]  # no label for a string coordinate
-    assert any("station" in r.getMessage() for r in caplog.records)
-    # asking for the array, or for labels from it, names it
+    assert rows[0]["coord_start"] == ["a"]  # the text coordinate labels the blocks
+    # the coordinate decodes, so it is not reported as left out
+    assert not any("station" in r.getMessage() for r in caplog.records)
+    # asking for the array as a variable names it
     with pytest.raises(ZarrUnsupported) as e:
         H.plan(src, variables=["station"])
     assert "'station'" in str(e.value) and "Fix:" in str(e.value)
-    with pytest.raises(ZarrUnsupported) as e:
-        H.plan(src, sel={"station": "a"})
-    assert "'station'" in str(e.value)
-    with pytest.raises(ZarrUnsupported) as e:
-        H.plan(src, output="table")
-    assert "'station'" in str(e.value)
+    assert H.read_table(src, sel={"station": "a"})[1].column("v").to_pylist() == [1.0]
+    _, table = H.read_table(src)
+    assert table.column("station").to_pylist() == ["a", "bb", "ccc"]
     by_position = H.read_blocks(src, isel={"station": [0, 2]})
     _, seen = H.assemble(by_position, "v", (3,))
     assert list(seen) == [True, False, True]
+
+
+@pytest.mark.parametrize("source", ["path", "registered"])
+def test_an_undecodable_array_that_is_not_text_is_left_out_and_named(
+    tmp_path, monkeypatch, caplog, source
+):
+    """A coordinate of another unreadable dtype still raises when its labels are asked for, and is warned about."""
+    import zarr
+
+    path = H.store_with_a_string_coordinate(tmp_path / "st.zarr")
+    zarr.open_group(str(path), mode="a", zarr_format=3).create_array(
+        "flag", shape=(3,), chunks=(2,), dtype="c8", dimension_names=("flag",)
+    )
+    (path / "flag" / "zarr.json").write_text(
+        (path / "flag" / "zarr.json").read_text().replace("complex64", "r16")
+    )
+    src = (
+        str(path)
+        if source == "path"
+        else H.registered_source(monkeypatch, path, overlay=tmp_path / "ov")
+    )
+    with caplog.at_level(logging.WARNING, logger=_read.__name__):
+        H.plan(src)
+    assert any("flag" in r.getMessage() for r in caplog.records)
+    assert not any("station" in r.getMessage() for r in caplog.records)
 
 
 @pytest.mark.parametrize("layout", ["era5_v3_unsharded", "era5_v2"])
@@ -1399,3 +1433,88 @@ def test_arguments_are_checked_before_any_work(era5_v3_sharded, era5_v2):
         read(None, path, sel={"time": "2023-01-01"}, isel={"time": 0})
     with pytest.raises(ValueError, match="use_zarr_fill_value_as_mask"):
         read(None, path, use_zarr_fill_value_as_mask="no")
+
+
+# --- how many manifest queries a table read plans with ----------------------------------
+
+
+def _counted_source(monkeypatch, store):
+    """``registered_source`` over ``store`` (managed), and the list its ``read_rows`` calls land in."""
+    from databricks.labs.gbx.zarr import _manifest
+
+    src = H.registered_source(monkeypatch, store, origin="gbx")
+    real, calls = _manifest.read_rows, []
+
+    def counting(spark, snap, **kw):
+        calls.append(kw)
+        return real(spark, snap, **kw)
+
+    monkeypatch.setattr(_manifest, "read_rows", counting)
+    return src, calls
+
+
+@pytest.mark.parametrize("layout", ["era5_v3_sharded", "era5_v3_unsharded"])
+def test_rows_of_fetches_one_grid_in_one_query_and_each_array_its_own_rows(
+    monkeypatch, request, layout
+):
+    store = request.getfixturevalue(layout)
+    src, calls = _counted_source(monkeypatch, store)
+    names = ["t2m", "u10"]
+    metas = [src.arrays[n] for n in names]
+    keys = sorted({_read.unit_key(m, (0, 0, 0)) for m in metas})
+    got = src.rows_of([(m, keys) for m in metas])
+    assert len(calls) == 1 and sorted(calls[0]["arrays"]) == sorted(names)
+    for m in metas:  # exactly what a query of that array alone returns
+        alone = H.registered_source(monkeypatch, store, origin="gbx").rows(m, keys)
+        assert got[m.name] == alone and alone
+
+
+def test_rows_of_keeps_arrays_with_other_keys_in_their_own_query(
+    monkeypatch, era5_v3_unsharded
+):
+    src, calls = _counted_source(monkeypatch, era5_v3_unsharded)
+    t2m, u10 = src.arrays["t2m"], src.arrays["u10"]
+    a, b = _read.unit_key(t2m, (0, 0, 0)), _read.unit_key(u10, (1, 0, 0))
+    got = src.rows_of([(t2m, [a]), (u10, [b])])
+    assert len(calls) == 2
+    assert set(got["t2m"]) == {a} and set(got["u10"]) == {b}
+
+
+def test_coordinates_are_read_in_one_query_once_a_read(monkeypatch, era5_v3_sharded):
+    src, calls = _counted_source(monkeypatch, era5_v3_sharded)
+    first = _read._read_coordinates(src, {"time", "latitude", "longitude"})
+    assert len(calls) == 1 and sorted(calls[0]["arrays"]) == [
+        "latitude",
+        "longitude",
+        "time",
+    ]
+    again = _read._read_coordinates(src, {"time", "latitude"})
+    assert len(calls) == 1  # the pinned version's values, kept
+    assert np.array_equal(again["time"], first["time"])
+    again["time"][:] = 0  # a copy: the next caller still gets the stored labels
+    assert np.array_equal(_read._read_coordinates(src, {"time"})["time"], first["time"])
+    fresh = H.registered_source(monkeypatch, era5_v3_sharded, origin="gbx")
+    assert np.array_equal(
+        _read._read_coordinates(fresh, {"time"})["time"], first["time"]
+    )
+
+
+def test_rows_read_whole_serve_a_keyed_read_exactly(monkeypatch, era5_v3_sharded):
+    src, calls = _counted_source(monkeypatch, era5_v3_sharded)
+    t2m = src.arrays["t2m"]
+    keys = [_read.unit_key(t2m, (1, 0, 0))]
+    src.prefetch(["t2m"])
+    assert len(calls) == 1
+    cached = src.rows(t2m, keys)
+    assert len(calls) == 1 and cached
+    fresh = H.registered_source(monkeypatch, era5_v3_sharded, origin="gbx")
+    assert cached == fresh.rows(t2m, keys)
+
+
+def test_a_copy_of_a_source_reads_its_own_rows(monkeypatch, era5_v3_sharded):
+    import dataclasses
+
+    src, calls = _counted_source(monkeypatch, era5_v3_sharded)
+    src.prefetch(["time"])
+    copy = dataclasses.replace(src)
+    assert copy.whole_rows == {} and copy.coord_values == {}

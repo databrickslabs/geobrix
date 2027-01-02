@@ -1,4 +1,4 @@
-"""The loaders' pure parts. Downloads and the Spark/RRC calls are not run here (no network in tests)."""
+"""The loaders' pure parts. Downloads and the Spark and service calls are not run here (no network in tests)."""
 
 import os
 

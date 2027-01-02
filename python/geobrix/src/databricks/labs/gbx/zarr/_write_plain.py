@@ -224,14 +224,22 @@ class PlainSink:
     caller flushes once at the end. The other arrays' chunks wait in memory.
 
     ``merge`` is for an append, which may write into a unit an earlier write began: a shard
-    file that exists keeps the inner chunks this write does not rewrite, and a chunk of
-    fill is written (it replaces what was there). Without ``merge`` a chunk that is all
-    fill is left out, as zarr does: an absent object reads as the fill value.
+    file that exists keeps the inner chunks this write does not rewrite, and every object
+    that replaces another goes through a temp name and a rename (a shard that is new too,
+    so a reader sees a whole file or none). A chunk of fill is written (it replaces what was
+    there) unless ``fill_absent``: then a chunk that is all fill is no object, as in a
+    store written whole: the object or inner chunk an earlier, stopped write left for it is
+    removed, so the store holds the bytes a write of everything at once would. Without
+    ``merge`` a chunk that is all fill is left out, as zarr does: an absent object reads as
+    the fill value.
     """
 
-    def __init__(self, root: str, *, merge: bool = False, stream=False):
+    def __init__(
+        self, root: str, *, merge: bool = False, stream=False, fill_absent: bool = False
+    ):
         self.root = root
         self.merge = merge
+        self.fill_absent = fill_absent
         self.stream = stream
         self.bytes = 0
         self.chunks = 0
@@ -243,6 +251,11 @@ class PlainSink:
         """Take one encoded chunk; the bytes it will occupy (0 for fill that is left out)."""
         if meta.shard is None:
             path = object_path(self.root, meta.name, key)
+            if empty and self.fill_absent:
+                if self.merge:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(path)
+                return 0
             if empty and not os.path.exists(path):
                 return 0
             n = _put(path, [data], replace=self.merge)
@@ -305,14 +318,22 @@ class PlainSink:
             fresh = {
                 i: (held.spool, off, n)
                 for i, (off, n, empty) in held.entries.items()
-                if old is not None or not empty
+                if not (empty and (self.fill_absent or old is None))
             }
+            if (
+                self.fill_absent
+            ):  # fill is no inner chunk: one an earlier write left goes
+                for i, (_, _, empty) in held.entries.items():
+                    if empty:
+                        sources.pop(i, None)
             sources.update(fresh)
             if not sources:
+                if old is not None:
+                    old.close()
+                    old = None
+                    os.unlink(path)  # nothing but fill is left of it
                 return
-            self.bytes += _put(
-                path, _ShardParts(meta, sources), replace=old is not None
-            )
+            self.bytes += _put(path, _ShardParts(meta, sources), replace=self.merge)
             self.chunks += len(sources) if old is None else len(fresh)
         finally:
             if old is not None:
@@ -408,14 +429,18 @@ def open_plain_array(root: str, meta: ArrayMeta):
 # --- the documents ----------------------------------------------------------------------
 
 
-def write_documents(root: str, metas: dict[str, bytes], write_id: str) -> None:
+def write_documents(
+    root: str, metas: dict[str, bytes], write_id: str, geo: dict | None = None
+) -> None:
     """The store's metadata documents, consolidated metadata made again from them, each
     through a temp name and a rename. The arrays' go first, the root's after them, and the
     document that makes the root a group last: a reader that finds it finds the objects.
-    This is the one step that makes a store of the files a plain write put down."""
+    This is the one step that makes a store of the files a plain write put down. ``geo`` maps an
+    array path to its GeoZarr attributes (``_geozarr.geo_for``), merged into that array's
+    document before the consolidated metadata is made."""
     from databricks.labs.gbx.zarr._export import _documents, _write_documents
 
-    _write_documents(root, _documents(metas), write_id)
+    _write_documents(root, _documents(metas, geo), write_id)
 
 
 def discard(root: str, arrays, *, remove_root: bool) -> None:

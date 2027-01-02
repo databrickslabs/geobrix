@@ -25,6 +25,9 @@ from functools import cached_property
 
 import numpy as np
 
+from databricks.labs.gbx.tiles._time import parse_duration
+from databricks.labs.gbx.tiles.errors import TileTableError
+
 _LON_NAMES = frozenset({"lon", "longitude", "x"})
 # CF spellings of the longitude unit, lower-cased
 _LON_UNITS = frozenset(
@@ -114,7 +117,9 @@ def resolve(
     range, or two when it crosses the seam (see ``AxisSel``). ``slice(-10, 10)`` on 0..360 and
     ``slice(350, 10)`` on -180..180 are both the labels around 0. An axis stored with a repeated
     end (0..360 inclusive) never selects that label twice. A regional axis (``x`` 0..299, ``lon``
-    100..250) never wraps, so a reversed slice there is empty. Scalars on a periodic axis
+    100..250) never wraps, so a reversed slice there is empty. A global axis stored east to west wraps too (a slice
+    follows the coordinate order, so it is the west-going arc from ``a`` to ``b``: ``slice(10, -10)`` on 359.5..0.5 is the
+    20 labels around 0, as ``slice(-10, 10)`` is on 0.5..359.5). Scalars on a periodic axis
     are normalised the same way and matched by circular distance. A scalar exactly halfway
     between two labels goes to the lowest index.
 
@@ -315,7 +320,7 @@ class _Axis:
     num: (
         np.ndarray
     )  # float64, or int64 ticks (datetimes and durations in the coordinate's own unit)
-    kind: str  # "f" float, "i" integer, "M" datetime, "m" duration
+    kind: str  # "f" float, "i" integer, "M" datetime, "m" duration, "U" text
     tick: int  # attoseconds per tick for "M"/"m", else 0
     step: float  # median |difference| between neighbouring labels, in ticks (0 for fewer than two)
     lon_like: bool
@@ -375,6 +380,35 @@ class _Axis:
             return None
         return origin, span >= 360.0 - slack
 
+    @cached_property
+    def wrap(self) -> tuple[float, bool] | None:
+        """``(origin, repeats_origin)`` for a label looked up on a global longitude axis, else ``None``.
+
+        It is ``period`` for an ascending axis. A global axis stored east to west wraps too, by the rule the sampler
+        and the pyramid apply (``_tms.goes_round`` on the labels read west to east, the origin the lowest label), so a
+        label looked up here and a point sampled give the same cell. A slice uses it too (``_slice_ranges``): on an axis
+        stored east to west it is the west-going arc from ``a`` to ``b``, the mirror of the ascending axis' east-going one.
+        """
+        if self.period is not None:
+            return self.period
+        if (
+            not self.lon_like
+            or self.kind not in "fi"
+            or self.num.size < 2
+            or self.step <= 0
+            or self.direction != -1
+        ):
+            return None
+        from databricks.labs.gbx.zarr._tms import goes_round
+
+        origin = float(self.num[-1])
+        if not -360.0 <= origin <= 360.0 or not goes_round(
+            self.num[::-1].astype(np.float64), self.step
+        ):
+            return None
+        span = float(self.num[0]) - origin
+        return origin, span >= 360.0 - _PERIOD_TOL * self.step
+
 
 def _sel_axis(dim: str, n: int, coord, v, attrs: dict | None) -> AxisSel:
     if coord is None:
@@ -387,6 +421,8 @@ def _sel_axis(dim: str, n: int, coord, v, attrs: dict | None) -> AxisSel:
             f"coordinate {dim} has shape {coord.shape} but the dimension has size {n}. Fix: pass a 1-D coordinate of matching length."
         )
     ax = _axis_of(dim, coord, attrs)
+    if ax.kind == "U":
+        return _text_sel(ax, v)
     if isinstance(v, slice):
         if v.step is not None:
             raise ValueError(
@@ -404,9 +440,53 @@ def _sel_axis(dim: str, n: int, coord, v, attrs: dict | None) -> AxisSel:
     return AxisSel(dim, ((i, i + 1),), True)
 
 
+_SHOWN_LABELS = 8
+
+
+def _text_sel(ax: _Axis, v) -> AxisSel:
+    """Selection on a text coordinate: a label, or a list of labels. Exact matches only (text has no order)."""
+    if isinstance(v, slice):
+        raise ValueError(
+            f"{ax.dim} has text labels, which have no order to slice. Fix: pass a list of labels."
+        )
+    labels = ax.coord
+
+    def find(item) -> list[int]:
+        if not isinstance(item, str):
+            raise ValueError(
+                f"{item!r} is not a text label for {ax.dim}. Fix: pass one of its labels as a string."
+            )
+        hit = np.flatnonzero(labels == item).tolist()
+        if not hit:
+            shown = ", ".join(repr(x) for x in labels[:_SHOWN_LABELS].tolist())
+            more = ", ..." if labels.size > _SHOWN_LABELS else ""
+            raise ValueError(
+                f"{ax.dim} has no label {item!r}; it has {shown}{more}. Fix: pass one of its labels."
+            )
+        return hit
+
+    if isinstance(v, (list, tuple, np.ndarray)):
+        if isinstance(v, np.ndarray) and v.ndim != 1:
+            raise ValueError(
+                f"sel list for {ax.dim} must be one-dimensional. Fix: pass a flat list of labels."
+            )
+        return AxisSel(
+            ax.dim, _runs(sorted({i for item in v for i in find(item)})), False
+        )
+    hit = find(v)
+    if len(hit) > 1:
+        raise ValueError(
+            f"{ax.dim} has {len(hit)} cells labelled {v!r}, so one label cannot pick a single cell. "
+            "Fix: pass a list of labels, or use isel."
+        )
+    return AxisSel(ax.dim, ((hit[0], hit[0] + 1),), True)
+
+
 def _axis_of(dim: str, coord: np.ndarray, attrs: dict | None) -> _Axis:
     kind = coord.dtype.kind
     tick = 0
+    if kind in "OUT":  # text: exact labels, no order
+        return _Axis(dim, coord, np.arange(coord.size), "U", 0, 0.0, False)
     if kind in "Mm":
         unit, _ = np.datetime_data(coord.dtype)
         if unit in (
@@ -521,7 +601,9 @@ def _time_label(ax: _Axis, v) -> tuple[int, int | None]:
     """``(start, end)`` of a time label in attoseconds; ``end`` is ``None`` for an exact instant."""
     try:
         if ax.kind == "m":
-            if not isinstance(v, np.timedelta64) or np.isnat(v):
+            if isinstance(v, (str, _dt.timedelta)):
+                v = np.timedelta64(parse_duration(v), "us")
+            elif not isinstance(v, np.timedelta64) or np.isnat(v):
                 raise ValueError("not a duration")
             return _atto(v), None
         if isinstance(v, str):
@@ -542,12 +624,13 @@ def _time_label(ax: _Axis, v) -> tuple[int, int | None]:
         return _atto(exact), None
     except (TypeError, ValueError, OverflowError) as e:
         hint = (
-            "a numpy timedelta64"
+            "an ISO 8601 duration such as 'PT6H', a datetime.timedelta or a numpy timedelta64"
             if ax.kind == "m"
             else "an ISO string such as '2023-01-01T05:00' or a numpy datetime64"
         )
+        why = str(e).split(". Fix:")[0] if isinstance(e, TileTableError) else e
         raise ValueError(
-            f"cannot use {v!r} as a label for {ax.dim} ({ax.coord.dtype}): {e}. Fix: pass {hint}."
+            f"cannot use {v!r} as a label for {ax.dim} ({ax.coord.dtype}): {why}. Fix: pass {hint}."
         ) from e
 
 
@@ -669,7 +752,7 @@ def _label_index(ax: _Axis, value) -> int:
         raise ValueError(
             f"{value!r} not found in {ax.dim}: it is outside the times a {ax.coord.dtype} axis can represent. Fix: pick a label on the axis, or use isel."
         )
-    period = ax.period
+    period = ax.wrap
     if period is not None:
         origin, repeats = period
         top = origin + 360.0
@@ -764,17 +847,30 @@ def _slice_ranges(ax: _Axis, a, b) -> tuple[tuple[int, int], ...]:
         # carry that rounding error across the seam; the dtype cast follows the arithmetic
         lo = None if a is None else _number(ax, a, cast=False)
         hi = None if b is None else _number(ax, b, cast=False)
-    period = ax.period
+    period = (
+        ax.wrap
+    )  # ascending: ``period``; stored east to west: the same rule on the labels read west to east
     if period is not None and lo is not None and hi is not None:
+        # A slice follows the coordinate order. Stored east to west it is the west-going arc from a to b, which is
+        # the east-going arc from b to a on the reversed labels: work there (``pnum`` ascending) and map back.
+        rev = ax.direction < 0
+        pnum = num[::-1] if rev else num
+        plo, phi = (hi, lo) if rev else (lo, hi)
+        pa_, pb_ = (b, a) if rev else (a, b)
         origin, repeats = period
         top = origin + 360.0
         snap = (
             ax.snap
         )  # the bounds were not rounded to the axis dtype, so seams carry that much noise
-        if not origin - snap <= lo <= hi <= top + snap:
-            if lo <= hi and hi - lo >= 360.0 - snap:
+
+        def back(r):
+            # reversing the axis reverses the walk too: the seam range (higher indices) comes first, as when ascending
+            return tuple((n - e, n - s) for s, e in reversed(r)) if rev else r
+
+        if not origin - snap <= plo <= phi <= top + snap:
+            if plo <= phi and phi - plo >= 360.0 - snap:
                 return ((0, n),)
-            for bound, given in ((lo, a), (hi, b)):
+            for bound, given in ((plo, pa_), (phi, pb_)):
                 if not abs(bound) <= _MAX_PERIODIC_REACH:
                     raise ValueError(
                         f"{given!r} is too far from {ax.dim} to place on a 360 degree circle. "
@@ -790,16 +886,18 @@ def _slice_ranges(ax: _Axis, a, b) -> tuple[tuple[int, int], ...]:
                     r -= 360.0
                 return _as_axis_dtype(ax, r)
 
-            a2, b2 = norm(lo), norm(hi)
+            a2, b2 = norm(plo), norm(phi)
             if (
                 a2 <= b2 or a2 - b2 <= snap
             ):  # equal within noise: a zero-width arc, one label
-                return _bounded(num, True, min(a2, b2), max(a2, b2), ax.tol)
-            return _join_arcs(
-                _bounded(num, True, a2, None, ax.tol),
-                _bounded(num, True, None, b2, ax.tol),
-                n,
-                repeats,
+                return back(_bounded(pnum, True, min(a2, b2), max(a2, b2), ax.tol))
+            return back(
+                _join_arcs(
+                    _bounded(pnum, True, a2, None, ax.tol),
+                    _bounded(pnum, True, None, b2, ax.tol),
+                    n,
+                    repeats,
+                )
             )
     if ax.kind not in "Mm":
         lo = None if lo is None else _as_axis_dtype(ax, lo)

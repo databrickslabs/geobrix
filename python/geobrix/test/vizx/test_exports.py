@@ -10,6 +10,7 @@ def test_new_public_symbols_exported():
         "raster_layer",
         "grid_layer",
         "pmtiles_layer",
+        "zarr_cube_layer",
         "simplify_tiles_from_source",
         "audit_layers",
     ):

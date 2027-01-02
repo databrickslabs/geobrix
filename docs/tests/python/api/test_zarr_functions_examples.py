@@ -333,12 +333,21 @@ def _starts_a_fix(cell, fixes):
 
 @pytest.mark.structure
 def test_every_snippet_the_page_shows_exists():
+    """Each snippet is looked up in the module its ``code={...}`` names: this page's examples, or the
+    data-cube examples (``cubes``) that the new sections share with the cube pages."""
+    import zarr_cubes_examples as cubes
+
+    modules = {"zarrFunctions": ex, "cubes": cubes}
     text = PAGE.read_text()
-    names = set(re.findall(r'functionName="([A-Za-z_0-9]+)"', text))
-    names |= set(re.findall(r'outputConstant="([A-Za-z_0-9]+)"', text))
-    assert names, "the page shows no code from the examples"
-    missing = sorted(n for n in names if not hasattr(ex, n))
-    assert not missing, f"not in zarr_functions_examples.py: {missing}"
+    blocks = re.findall(r"<CodeFromTest\s+code=\{(\w+)\}(.*?)/>", text, re.S)
+    assert blocks, "the page shows no code from the examples"
+    missing = []
+    for var, attrs in blocks:
+        assert var in modules, f"code={{{var}}} is not a known examples module"
+        for name in re.findall(r'(?:functionName|outputConstant)="([A-Za-z_0-9]+)"', attrs):
+            if not hasattr(modules[var], name):
+                missing.append(f"{var}.{name}")
+    assert not missing, f"not in the examples module: {missing}"
 
 
 @pytest.mark.structure

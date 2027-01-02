@@ -8,7 +8,7 @@ overrides:
   drizzle-orm@<0.45.2: ~0.45.4
   js-yaml@>=4.0.0 <4.3.2: ^4.3.3
   zod@>=4.0.0 <4.6.6: ^4.6.7
-  ws@>=8.0.0 <8.23.0: ^8.23.2
+  ws@>=8.0.0 <8.23.4: ^8.23.4
   qs@<6.16.1: ^6.16.2
   semver@>=7.0.0 <7.8.6: ^7.8.6
   dompurify@<3.5.0: ^3.5.1
@@ -4490,8 +4490,8 @@ packages:
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
-  ws@8.23.2:
-    resolution: {integrity: sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g==}
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -4835,7 +4835,7 @@ snapshots:
       picocolors: 1.1.1
       semver: 7.8.6
       vite: rolldown-vite@7.1.14(@emnapi/core@1.11.3)(@emnapi/runtime@1.11.3)(@types/node@22.20.8)(esbuild@0.25.12)(tsx@4.23.16)(yaml@2.9.1)
-      ws: 8.23.2
+      ws: 8.23.4
       zod: 4.6.7
     transitivePeerDependencies:
       - '@75lb/nature'
@@ -9149,7 +9149,7 @@ snapshots:
 
   wrappy@1.0.2: {}
 
-  ws@8.23.2: {}
+  ws@8.23.4: {}
 
   xml-name-validator@5.0.0: {}
 

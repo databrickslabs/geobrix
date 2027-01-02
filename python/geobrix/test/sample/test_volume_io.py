@@ -264,6 +264,29 @@ def test_in_place_leaves_no_file_at_the_final_name_when_every_try_fails(tmp_path
     assert os.listdir(vol) == []
 
 
+def test_an_interrupt_during_an_in_place_copy_leaves_no_file_at_the_final_name(
+    tmp_path,
+):
+    """A ``KeyboardInterrupt`` (or any other ``BaseException``) in the middle of an in-place copy: the part written is
+    removed, as after a failed try, and the interrupt is raised as it came, without a retry.
+    """
+    src = make_src(tmp_path)
+    vol = tmp_path / "vol"
+    vol.mkdir()
+    dest = str(vol / "a.bin")
+    tries = []
+
+    def cut(s, d):
+        tries.append(d)
+        with open(d, "wb") as fh:
+            fh.write(open(s, "rb").read()[:1000])
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        V.publish_file(src, dest, copy=cut, attempts=3, sleep=NO_SLEEP, in_place=True)
+    assert len(tries) == 1 and os.listdir(vol) == []
+
+
 def test_in_place_failure_still_raises_when_there_is_nothing_to_remove(tmp_path):
     src = make_src(tmp_path)
     dest = str(

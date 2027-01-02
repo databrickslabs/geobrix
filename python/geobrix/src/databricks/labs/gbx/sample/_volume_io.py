@@ -27,6 +27,7 @@ a retry instead of trusting a directory listing, which can lag behind a write.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import json
@@ -189,8 +190,9 @@ def publish_file(
 
     1. a reader can see a part-written file while it is copied;
     2. a good file already at ``dest`` is overwritten without atomicity (the rename path replaces it in one step);
-    3. when every try fails, ``dest`` is removed (best effort), so no short or corrupt file is left under the final
-       name, and a good file that was there is gone too. If the removal itself fails, the bad file stays: that is why
+    3. when every try fails, or an interrupt (``KeyboardInterrupt``, any ``BaseException``) stops a copy, ``dest`` is
+       removed (best effort), so no short or corrupt file is left under the final name, and a good file that was
+       there is gone too. If the removal itself fails, the bad file stays: that is why
        the caller's stamp, written after every file, is the only gate; never keep an in-place file by its name, its
        presence or its size alone.
 
@@ -223,6 +225,12 @@ def publish_file(
                 if attempt < attempts:
                     sleep(backoff * 2 ** (attempt - 1))
                 continue
+            except BaseException:
+                # an interrupt (KeyboardInterrupt, SystemExit) part way through the copy: the part written must not
+                # stay under the final name either, and the interrupt goes on as it came, with no retry
+                with contextlib.suppress(OSError):
+                    os.remove(dest)
+                raise
         scratch = new_scratch_dir(parent)
         try:
             os.makedirs(scratch, exist_ok=True)

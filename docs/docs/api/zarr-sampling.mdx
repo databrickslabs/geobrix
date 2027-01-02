@@ -109,7 +109,7 @@ Each cell is weighed by the share of its area inside the zone, times the cell's 
 - A zone much smaller than a cell touches one or a few cells. Its mean is those cells' weighted value, not a value at the zone.
 - A variable with CF `flag_values` refuses `mean` and `sum`. With `at_method="linear"` only `mean`, `sum` and `coverage` are defined.
 - A zone that is missing, empty or off the grid has `cells` 0. A zone with a vertex that cannot be moved to the grid's CRS has `cells` `NULL`.
-- A zone that crosses the antimeridian of a wrapping grid is one zone. An edge of more than 180 degrees is taken the short way round. A ring that goes once round a pole is the cap around that pole.
+- A zone that crosses the antimeridian of a wrapping grid is one zone. An edge of more than 180 degrees is taken the short way round. A ring that goes once round a pole is the cap around that pole. A zone from -180 to 180 degrees of longitude is the whole circle between its latitudes, and the polar cap where it reaches a pole. A zone over 180 degrees wide that has no area once taken the short way across the antimeridian is refused.
 
 ## What the three share
 

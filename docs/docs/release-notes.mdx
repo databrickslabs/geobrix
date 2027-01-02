@@ -26,7 +26,7 @@ To migrate from 0.5.x, see the [migration guide](./migration-0-6.mdx). For the 0
 
 ### Changes {#v062-changes}
 
-- **[Zarr cube reads](./release-notes/0-6-2/changes.mdx#zarr-cubes).** A forecast lead reads as `INTERVAL DAY TO SECOND`, text labels as `STRING`, and a multiscale store reads its finest level by default. `zarr_gbx` now reads with tensorstore by default, in fewer tasks. Plain Zarr writes carry GeoZarr attributes, and the Zarr store functions keep every row on a PySpark 4.0.0 Spark Connect session.
+- **[Zarr cube reads](./release-notes/0-6-2/changes.mdx#zarr-cubes).** A forecast lead reads as `INTERVAL DAY TO SECOND`, text labels as `STRING`, and a multiscale store reads its finest level by default. `zarr_gbx` now reads with tensorstore by default, in fewer tasks, and a tag read reports the version the tag holds. Plain Zarr writes carry GeoZarr attributes, and the Zarr store functions keep every row on a PySpark 4.0.0 Spark Connect session.
 - **[CRS names](./release-notes/0-6-2/changes.mdx#crs-names).** A CRS that only resembles an EPSG code is given as WKT, not by that code. A tile `crs`, `rst_crs` and a written CRS follow the rule.
 - **[Times in tiles](./release-notes/0-6-2/changes.mdx#tile-tables).** A `datetime` with no zone, passed as `time=` on a TIMESTAMP tile table, is read as UTC. `gbx_st_asmvt` and `gbx_st_asmvt_pyramid` write DATE and TIMESTAMP properties as epoch milliseconds, and an `attrs_json` argument makes a TIMESTAMP exact in any session time zone.
 - **[`sum` resampling in a VRT mosaic](./release-notes/0-6-2/changes.mdx#vrt-mosaic).** `mint_vrt` warns when `resampling="sum"` warps a member to another CRS, where GDAL 3.13 and earlier can undercount cells.

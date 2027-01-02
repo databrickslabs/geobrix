@@ -43,6 +43,7 @@ This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0
 - **A dimension's coordinate is found in the nearest ancestor group, not only the array's own group and the root.** It differs only for a store with a 1-D array of the same name in a group between. The public HRRR archive now reads at its root.
 - **A store with GeoZarr multiscales reads its finest level by default.** [Breaking](./breaking.mdx#multiscale-default) says what to do.
 - **New options `level`, `resolution`, `bbox`, `bboxCrs`, `gridCrs` and `validTime` on `zarr_gbx`, and the same parameters on `gbx_zarr_read` and the sampling functions.** A tile-matrix pyramid level read as tiles adds `z`, `x` and `y` columns. Other reads keep their columns. See [Levels, areas and forecasts](../../readers/zarr.mdx#levels-areas-and-forecasts).
+- **A tag read of `zarr_gbx` (`version_as_of="tag:<name>"`) reports the store version the tag holds in the tile metadata `zarr_version`.** Before, it held the latest manifest version, so a re-read at that version returned the live data, not the tag's. `gbx_zarr_read(output="tiles")` changes the same way. A tile's data was always the tag's; only the label was wrong.
 - **A `sel` slice across the seam of a descending global longitude wraps, as it does on an ascending one.** On an axis from 359.5 down to 0.5, `slice(10, -10)` is the 20 labels across the seam. Before, it read one side only. `slice(-10, 10)` is now the long way round, 340 labels, where before it read nothing.
 
 ## Zarr cubes: writes and sampling {#zarr-cubes-writes}
@@ -116,6 +117,3 @@ This page lists the behavior that differs from 0.6.1, grouped by area. [New in 0
   - The last chunk is lost whole too, also when the header declares more points than the file holds. In point formats 0 to 5, another header count, such as the points-by-return sum, may state the real count. The chunk is then read if it decodes to exactly that count, and a record says the header declared more.
   - LAZ has no checksum. Damage to an attribute in point formats 6 to 10, used by every COPC file, can decode to wrong values. No error or record follows. The header-bounds check covers only `x`, `y` and `z`.
   - Files that `lazrs` 0.8.2 decodes give the same values with 0.9.0. We compared 30 LAZ files and round trips of every dimension.
-
-{/* PLACEHOLDER (remove this comment with the section): notes on the product-code fixes go here, as one
-    `## <Area> {#anchor}` section for each area, in the layout of the sections above. */}

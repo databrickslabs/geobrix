@@ -103,7 +103,9 @@ Every non-spatial dimension is kept, in source order, ahead of `y` and `x`. Each
 
 A dict gives one method per variable. A variable with CF `flag_values` (categories) refuses `average`, `bilinear` and `sum`. Use `mode` or `nearest`.
 
-`sum` is the exact total of each level cell for a source in longitude and latitude. A projected source goes through GDAL's warp. There, a level cell whose edge lies exactly on a source cell edge can come out short. That is a GDAL defect ([GDAL issue 15413](https://github.com/OSGeo/gdal/issues/15413)). GDAL 3.14 fixes it only for pixels that map to exact rectangles ([GDAL issue 15847](https://github.com/OSGeo/gdal/issues/15847)).
+`sum` is the exact total of each level cell for a source in longitude and latitude. A projected source goes through GDAL's warp. There, a level cell whose edge lies exactly on a source cell edge can come out short. That is a GDAL defect ([GDAL issue 15413](https://github.com/OSGeo/gdal/issues/15413)). GDAL 3.14 fixes it only for pixels that map to exact rectangles ([GDAL issue 15847](https://github.com/OSGeo/gdal/issues/15847)). A `sum` that goes through GDAL's warp, a projected source, logs a warning.
+
+A native pyramid's levels and its catalog `crs` keep the source CRS exactly. A near-match CRS is written as its WKT, not the nearest EPSG code.
 
 The same call gives the same bytes on any cluster and any memory budget. The warp runs one chunk of the level at a time, with its scale fixed by the level. So `bilinear` and `average` edge values, and `sum` at cells that lie exactly on an edge, can differ from one whole-raster `gdalwarp`. The per-chunk warp causes this. It is not an error. The shard layout, and so the files, can differ with the budget; the values do not.
 
@@ -163,6 +165,10 @@ A plain path has no history, so an append from a path trusts the source. Build f
 - On Databricks, keep a pyramid on a Volume to append to it. A `/mnt` path or a driver path is refused, with a `Fix:` that points to a Volume. Spark resolves such a path through DBFS, so the claim would not be the pyramid's own, and would guard nothing.
 - A killed driver leaves its lease. No age rule breaks it. When no append is running, delete `<pyramid>/.gbx-append`, as the refusal says.
 - Before its first write an append saves the pyramid's documents in `.gbx-append.journal`. An append that fails puts them back. The next append after a killed one puts them back first.
+
+While an append runs, GeoBrix reads see the pyramid as it was before that append. These are `gbx_zarr_read`, `zarr_gbx`, `gbx_zarr_sample` and `gbx_zarr_zonal_stats`. After a killed append, they see the same until the next append restores the pyramid. A reader that opens each array's own metadata can see the longer time axis in that window. Examples are xarray with `consolidated=False` and GDAL. The new steps then read as the fill value.
+
+A corrupt or untrusted `.gbx-append.journal` stops every GeoBrix read of the pyramid with a `Fix:`. Remove it, or let the next append restore the pyramid.
 
 **Keep it current with a job.** A Lakeflow Jobs [table update trigger](https://docs.databricks.com/aws/en/jobs/trigger-table-update) starts a job when a Unity Catalog table changes. Point one at the source store's manifest table. The job's task runs `gbx_zarr_pyramid(spark, table, pyramid, mode="append", catalog_table=catalog)`. Each new commit of the source then appears in the pyramid and in the catalog.
 

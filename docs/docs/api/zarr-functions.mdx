@@ -223,7 +223,7 @@ dimensions, so one point's time series is its rows. Row order is not defined.
 | `at_cols` | `dict[str, str]` | Since 0.6.2. Dimension to the `points_df` column that holds each row's own label, such as `{"time": "obs_time"}`. A row is read at that label and is not repeated for the dimension. Not with `sel` on the same dimension. |
 | `at_method` | `str` or `dict` | Since 0.6.2. How a row's label is placed: `"nearest"` (default), `"previous"`, `"linear"` or `"exact"`; or a dict of dimension to method. See [Moving points](./zarr-sampling#moving-points-and-rows-with-their-own-time). |
 | `at_tolerance` | `dict` | Since 0.6.2. Dimension to the furthest a label may lie from the one read: an ISO 8601 duration (`"PT1H"`) for a time or a lead, a number for a number. A period of months is refused. |
-| `version_col` | `str` | Since 0.6.2. A `BIGINT` column, added after the variables, with the store version the sample read. `NULL` for a plain store path. |
+| `version_col` | `str` | Since 0.6.2. A `BIGINT` column, added after the variables, with the store version the sample read. `NULL` for a plain store path. For a tag read, it is the version the tag holds, so reading at it gives the same data. |
 | `version_as_of`, `timestamp_as_of`, `access`, `use_zarr_fill_value_as_mask` | | As in [`gbx_zarr_read`](#gbx_zarr_read). |
 
 [Zarr Sampling at Assets](./zarr-sampling) shows bilinear points, moving points and the asset tables. Written as a Delta
@@ -350,6 +350,8 @@ however its cells lie in chunks; sums differ from a one-pass sum by rounding onl
   source="docs/tests/python/api/zarr_cubes_examples.py"
   testFile="docs/tests/python/api/test_zarr_cubes_examples.py"
   outputConstant="ZONAL_STATS_output" />
+
+**Zones at the poles and the antimeridian.** A zone from -180 to 180 degrees of longitude is the whole circle between its latitudes, and the polar cap where it reaches a pole. A zone over 180 degrees wide that has no area once taken the short way across the antimeridian is refused.
 
 **Warehouse.** The statistics read files, so they run in a notebook or a job. Write the result with
 `df.write.saveAsTable(...)`: the zone-by-step table is what a SQL warehouse queries.

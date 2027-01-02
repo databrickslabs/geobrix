@@ -1146,12 +1146,19 @@ def test_a_step_whose_valid_time_disagrees_is_refused(tmp_path, spark):
 
 
 def _single_field(names):
-    """A forecast store where ``names`` are one 2-D field with no steps (as ASNOW_1hr_acc_fcst is in the archive)."""
-    stepped = _fcst()
+    """A forecast store where ``names`` are one 2-D field with no steps (as ASNOW_1hr_acc_fcst is in the archive), the
+    run totals (``*_acc_fcst`` with no ``_1hr``) start at f02 on ``time_1``, and every other array has f01 to f18.
+    """
+    stepped, total = _fcst(), _fcst(labels=range(2, 19), suffix="_1")
 
     def open_(path, t):
         var = path.rstrip("/").split("/")[-1]
-        return _hour(path, t) if var in names else stepped(path, t)
+        if var in names:
+            return _hour(path, t)
+        run_total = (
+            var.endswith("_acc_fcst") and "_1hr" not in var and "_day" not in var
+        )
+        return total(path, t) if run_total else stepped(path, t)
 
     return open_
 
@@ -1168,11 +1175,26 @@ def test_an_array_with_no_steps_is_refused_with_its_stepped_sibling(tmp_path, sp
         "ASNOW_1hr_acc_fcst has no forecast steps (one field, with no step dimension)"
         in msg
     )
+    # its sibling is a run total, which starts at f02: the Fix says what lead it needs, not "read it instead"
     assert (
-        "Fix: read surface/ASNOW_acc_fcst (the total since the run began) instead"
+        "Fix: pass lead=2 or more and read surface/ASNOW_acc_fcst (the total since the run began), "
+        "whose steps run f02 to f18" in msg
+    )
+    assert "instead" not in msg
+    assert "not in the archive" not in msg and "pick hours" not in msg
+
+
+def test_a_sibling_is_named_as_the_fix_only_when_it_holds_the_lead(tmp_path, spark):
+    d = HrrrZarrDownloader(
+        variables=(("surface", "ASNOW_1hr_acc_fcst"),),
+        lead=2,
+        _open=_single_field({"ASNOW_1hr_acc_fcst"}),
+    )
+    msg = _refusal(d, tmp_path, spark)
+    assert (
+        "Fix: read surface/ASNOW_acc_fcst (the total since the run began) instead, which has steps f02 to f18."
         in msg
     )
-    assert "not in the archive" not in msg and "pick hours" not in msg
 
 
 def test_a_day_total_with_no_steps_points_at_the_1hr_sibling(tmp_path, spark):
@@ -1334,7 +1356,8 @@ def test_live_a_run_total_reads_from_lead_2_and_grows_with_the_lead(tmp_path, sp
         means.append(float(cube["APCP_acc_fcst"].astype("f8").mean()))
     assert 0.0 < means[0] < means[1]  # a run total: six hours of it hold more than two
     with pytest.raises(
-        ValueError, match="has no forecast steps.*Fix: read surface/ASNOW_acc_fcst"
+        ValueError,
+        match="has no forecast steps.*Fix: pass lead=2 or more and read surface/ASNOW_acc_fcst",
     ):
         HrrrZarrDownloader(
             variables=(("surface", "ASNOW_1hr_acc_fcst"),), lead=1
@@ -1346,3 +1369,201 @@ def test_live_a_run_total_reads_from_lead_2_and_grows_with_the_lead(tmp_path, sp
             bbox=LAKE_PORTER,
             spark=spark,
         )
+
+
+# --- the archive reader offline: a store on disk in the archive's layout ------------------------------------------
+
+
+def _archive(root, run, var, *, steps=None, suffix="", level="surface"):
+    """Write one array of the archive's layout under ``root/<bucket>/sfc/...`` (Zarr v2, as the archive is).
+
+    ``steps`` is ``None`` for an analysis array (2-D, a scalar forecast_period beside it), else the leads of a
+    forecast array along ``time<suffix>``, labelled ``forecast_period<suffix>`` in the archive's own units (a time unit
+    on the run totals' labels, whose values are leads).
+    """
+    import warnings
+
+    kind = "anl" if steps is None else "fcst"
+    store = f"sfc/{run:%Y%m%d}/{run:%Y%m%d_%H}z_{kind}.zarr"
+    base = root / "hrrrzarr" / store
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # zarr warns that v2 is deprecated
+        zarr.open_group(str(base), mode="a", zarr_format=2)
+        outer = zarr.open_group(str(base / level / var), mode="w", zarr_format=2)
+        y = 1_587_306.0 - 3000.0 * np.arange(NY)
+        x = -2_697_520.0 + 3000.0 * np.arange(NX)
+        for name, values in ((mod._SRC_Y, y), (mod._SRC_X, x)):
+            a = outer.create_array(name, shape=values.shape, dtype="f8")
+            a[:] = values
+            a.attrs["_ARRAY_DIMENSIONS"] = [name]
+        run_hours = int((run - dt.datetime(1970, 1, 1)).total_seconds() // 3600)
+        if steps is None:
+            fp = outer.create_array("forecast_period", shape=(), dtype="i8")
+            fp[...] = 0
+            fp.attrs.update({"_ARRAY_DIMENSIONS": [], "units": "hours"})
+            dims = [mod._SRC_Y, mod._SRC_X]
+            data = np.full((NY, NX), 1.0, "f4")
+        else:
+            leads = np.asarray(list(steps), "i8")
+            step = "time" + suffix
+            units = "hours since 1970-01-01" if suffix else "hours"
+            fp = outer.create_array(
+                "forecast_period" + suffix, shape=leads.shape, dtype="i8"
+            )
+            fp[:] = leads
+            fp.attrs.update({"_ARRAY_DIMENSIONS": [step], "units": units})
+            tv = outer.create_array(step, shape=leads.shape, dtype="f8")
+            tv[:] = run_hours + leads.astype("f8")
+            tv.attrs.update(
+                {"_ARRAY_DIMENSIONS": [step], "units": "hours since 1970-01-01"}
+            )
+            dims = [step, mod._SRC_Y, mod._SRC_X]
+            data = leads[:, None, None].astype("f4") * np.ones((1, NY, NX), "f4")
+        inner = zarr.open_group(
+            str(base / level / var / level), mode="w", zarr_format=2
+        )
+        arr = inner.create_array(var, shape=data.shape, dtype="f4")
+        arr[...] = data
+        arr.attrs.update({"_ARRAY_DIMENSIONS": dims, "long_name": f"{level}/{var}"})
+
+
+@pytest.fixture
+def local_archive(tmp_path, monkeypatch):
+    """The archive reader pointed at a folder: S3Store becomes a LocalStore, and each key it reads is recorded."""
+    obstore_store = pytest.importorskip("obstore.store")
+    root = tmp_path / "archive"
+    root.mkdir()
+    seen = []
+
+    def s3(bucket, prefix="", region=None, skip_signature=False):
+        return obstore_store.LocalStore(str(root / bucket / prefix), mkdir=True)
+
+    class Recording(zarr.storage.ObjectStore):
+        async def get(self, key, prototype, byte_range=None):
+            seen.append(
+                (
+                    "get",
+                    str(self.store.prefix) if hasattr(self.store, "prefix") else "",
+                    key,
+                )
+            )
+            return await super().get(key, prototype, byte_range)
+
+        async def list_dir(self, prefix):
+            seen.append(("list", str(getattr(self.store, "prefix", "")), prefix))
+            async for k in super().list_dir(prefix):
+                yield k
+
+    monkeypatch.setattr(obstore_store, "S3Store", s3)
+    monkeypatch.setattr(zarr.storage, "ObjectStore", Recording)
+    return root, seen
+
+
+def _keys(seen):
+    return [
+        k for op, _, k in seen if op == "get" and k.endswith((".zarray", ".zgroup"))
+    ]
+
+
+def test_the_archive_reader_picks_a_run_total_by_its_suffixed_labels(local_archive):
+    root, seen = local_archive
+    run = dt.datetime(2026, 1, 30, 23)
+    _archive(root, run, "APCP_acc_fcst", steps=range(2, 19), suffix="_1")
+    path = HrrrZarrDownloader.hour_path(dt.datetime(2026, 1, 31, 1), lead=2)
+    ds = mod._open_s3(f"{path}/surface/APCP_acc_fcst", steps=True)
+    # the labels carry a time unit, but are read as leads; the valid times decode from hours since 1970
+    assert ds["forecast_period_1"].values.tolist()[:3] == [2, 3, 4]
+    assert str(ds["time_1"].values[0])[:13] == "2026-01-31T01"
+    one = mod._step(ds, "APCP_acc_fcst", 2, dt.datetime(2026, 1, 31, 1))
+    assert float(one["APCP_acc_fcst"].values[0, 0]) == 2.0
+    # the request shape of the labels: the two 1-D arrays of the step dimension, read by name from the outer group
+    # (metadata and one chunk each), and no listing of that group; the one listing is xarray's open of the inner group
+    outer = "/surface/APCP_acc_fcst"
+    labels = [
+        k
+        for op, pre, k in seen
+        if op == "get"
+        and pre.endswith(outer)
+        and k.startswith(("forecast_period", "time"))
+    ]
+    assert labels == [
+        f"{n}/{part}"
+        for n in ("forecast_period_1", "time_1")
+        for part in (".zarray", ".zgroup", ".zattrs", "0")
+    ]
+    assert [pre[-len("/surface") :] for op, pre, _ in seen if op == "list"] == [
+        "/surface"
+    ]
+
+
+def test_the_archive_reader_on_the_analysis_reads_no_step_labels(local_archive):
+    root, seen = local_archive
+    t = dt.datetime(2026, 1, 31, 1)
+    _archive(root, t, "CSNOW")
+    ds = mod._open_s3(HrrrZarrDownloader.hour_path(t) + "/surface/CSNOW")
+    assert ds["CSNOW"].dims == (mod._SRC_Y, mod._SRC_X)
+    assert "forecast_period" not in ds.coords
+    assert not any("forecast_period" in k or k.startswith("time") for k in _keys(seen))
+
+
+def test_the_archive_reader_tells_a_missing_store_from_a_missing_array(
+    local_archive, tmp_path, spark
+):
+    root, _ = local_archive
+    t = dt.datetime(2026, 1, 31, 1)
+    _archive(root, t, "CSNOW")
+    d = HrrrZarrDownloader(variables=(("surface", "CSNOW"),))
+    with pytest.raises(ValueError) as gone:
+        d.download(
+            str(tmp_path / "a"),
+            start=dt.datetime(2027, 6, 1),
+            end=dt.datetime(2027, 6, 1),
+            spark=spark,
+        )
+    assert "20270601_00z_anl.zarr/surface/CSNOW (no store for that hour)" in str(
+        gone.value
+    )
+    assert "Fix: pick hours the archive holds and rerun" in str(gone.value)
+    with pytest.raises(mod._NoStore):
+        mod._open_s3(
+            HrrrZarrDownloader.hour_path(dt.datetime(2027, 6, 1)) + "/surface/CSNOW"
+        )
+    # the store is there and the array is not: a plain FileNotFoundError, and a Fix about the name
+    with pytest.raises(FileNotFoundError) as missing:
+        mod._open_s3(HrrrZarrDownloader.hour_path(t) + "/surface/CSNOWW")
+    assert not isinstance(missing.value, mod._NoStore)
+
+
+def test_read_step_labels_takes_leads_from_an_array_with_time_units(tmp_path):
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        g = zarr.open_group(str(tmp_path / "g"), mode="w", zarr_format=2)
+        fp = g.create_array("forecast_period_2", shape=(3,), dtype="i8")
+        fp[:] = [2, 3, 5]
+        fp.attrs["units"] = (
+            "hours since 1970-01-01"  # as the archive writes it: a time unit on leads
+        )
+        tv = g.create_array("time_2", shape=(3,), dtype="f8")
+        tv[:] = [491618.0, 491619.0, 491621.0]
+        tv.attrs["units"] = "hours since 1970-01-01"
+        flat = g.create_array(
+            "forecast_period", shape=(2, 2), dtype="i8"
+        )  # not 1-D: skipped
+        flat[:] = 0
+    out = mod._read_step_labels(g, "time_2", "forecast_period_2")
+    assert out["forecast_period_2"].dtype == np.int64
+    assert out["forecast_period_2"].tolist() == [2, 3, 5]
+    assert [str(v)[:13] for v in out["time_2"]] == [
+        "2026-01-31T02",
+        "2026-01-31T03",
+        "2026-01-31T05",
+    ]
+    assert (
+        mod._read_step_labels(g, "time", "forecast_period") == {}
+    )  # 2-D labels, no time array
+    tv.attrs["units"] = (
+        "days since 2000-01-01"  # a unit it does not decode: no valid times, no guess
+    )
+    assert "time_2" not in mod._read_step_labels(g, "time_2", "forecast_period_2")

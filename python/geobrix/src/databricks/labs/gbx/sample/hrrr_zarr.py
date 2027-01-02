@@ -66,8 +66,8 @@ DEFAULT_VARIABLES: Tuple[Tuple[str, str], ...] = (
     ("10m_above_ground", "VGRD"),
 )
 
-#: The last lead every hourly run holds (since 0.6.2). The 00, 06, 12 and 18Z runs go on to f48; the others stop here.
-MAX_LEAD = 18
+#: The last lead every hourly run holds. The 00, 06, 12 and 18Z runs go on to f48; the others stop here.
+_MAX_LEAD = 18
 
 #: Hours in one write. ``None`` sizes a batch from the task memory budget; a number caps it (tests set 1).
 _BATCH_HOURS: Optional[int] = None
@@ -99,7 +99,7 @@ class HrrrZarrDownloader:
     ``variables`` is a tuple of ``(level, variable)`` pairs, as the archive names them (``("2m_above_ground", "TMP")``).
     The cube's variable is named by the second part, so two pairs may not share it.
 
-    ``lead`` is ``None`` (the analysis, the default) or a forecast hour from 1 to ``MAX_LEAD``: every variable is then
+    ``lead`` is ``None`` (the analysis, the default) or a forecast hour from 1 to 18: every variable is then
     read from the forecast store of the run ``lead`` hours before each valid hour. One downloader reads one of the
     two, so an analysis variable and a forecast variable go in two cubes. The forecast stores name their one-hour
     totals ``APCP_1hr_acc_fcst``, ``WEASD_1hr_acc_fcst`` and so on. The run totals (``APCP_acc_fcst``) start at f02,
@@ -200,18 +200,21 @@ class HrrrZarrDownloader:
                     if lo > 1 and _is_run_total(var)
                     else ""
                 )
-                + f". Fix: pass a lead from {lo} to {min(hi, MAX_LEAD)}, or pick a variable with an f{self.lead:02d} "
+                + f". Fix: pass a lead from {lo} to {min(hi, _MAX_LEAD)}, or pick a variable with an f{self.lead:02d} "
                 "step, such as APCP_1hr_acc_fcst."
             ) from exc
 
     def _stepped_fix(self, level: str, var: str, t: dt.datetime) -> str:
         """The ``Fix:`` for an array with no steps: a sibling of the same quantity that has steps, if the store has one.
 
-        Only on this failure path, up to two siblings are opened: ``<base>_1hr_acc_fcst`` and ``<base>_acc_fcst``.
+        Only on this failure path, up to two siblings are opened: ``<base>_1hr_acc_fcst`` and ``<base>_acc_fcst``. A
+        sibling is named as the fix only when it holds the lead asked for; one whose steps start later (a run total
+        starts at f02) is named with the lead it needs.
         """
         import re
 
         m = re.match(r"^([A-Z]+)(?:0_\d_day|_1hr)?_acc_fcst$", var)
+        later = None  # a sibling with steps, none of them the lead asked for
         for cand in (
             [f"{m.group(1)}_1hr_acc_fcst", f"{m.group(1)}_acc_fcst"] if m else []
         ):
@@ -228,10 +231,18 @@ class HrrrZarrDownloader:
                 continue
             if labels is None:
                 continue
-            lo, hi = int(labels.min()), min(int(labels.max()), MAX_LEAD)
+            lo, hi = int(labels.min()), min(int(labels.max()), _MAX_LEAD)
             total = " (the total since the run began)" if "_1hr" not in cand else ""
-            return f"Fix: read {level}/{cand}{total} instead, which has steps f{lo:02d} to f{hi:02d}."
-        return "Fix: pick a variable with hourly steps, such as APCP_1hr_acc_fcst."
+            if self.lead in labels:
+                return f"Fix: read {level}/{cand}{total} instead, which has steps f{lo:02d} to f{hi:02d}."
+            later = later or (
+                f"Fix: pass lead={lo} or more and read {level}/{cand}{total}, whose steps run f{lo:02d} to "
+                f"f{hi:02d}; or pick a variable with an f{self.lead:02d} step, such as APCP_1hr_acc_fcst."
+            )
+        return (
+            later
+            or "Fix: pick a variable with hourly steps, such as APCP_1hr_acc_fcst."
+        )
 
     def _open_path(self, path: str, t: dt.datetime, lead: Optional[int]):
         """Open one array: the ``_open`` seam, or the archive (reading the step labels of a forecast store only)."""
@@ -258,7 +269,7 @@ class HrrrZarrDownloader:
         if found and self.lead is None:
             return (
                 f"Fix: {level}/{var} is in the forecast stores, not the analysis: pass lead= "
-                f"(1 to {MAX_LEAD}), or pick an analysis variable."
+                f"(1 to {_MAX_LEAD}), or pick an analysis variable."
             )
         if found:
             return (
@@ -266,7 +277,7 @@ class HrrrZarrDownloader:
                 "its forecast name (the forecast stores name their 1-hour fields *_1hr_*)."
             )
         if self.lead is None and "_1hr_" in var:
-            return f"Fix: the 1-hour fields (*_1hr_*) are in the forecast stores only: pass lead= (1 to {MAX_LEAD})."
+            return f"Fix: the 1-hour fields (*_1hr_*) are in the forecast stores only: pass lead= (1 to {_MAX_LEAD})."
         return (
             "Fix: check the level and the variable name in that store; if they are right, pick hours the "
             "archive holds and rerun (the hours already written stay, and a rerun starts after them)."
@@ -719,28 +730,28 @@ def _grid_mapping() -> dict:
 
 
 def _check_lead(lead) -> Optional[int]:
-    """``lead`` as an ``int`` from 1 to ``MAX_LEAD``, or ``None`` (the analysis)."""
+    """``lead`` as an ``int`` from 1 to ``_MAX_LEAD``, or ``None`` (the analysis)."""
     if lead is None:
         return None
     if isinstance(lead, bool) or not isinstance(lead, numbers.Integral):
         raise ValueError(
             f"lead {lead!r} is not a whole number of hours. "
-            f"Fix: pass an int from 1 to {MAX_LEAD}, or None for the analysis."
+            f"Fix: pass an int from 1 to {_MAX_LEAD}, or None for the analysis."
         )
     lead = int(lead)
     if lead == 0:
         raise ValueError(
             "lead 0 asks for the analysis hour, and the forecast stores start at f01. "
-            f"Fix: for f01 to f{MAX_LEAD} pass a lead from 1 to {MAX_LEAD}; for the analysis pass lead=None."
+            f"Fix: for f01 to f{_MAX_LEAD} pass a lead from 1 to {_MAX_LEAD}; for the analysis pass lead=None."
         )
     if lead < 0:
         raise ValueError(
-            f"lead {lead} is before the run. Fix: pass a lead from 1 to {MAX_LEAD}."
+            f"lead {lead} is before the run. Fix: pass a lead from 1 to {_MAX_LEAD}."
         )
-    if lead > MAX_LEAD:
+    if lead > _MAX_LEAD:
         raise ValueError(
-            f"lead {lead} is past f{MAX_LEAD}, the last forecast hour every hourly run holds (only the 00, 06, 12 "
-            f"and 18Z runs go on to f48). Fix: pass a lead from 1 to {MAX_LEAD}."
+            f"lead {lead} is past f{_MAX_LEAD}, the last forecast hour every hourly run holds (only the 00, 06, 12 "
+            f"and 18Z runs go on to f48). Fix: pass a lead from 1 to {_MAX_LEAD}."
         )
     return lead
 
